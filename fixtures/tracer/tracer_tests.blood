@@ -1,0 +1,41 @@
+namespace vein_ui.tracer
+
+test "mount a keyed labelled node and publish a frame" {
+    let scene = ui.Scene.open<Msg>(16u64, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let state = State {}
+    scene.prefer(.Instant)
+    let kind = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let id = ui.Id.root().child("content").child("switch")
+    assert !(kind is .Idle)
+    assert shell.presented == 1u64
+    assert shell.runs == 1u64
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    assert rect.x >= 40.0 && rect.y >= 40.0
+    assert rect.w > 8.0 && rect.w < 40.0 && rect.h > 8.0 && rect.h < 32.0
+    assert scene.a11y.speak(id) == "OFF, button"
+    scene.close()
+}
+
+test "pointer then focused keyboard replay publishes the same keyed label" {
+    let scene = ui.Scene.open<Msg>(16u64, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let state = State {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let id = ui.Id.root().child("content").child("switch")
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    let x = rect.x + 8.0
+    let y = rect.y + 8.0
+    let click = ui.Tape { steps: [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] }
+    let _ = click.run_with(mut scene, mut state, mut shell, ui.OutlineText {}, draw, on)
+    assert state.active
+    assert scene.a11y.speak(id) == "ON, button"
+    let key = ui.Tape { steps: [ui.Input.Key { key: .Space }, ui.Input.Tick { now_ns: 1u64 }] }
+    let run = key.run_with(mut scene, mut state, mut shell, ui.OutlineText {}, draw, on)
+    assert !state.active
+    assert scene.a11y.speak(id) == "OFF, button"
+    assert scene.rect_of(id) is .Some(_)
+    assert run.kinds_text() == "rebuild:msg idle"
+    scene.close()
+}

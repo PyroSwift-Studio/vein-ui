@@ -1,0 +1,71 @@
+namespace vein_ui.tracer
+
+// Only the fixture links this witness. No Vein rendering or event injection API is introduced.
+pub shareable extern service Probe {
+    @target(os="macos") priv fn enabled() -> u64 = "vein_probe_enabled";
+    @target(os="macos") priv fn tick(stage: u64, x: f32, y: f32, submits: u64, idle: u64) -> u64 = "vein_probe_tick";
+}
+
+priv fn run() -> u8 needs { ui.WindowHost, Probe, std.sys.Stdio } {
+    let shell = ui.Window.open(320.0, 200.0, "Vein UI native tracer", .Dark, ui.SurfaceMode.Standard {})
+    if !shell.is_open() { return 2u8 }
+    defer { if shell.is_open() { shell.close() } }
+    let scene = ui.Scene.open<Msg>(16u64, 320.0, 200.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let state = State {}
+    let probe = Probe.enabled() == 1u64
+    let stage = 0u64
+    let captured = false
+    let last_probe_focus = false
+    let last_probe_hover = false
+    let submits = 0u64
+    let idle = 0u64
+    let id = ui.Id.root().child("content").child("switch")
+    let events = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    loop {
+        let kind = scene.step_host_with(state, mut shell, draw)
+        if !(kind is .Idle) || shell.has_pending_submit() {
+            let _ = shell.present(mut scene, kind, scene.wants_frame())
+            submits += 1u64
+        } else { idle += 1u64 }
+        if probe {
+            let focused = scene.focused() == id
+            let hovered = scene.hovered() == id
+            if focused != last_probe_focus || hovered != last_probe_hover {
+                std.sys.Stdio.eprintln("route stage=$stage focused=$focused hovered=$hovered")
+                last_probe_focus = focused
+                last_probe_hover = hovered
+            }
+            // The semantic snapshot is a logical commit. The image is Metal renderer readback,
+            // not compositor capture or a hardware-present receipt.
+            if stage == 0u64 || (stage == 1u64 && state.active) || (stage == 2u64 && !state.active) {
+                let .Some(rect) = scene.rect_of(id) else { return 3u8 }
+                if rect.x < 40.0 || rect.y < 40.0 || rect.w <= 8.0 || rect.w >= 40.0 || rect.h <= 8.0 || rect.h >= 32.0 { return 3u8 }
+                if !captured {
+                    let expected = if stage == 1u64 { "ON, button" } else { "OFF, button" }
+                    if scene.a11y.speak(id) != expected { return 4u8 }
+                    let path = if stage == 0u64 { "tracer-off-initial.png" } else if stage == 1u64 { "tracer-on.png" } else { "tracer-off-final.png" }
+                    if !shell.screenshot(path) { return 5u8 }
+                    std.sys.Stdio.eprintln("commit=$stage semantic=$expected submit_calls=$submits idle_turns=$idle")
+                    captured = true
+                }
+                let action = Probe.tick(stage, rect.x + 8.0, rect.y + 8.0, submits, idle)
+                if action == 2u64 { return 6u8 }
+                if action == 1u64 { stage += 1u64; captured = false }
+            }
+        }
+        if !shell.poll_inputs_with(100u64, mut events, mut scene, mut state, ui.OutlineText {}, draw, on) { break }
+    }
+    shell.close()
+    if shell.is_open() { return 7u8 }
+    if probe {
+        std.sys.Stdio.eprintln("closed stage=$stage submit_calls=$submits idle_turns=$idle")
+        if stage != 3u64 { return 8u8 }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Probe, std.sys.SystemStdio } { run() }
+}
