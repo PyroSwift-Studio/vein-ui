@@ -1,0 +1,98 @@
+# Typed keyed declaration and logical commit (Blood v0.0.22)
+
+This contract implements the supported keyed-child insert/reorder/modify/remove
+slice of ticket #5. It uses the pinned Blood Scene directly; it does not fork
+Blood, introduce another retained tree, or promise arbitrary View callback
+rollback. The prior double-draw preflight is removed. Its negative evidence and
+source investigation are preserved in [historical evidence](../evidence/ticket-5/retired-preflight-contract.md).
+
+## Public seam
+
+The consumer assembles owned `Vec<Group>` values. A group is a named parent with
+an ordered vector of `Row { key, label, action }` values. The current raw-node
+vocabulary is intentionally only a parent column and actionable text rows; adding
+a new supported node kind requires extending the validator and single internal
+lowering together. No alternate layout tree, paint/semantic projection, state
+mutation engine, callback expression, arbitrary layout values or custom widgets
+are accepted by this slice.
+
+```blood
+let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+let backend = ui.FakeShell {}
+let desired = [vein_ui_engine.Group { key: "content", rows: [
+    vein_ui_engine.Row { key: "a", label: "Original", action: 11u64 }
+] }]
+let permit = tree.prepare(tree.revision(), move desired)?
+tree.accept(move permit, mut backend, ui.OutlineText {})?
+```
+
+`Tree.commit(expected_revision, move groups, mut backend, text)` is the same
+prepare+accept transaction in one call. Preparation consumes the owned value,
+checks expected revision, nonempty keys, all derived IDs including parent IDs,
+and scene-wide nonzero/non-root uniqueness. `Permit` seals the data, originating
+Tree/window identity and revision; it can be consumed exactly once by accept
+and cannot be fabricated, modified, or used across scene lifetimes. Tree uses
+Blood's process-unique ID generator for each new lifetime. Input and dispatch
+are internal fixed-function calls: delivered actions do not mutate the source
+declaration, and consumers submit later desired changes through the same gate.
+The live Scene is private. The compile-negative fixture checks that callback,
+live Scene, forged permit and mutable permit bypasses are rejected.
+
+The validator makes a single linear pass over the owned source records and
+set of derived IDs before touching live state. The accept guard rejects stale
+permits before mutation. It moves the exact validated source into the scene's
+consumer model, invalidates the existing Scene and uses one internal deterministic
+Blood draw for the logical rebuild. The fixed renderer does not query hover,
+memo, clock, or external state for declaration identity or bindings. Consumers can
+legitimately observe hover via `Tree.hovered()`, use it to build their proposed
+owned data, and submit that exact data, not a second callback invocation.
+No alternate geometry or accessibility tree is stored; only the immutable
+source model is retained so Blood's input-driven refresh can emit the same
+validated declaration. The action output is a single last-delivered message slot
+for the supported fixture, not a general event queue.
+
+A consumer failure while constructing its desired value has no transaction to
+accept. Every **supported typed failure** (invalid key, duplicate, stale revision,
+foreign permit, failed consumer data build) occurs before live mutation; old
+logical geometry, semantics, prepared stamp, live-admitted displayed routes and
+backend counters remain intact. A rejected request must not discard a pending
+receipt. The logical native-compiled tests demonstrate these invariants; they do
+not reproduce pixel buffers or native compositor behavior.
+
+## Keys, generations, revisions
+
+- Stable group and row keys derive via `ui.key(parent).child(key)`. A repeated
+  local key under distinct parents is legal; moving between parents changes
+  identity. Duplicate parent IDs and duplicate derived IDs, including hash
+  collisions, are rejected globally. Ordering does not contribute to identity.
+- Tree revision increments only after an accepted logical declaration. It is a
+  consumer revision, not an authority frame stamp. The permit additionally binds
+  it to the exact Tree lifetime.
+- `Tree.control(id)` exposes an upstream admitted Pick with window, route stamp,
+  and owner generation. Reorder/edit preserves owner generation and can
+  preserve focus. Remove/reinsert issues a fresh generation; old Pick is rejected
+  by upstream authority. Retain the entire Pick for dispatch, not only the key.
+
+## Three states
+
+| State | Meaning |
+|---|---|
+| Desired | The consumer's owned proposal, optionally a sealed Permit; live scene untouched. |
+| Logically committed | Accepted Tree revision; prepared stamp, geometry via `rect_of`, label via `label`. These queries describe logical prepared projection, not receipt-qualified displayed geometry. |
+| Presented route authority | Tree always disables upstream auto-confirm. Submit an exact `ui.authority.Submission`, then confirm only from authoritative completion. Drops/stale receipts cannot replace prior displayed route authority, subject to live owner admission. |
+
+FakeShell is a deterministic logical backend; synthetic submit/confirm receipts
+exercise authority but do not prove compositor visibility. No native host receipt
+wiring, physical input, GPU/surface error recovery, real-device performance or
+arbitrary fallible upstream draw rollback is included. The underlying pinned
+Blood callback rollback defect remains real and documented; callers using raw
+`ui.Scene` themselves do not gain these guarantees. Custom backend/text-system
+implementations, runtime traps, resource exhaustion, host drawing/encoding and
+presentation failures are separate later-stage contracts; no false rollback
+guarantee is made for them.
+
+## Reproduce
+
+`scripts/identity.sh /path/to/Blood-v0.0.22-pin` is an arm64 Mac native-compiled
+logical replay, not a new native window test. See [evidence](../evidence/ticket-5/README.md).
+Ticket #2's native tracer is unchanged.

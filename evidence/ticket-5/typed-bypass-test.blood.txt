@@ -1,0 +1,12 @@
+namespace vein_identity_replay
+
+fn arbitrary(mut v: ui.View<u64>) { v.text("unvalidated", "Not permitted", ui.StyleId.none()) }
+
+test "external callers cannot bypass validation via mutable Scene or fabricated Permit" {
+    let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    tree.scene.invalidate()
+    let bad = vein_ui_engine.Permit { groups: [], window: 1u64, revision: 0u64 }
+    let shell = ui.FakeShell {}
+    tree.commit(0u64, arbitrary, mut shell, ui.OutlineText {})?
+    tree.accept(move bad, mut shell, ui.OutlineText {})?
+}

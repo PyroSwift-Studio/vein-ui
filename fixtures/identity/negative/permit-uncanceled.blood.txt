@@ -1,0 +1,6 @@
+namespace vein_identity_replay
+test "Permit must be consumed" {
+    let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let p = t.prepare(0u64, [])?
+}

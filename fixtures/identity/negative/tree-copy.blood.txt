@@ -1,0 +1,10 @@
+namespace vein_identity_replay
+@derive(Copy)
+struct CopiedTree { value: vein_ui_engine.Tree }
+test "Tree cannot become Copy" {
+    let t = CopiedTree { value: vein_ui_engine.Tree.open(16, 320.0, 200.0) }
+    let a = t
+    let b = t
+    vein_ui_engine.Tree.close(move a.value)
+    vein_ui_engine.Tree.close(move b.value)
+}

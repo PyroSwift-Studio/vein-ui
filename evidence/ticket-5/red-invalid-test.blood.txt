@@ -1,0 +1,59 @@
+namespace vein_identity_replay
+
+@derive(Copy)
+struct Model { variant: u64 = 0, sent: u64 = 0 }
+
+fn draw(s: Model, mut v: ui.View<u64>){
+    v.col("content", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("a", if s.variant == 1 { "Broken" } else { "Original" }, ui.StyleId.none())
+        v.on_click(1u64)
+        if s.variant == 1 {
+            v.text("a", "Duplicate", ui.StyleId.none())
+            v.on_click(2u64)
+        }
+    }
+}
+
+test "duplicate desired node rejects before logical commit and keeps previous frame" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    let id = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let geom = scene.rect_of(id)
+    let pick = scene.control(id)
+    assert pick is .Some(_)
+    let rejected = try {
+        vein_ui_engine.preflight(Model { variant: 1 }, scene.vp(), draw)?
+        scene.invalidate()
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, draw)
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, vein_ui_engine.KeyError.Invalid => false }
+    assert rejected
+    assert shell.presented == 1u64 && shell.runs == 1u64
+    assert scene.prepared_stamp() == before
+    assert scene.rect_of(id) == geom
+    assert scene.control(id) == pick
+    assert scene.a11y.speak(id) == "Original, button"
+    assert scene.node_count() == 2u64
+}
+
+test "invalid user-provided name rejects before touching scene" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, draw)
+    let id = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let rejected = try {
+        let _ = vein_ui_engine.named("")?
+        scene.invalidate()
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, draw)
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, vein_ui_engine.KeyError.Duplicate => false }
+    assert rejected
+    assert scene.prepared_stamp() == before
+    assert shell.presented == 1u64
+    assert scene.a11y.speak(id) == "Original, button"
+    assert scene.rect_of(id) is .Some(_)
+}

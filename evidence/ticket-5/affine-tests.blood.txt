@@ -1,0 +1,228 @@
+namespace vein_identity_replay
+
+fn one(label: str) -> Vec<vein_ui_engine.Group> {
+    [vein_ui_engine.Group { key: "content", rows: [vein_ui_engine.Row { key: "a", label: label.clone(), action: 11u64 }] }]
+}
+
+test "typed submission rejects hover-dependent duplicate without touching prepared displayed state" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, move one("Original"), mut shell, ui.OutlineText {})?
+    let a = ui.key("content").child("a")
+    let .Some(rect) = scene.rect_of(a) else { assert false; return }
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let receipt = ui.authority.Submission { stamp, device_gen: 1u64, fence: 1u64 }
+    assert scene.submit_present(receipt) && scene.confirm_present(receipt, .Displayed)
+    scene.input(.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 })
+    assert scene.hovered() == a
+    let before = scene.prepared_stamp()
+    let old_shell = shell
+    let pick = scene.control(a)
+    let bad = one("Edited")
+    if scene.hovered() == a { bad[0].rows.push(vein_ui_engine.Row { key: "a", label: "Duplicate", action: 22u64 }) }
+    let rejected = try {
+        scene.commit(1u64, move bad, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert rejected
+    assert scene.revision() == 1u64
+    assert scene.prepared_stamp() == before
+    assert scene.rect_of(a) == .Some(rect) && scene.control(a) == pick
+    assert scene.label(a) == "Original, button"
+    assert shell.presented == 1u64 && shell.runs == 1u64
+    assert shell.quads == old_shell.quads && shell.hits == old_shell.hits && shell.strokes == old_shell.strokes
+    assert shell.a11y_updates == old_shell.a11y_updates && shell.a11y_nodes == old_shell.a11y_nodes && shell.a11y_removed == old_shell.a11y_removed
+    assert shell.fullscreens == old_shell.fullscreens && shell.cursor_changes == old_shell.cursor_changes
+}
+
+fn rows(order: u64) -> Vec<vein_ui_engine.Group> {
+    let content = vein_ui_engine.Group { key: "content", rows: [] }
+    let a = vein_ui_engine.Row { key: "a", label: if order == 1u64 { "Edited" } else { "Alpha" }, action: 11u64 }
+    let b = vein_ui_engine.Row { key: "b", label: "Beta", action: 22u64 }
+    if order == 0u64 || order == 3u64 {
+        content.rows.push(move a)
+        content.rows.push(move b)
+    } else {
+        content.rows.push(move b)
+        if order == 1u64 {
+            content.rows.push(move a)
+            content.rows.push(vein_ui_engine.Row { key: "c", label: "Inserted", action: 33u64 })
+        }
+    }
+    [move content, vein_ui_engine.Group { key: "other", rows: [vein_ui_engine.Row { key: "a", label: "Same name, other parent", action: 44u64 }] }]
+}
+
+fn confirm(mut scene: vein_ui_engine.Tree, fence: u64) {
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert scene.submit_present(rec) && scene.confirm_present(rec, .Displayed)
+}
+
+test "typed keyed edit, reorder, insert and remove retain owner until successful removal" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, rows(0u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let c = ui.key("content").child("c")
+    let other = ui.key("other").child("a")
+    let .Some(pa) = scene.control(a) else { assert false; return }
+    let .Some(pb) = scene.control(b) else { assert false; return }
+    let .Some(po) = scene.control(other) else { assert false; return }
+    let .Some(ra) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb) = scene.rect_of(b) else { assert false; return }
+    assert ra.y < rb.y && pa.target.owner != po.target.owner
+    scene.input(.Focus { id: a })
+    assert scene.focused() == a
+    let permit = scene.prepare(1u64, rows(1u64))?
+    scene.accept(move permit, mut shell, ui.OutlineText {})?
+    confirm(mut scene, 2u64)
+    let .Some(pa2) = scene.control(a) else { assert false; return }
+    let .Some(pb2) = scene.control(b) else { assert false; return }
+    let .Some(po2) = scene.control(other) else { assert false; return }
+    let .Some(ra2) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb2) = scene.rect_of(b) else { assert false; return }
+    assert rb2.y < ra2.y && pa2.target.owner == pa.target.owner
+    assert pb2.target.owner == pb.target.owner && po2.target.owner == po.target.owner
+    assert scene.focused() == a && scene.label(a) == "Edited, button"
+    assert scene.control(c) is .Some(_)
+    scene.input(.Key { key: .Space })
+    assert scene.take_action() == .Some(11u64)
+
+    scene.commit(2u64, rows(2u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 3u64)
+    assert scene.control(a) is .None && scene.rect_of(a) is .None
+    assert scene.label(a) == "" && scene.label(c) == "" && scene.focused() != a
+    scene.commit(3u64, rows(3u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 4u64)
+    let .Some(new_a) = scene.control(a) else { assert false; return }
+    assert new_a.target.owner.key == pa.target.owner.key && new_a.target.owner.gen != pa.target.owner.gen
+    scene.dispatch(pa2)
+    assert scene.take_action() is .None
+    scene.dispatch(new_a)
+    assert scene.take_action() == .Some(11u64)
+    assert shell.presented == 4u64 && scene.revision() == 4u64
+}
+
+test "prepared edits do not replace displayed route until an exact receipt" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, one("Original"), mut shell, ui.OutlineText {})?
+    let a = ui.key("content").child("a")
+    let .Some(stamp1) = scene.prepared_stamp() else { assert false; return }
+    let rec1 = ui.authority.Submission { stamp: stamp1, device_gen: 1u64, fence: 1u64 }
+    assert scene.control(a) is .None
+    assert scene.submit_present(rec1) && scene.confirm_present(rec1, .Displayed)
+    let .Some(p1) = scene.control(a) else { assert false; return }
+    assert p1.stamp == stamp1
+    scene.commit(1u64, one("Edited"), mut shell, ui.OutlineText {})?
+    let .Some(stamp2) = scene.prepared_stamp() else { assert false; return }
+    let rec2 = ui.authority.Submission { stamp: stamp2, device_gen: 1u64, fence: 2u64 }
+    assert stamp2.rev > stamp1.rev && scene.label(a) == "Edited, button"
+    assert scene.control(a) == .Some(p1)
+    assert scene.submit_present(rec2)
+    let post_submit = scene.prepared_stamp()
+    let invalid = one("Never")
+    invalid[0].rows[0].key = ""
+    let failed = try {
+        scene.commit(2u64, move invalid, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert failed && scene.revision() == 2u64 && scene.prepared_stamp() == post_submit
+    assert scene.label(a) == "Edited, button" && scene.control(a) == .Some(p1)
+    assert shell.presented == 2u64
+    assert !scene.confirm_present(rec1, .Displayed)
+    assert scene.confirm_present(rec2, .Dropped)
+    assert scene.control(a) == .Some(p1)
+    scene.commit(2u64, one("Edited"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 3u64)
+    let .Some(p3) = scene.control(a) else { assert false; return }
+    assert p3.stamp != p1.stamp && p3.target.owner == p1.target.owner
+    assert shell.presented == 3u64
+}
+
+struct BuildError {}
+
+fn failed_build() -> Vec<vein_ui_engine.Group> fails { BuildError } {
+    let partial = one("Unfinished")
+    partial[0].rows.push(vein_ui_engine.Row { key: "new", label: "Never committed", action: 99u64 })
+    fail BuildError {}
+}
+
+test "invalid, stale and fallible desired plans never modify the committed snapshot" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let other = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let stale = scene.prepare(0u64, one("Stale"))?
+    let other_shell = ui.FakeShell {}
+    other.commit(0u64, one("Other"), mut other_shell, ui.OutlineText {})?
+    let foreign = other.prepare(1u64, one("Foreign"))?
+    scene.commit(0u64, one("Original"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let geom = scene.rect_of(a)
+    let pick = scene.control(a)
+    assert geom is .Some(_) && pick is .Some(_)
+
+    let invalid = one("Invalid")
+    invalid[0].rows[0].key = ""
+    let no_empty = try {
+        scene.commit(1u64, move invalid, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert no_empty
+
+    let invalid_parent = one("Invalid parent")
+    invalid_parent[0].key = ""
+    let no_parent = try {
+        scene.commit(1u64, move invalid_parent, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert no_parent
+
+    let repeated_parent = one("Changed")
+    repeated_parent.push(vein_ui_engine.Group { key: "content", rows: [] })
+    let no_duplicate_parent = try {
+        scene.commit(1u64, move repeated_parent, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert no_duplicate_parent
+
+    let no_stale = try {
+        scene.accept(move stale, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert no_stale
+
+    let no_stale_expected = try {
+        scene.commit(0u64, one("Old revision"), mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert no_stale_expected
+
+    // Revision alone is insufficient: even a matching window-foreign permit is invalid.
+    let no_foreign = try {
+        scene.accept(move foreign, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert no_foreign
+
+    let no_partial = try {
+        let draft = failed_build()?
+        scene.commit(1u64, move draft, mut shell, ui.OutlineText {})?
+        false
+    } catch { BuildError {} => true, _ => false }
+    assert no_partial
+    assert scene.revision() == 1u64 && scene.prepared_stamp() == before
+    assert scene.rect_of(a) == geom && scene.control(a) == pick
+    assert scene.label(a) == "Original, button" && scene.label(ui.key("content").child("new")) == ""
+    assert shell.presented == 1u64 && shell.runs == 1u64 && shell.hits == 1u64
+    assert shell.a11y_updates == 1u64 && shell.a11y_removed == 0u64
+    scene.commit(1u64, one("Recovery"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 2u64)
+    let .Some(p) = scene.control(a) else { assert false; return }
+    let .Some(old_p) = pick else { assert false; return }
+    assert p.target.owner == old_p.target.owner && scene.label(a) == "Recovery, button"
+}

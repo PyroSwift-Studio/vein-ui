@@ -1,0 +1,24 @@
+namespace vein_identity_replay
+fn arbitrary(mut v: ui.View<u64>) { v.text("unvalidated", "Not permitted", ui.StyleId.none()) }
+
+test "external callers cannot mutate live Scene" {
+    let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    tree.scene.invalidate()
+}
+
+test "external callers cannot submit a draw callback" {
+    let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    tree.commit(0u64, arbitrary, mut shell, ui.OutlineText {})?
+}
+
+test "external callers cannot fabricate a Permit" {
+    let bad = vein_ui_engine.Permit { groups: [], window: 1u64, revision: 0u64 }
+    let _ = bad
+}
+
+test "external callers cannot modify a validated Permit" {
+    let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let p = tree.prepare(0u64, [])?
+    p.groups.push(vein_ui_engine.Group { key: "", rows: [] })
+}

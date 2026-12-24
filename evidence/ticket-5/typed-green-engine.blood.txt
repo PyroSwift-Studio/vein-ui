@@ -1,0 +1,107 @@
+namespace vein_ui_engine
+
+@derive(Copy, Eq)
+pub enum KeyError { Invalid, Duplicate, Stale }
+
+/// Check a caller-supplied named key before declaration. Empty strings are
+/// rejected by this opt-in policy; unvalidated upstream names remain legal.
+pub fn validate_name(key: str) fails { KeyError } {
+    if key.len == 0u64 { fail KeyError.Invalid }
+}
+
+/// Validate the actual completed draft, before Blood's layout and route publication.
+/// The pinned View stores derived Ids; check uniqueness across the whole scene to
+/// reject both sibling duplicates and derived-ID collisions.
+pub fn validate<Msg>(v: ui.View<Msg>) fails { KeyError } {
+    let seen = std.Set.new<u64>()
+    for id in v.decl.id {
+        if id.is_none() || id == ui.Id.root() { fail KeyError.Invalid }
+        if seen.contains(id.bits) { fail KeyError.Duplicate }
+        let _ = seen.insert(id.bits)
+    }
+}
+
+/// Preflight a model-only draw in an unretained View using the viewport.
+@inline
+pub fn preflight<A, Msg: std.Storable>(app: A, vp: ui.Size, draw: |A, mut ui.View<Msg>| -> () from { draw }) fails { KeyError } {
+    let draft = ui.View.empty<Msg>(vp.w, vp.h)
+    draw(app, mut draft)
+    validate(draft)?
+}
+
+/// Immutable-by-ownership desired row. No callbacks, renderer handles or layout state.
+pub struct Row { key: str, label: str, action: u64 }
+pub struct Group { key: str, rows: Vec<Row> }
+
+struct Model { groups: Vec<Group> = [], delivered: Option<u64> = .None }
+
+/// The underlying retained scene never escapes. Only a validated owned declaration
+/// can change the logical tree; input updates may deliver an action but not change it.
+pub struct Tree {
+    priv scene: ui.Scene<u64>
+    priv model: Model = Model {}
+    priv rev: u64 = 0u64
+}
+
+pub fn Tree.open(cap: u64, w: f32, h: f32) -> Tree {
+    let scene = ui.Scene.open<u64>(cap, w, h)
+    scene.auto_confirm = false
+    scene.prefer(.Instant)
+    Tree { scene: move scene }
+}
+
+priv fn draw_model(m: Model, mut v: ui.View<u64>) {
+    for group in m.groups {
+        v.col(group.key, ui.Box { gap: 4.0 }) { mut v =>
+            for row in group.rows {
+                v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), row.action)
+            }
+        }
+    }
+}
+
+priv fn deliver(mut m: Model, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    m.delivered = .Some(msg)
+    cmds
+}
+
+priv fn validate_groups(groups: [Group]) fails { KeyError } {
+    let seen = std.Set.new<u64>()
+    for group in groups {
+        validate_name(group.key)?
+        let parent = ui.key(group.key)
+        record_id(parent, mut seen)?
+        for row in group.rows {
+            validate_name(row.key)?
+            record_id(parent.child(row.key), mut seen)?
+        }
+    }
+}
+
+priv fn record_id(id: ui.Id, mut seen: std.Set<u64>) fails { KeyError } {
+    if id.is_none() || id == ui.Id.root() { fail KeyError.Invalid }
+    if seen.contains(id.bits) { fail KeyError.Duplicate }
+    let _ = seen.insert(id.bits)
+}
+
+pub fn Tree.commit<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, expected_rev: u64, move groups: Vec<Group>, mut shell: S, text: T) fails { KeyError } {
+    if expected_rev != t.rev || t.rev == 18446744073709551615u64 { fail KeyError.Stale }
+    validate_groups(groups.view_of())?
+    t.model.groups = move groups
+    t.scene.invalidate()
+    let _ = t.scene.step_with(t.model, mut shell, text, draw_model)
+    t.rev = t.rev + 1u64
+}
+
+pub fn Tree.revision(t: Tree) -> u64 { t.rev }
+pub fn Tree.rect_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.scene.rect_of(id) }
+pub fn Tree.label(t: Tree, id: ui.Id) -> str { t.scene.a11y.speak(id) }
+pub fn Tree.control(t: Tree, id: ui.Id) -> Option<ui.authority.Pick> { t.scene.control(id) }
+pub fn Tree.prepared_stamp(t: Tree) -> Option<ui.authority.Stamp> { t.scene.prepared_stamp() }
+pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> bool { t.scene.submit_present(receipt) }
+pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool { t.scene.confirm_present(receipt, result) }
+pub fn Tree.hovered(t: Tree) -> ui.Id { t.scene.hovered() }
+pub fn Tree.focused(t: Tree) -> ui.Id { t.scene.focused() }
+pub fn Tree.input(mut t: Tree, ev: ui.Input) { t.scene.input_with(mut t.model, ev, draw_model, deliver) }
+pub fn Tree.dispatch(mut t: Tree, p: ui.authority.Pick) { t.scene.dispatch_pick_with(mut t.model, p, draw_model, deliver) }
+pub fn Tree.take_action(mut t: Tree) -> Option<u64> { std.mem.replace(mut t.model.delivered, .None) }

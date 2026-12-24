@@ -19,3 +19,10 @@ scripts/tracer.sh /path/to/pin
 The script stages the exact verified archive and the required upstream Git tree into an ignored `build/tracer.*` directory. It runs deterministic replay, builds the same executable you can launch interactively, then opens its own short-lived native window. Leave the fixture's window focused during the automated run. The probe posts only AppKit events to its own window (no system-wide input or unrelated window capture). A failed trial is retained, not overwritten. The output has the interactive binary, raw native/test logs, process timings, metrics and the fixture's own renderer readback images. Launch the printed binary without `VEIN_TRACER_PROBE=1` for manual use: click `OFF`, then press Space, then close the window.
 
 See [the engine contract](docs/native-tracer-contract.md) and [ticket evidence](evidence/ticket-2/README.md) for scope and limitations. Windows/Linux native proof is not claimed by this tracer.
+
+## Stable identity replay
+
+For the typed keyed declaration, validated ownership permit, owner lifetime, and
+deferred receipt contract, run `scripts/identity.sh /path/to/pin` (arm64 Mac;
+no window required). See [identity contract](docs/identity-contract.md) for the
+supported transaction boundary, pinned upstream callback rollback limitation, and [replay evidence](evidence/ticket-5/README.md).

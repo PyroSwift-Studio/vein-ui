@@ -1,0 +1,228 @@
+namespace vein_identity_replay
+
+@derive(Copy)
+struct Model { variant: u64 = 0, sent: u64 = 0 }
+
+fn draw(s: Model, mut v: ui.View<u64>) {
+    v.col("content", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("a", if s.variant == 1 { "Broken" } else { "Original" }, ui.StyleId.none())
+        v.on_click(1u64)
+        if s.variant == 1 {
+            v.text("a", "Duplicate", ui.StyleId.none())
+            v.on_click(2u64)
+        }
+    }
+}
+
+test "duplicate desired node rejects before logical commit and keeps previous frame" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+    let id = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let geom = scene.rect_of(id)
+    let pick = scene.control(id)
+    assert pick is .Some(_)
+    let rejected = try {
+        vein_ui_engine.preflight(Model { variant: 1 }, scene.vp(), draw)?
+        scene.invalidate()
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, draw)
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, vein_ui_engine.KeyError.Invalid => false }
+    assert rejected
+    assert shell.presented == 1u64 && shell.runs == 1u64
+    assert scene.prepared_stamp() == before
+    assert scene.rect_of(id) == geom
+    assert scene.control(id) == pick
+    assert scene.a11y.speak(id) == "Original, button"
+    assert scene.node_count() == 2u64
+    // A valid edit after rejection must still reconcile the original incarnation.
+    vein_ui_engine.preflight(Model {}, scene.vp(), draw)?
+    scene.invalidate()
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(id) == "Original, button"
+    let .Some(old) = pick else { assert false; return }
+    let .Some(current) = scene.control(id) else { assert false; return }
+    assert old.target.owner == current.target.owner
+}
+
+test "invalid user-provided name rejects before touching scene" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, draw)
+    let id = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let rejected = try {
+        vein_ui_engine.validate_name("")?
+        scene.invalidate()
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, draw)
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, vein_ui_engine.KeyError.Duplicate => false }
+    assert rejected
+    assert scene.prepared_stamp() == before
+    assert shell.presented == 1u64
+    assert scene.a11y.speak(id) == "Original, button"
+    assert scene.rect_of(id) is .Some(_)
+}
+
+@derive(Copy)
+struct Rows { order: u64 = 0, delivered: u64 = 0 }
+
+fn row_a(s: Rows, mut v: ui.View<u64>) {
+    v.text("a", if s.order == 1 { "Alpha edited" } else { "Alpha" }, ui.StyleId.none())
+    v.on_click(11u64)
+}
+fn row_b(mut v: ui.View<u64>) {
+    v.text("b", "Beta", ui.StyleId.none())
+    v.on_click(22u64)
+}
+fn rows_draw(s: Rows, mut v: ui.View<u64>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("content", ui.Box { gap: 8.0 }) { mut v =>
+            if s.order == 0 || s.order == 3 {
+                row_a(s, mut v)
+                row_b(mut v)
+            } else {
+                row_b(mut v)
+                if s.order == 1 {
+                    row_a(s, mut v)
+                    v.text("c", "Inserted", ui.StyleId.none())
+                    v.on_click(33u64)
+                }
+            }
+        }
+        v.col("other", ui.Box {}) { mut v =>
+            v.text("a", "Another parent", ui.StyleId.none())
+            v.on_click(44u64)
+        }
+    }
+}
+
+fn on(mut s: Rows, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.delivered = msg
+    cmds
+}
+
+fn change(mut scene: ui.Scene<u64>, rows: Rows, mut shell: ui.FakeShell) fails { vein_ui_engine.KeyError } {
+    vein_ui_engine.preflight(rows, scene.vp(), rows_draw)?
+    scene.invalidate()
+    let _ = scene.step_with(rows, mut shell, ui.OutlineText {}, rows_draw)
+}
+
+test "insert reorder edit and remove keep parent scoped identity and focused candidate" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let rows = Rows {}
+    scene.prefer(.Instant)
+    change(mut scene, rows, mut shell)?
+    let a = ui.key("root").child("content").child("a")
+    let b = ui.key("root").child("content").child("b")
+    let c = ui.key("root").child("content").child("c")
+    let other = ui.key("root").child("other").child("a")
+    let .Some(pa) = scene.control(a) else { assert false; return }
+    let .Some(pb) = scene.control(b) else { assert false; return }
+    let .Some(po) = scene.control(other) else { assert false; return }
+    assert po.target.owner != pa.target.owner
+    let .Some(ra) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb) = scene.rect_of(b) else { assert false; return }
+    assert ra.y < rb.y
+    scene.input_with(mut rows, .Focus { id: a }, rows_draw, on)
+    assert scene.focused() == a
+
+    rows.order = 1
+    change(mut scene, rows, mut shell)?
+    let .Some(pa2) = scene.control(a) else { assert false; return }
+    let .Some(pb2) = scene.control(b) else { assert false; return }
+    let .Some(po2) = scene.control(other) else { assert false; return }
+    assert pa2.target.owner == pa.target.owner && pb2.target.owner == pb.target.owner
+    assert po2.target.owner == po.target.owner
+    let .Some(ra2) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb2) = scene.rect_of(b) else { assert false; return }
+    assert rb2.y < ra2.y
+    assert scene.focused() == a
+    assert scene.a11y.speak(a) == "Alpha edited, button"
+    assert scene.control(c) is .Some(_)
+    scene.input_with(mut rows, .Key { key: .Space }, rows_draw, on)
+    assert rows.delivered == 11u64
+
+    rows.order = 2
+    change(mut scene, rows, mut shell)?
+    assert scene.rect_of(a) is .None && scene.control(a) is .None
+    assert scene.a11y.speak(a) == "" && scene.a11y.speak(c) == ""
+    assert scene.focused() != a
+    rows.order = 3
+    change(mut scene, rows, mut shell)?
+    let .Some(new_a) = scene.control(a) else { assert false; return }
+    assert new_a.target.owner.key == pa2.target.owner.key
+    assert new_a.target.owner.gen != pa2.target.owner.gen
+    rows.delivered = 0
+    scene.dispatch_pick_with(mut rows, pa2, rows_draw, on)
+    assert rows.delivered == 0u64
+    scene.dispatch_pick_with(mut rows, new_a, rows_draw, on)
+    assert rows.delivered == 11u64
+}
+
+test "deferred presentation keeps old route stamp across a drop and rejects stale receipts" {
+    let scene = ui.Scene.open_in<u64>(7, 16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.auto_confirm = false
+    scene.prefer(.Instant)
+    change(mut scene, Rows {}, mut shell)?
+    let a = ui.key("root").child("content").child("a")
+    let .Some(stamp1) = scene.prepared_stamp() else { assert false; return }
+    let rec1 = ui.authority.Submission { stamp: stamp1, device_gen: 1, fence: 1 }
+    assert scene.control(a) is .None
+    assert scene.submit_present(rec1) && scene.confirm_present(rec1, .Displayed)
+    let .Some(p1) = scene.control(a) else { assert false; return }
+    assert p1.stamp == stamp1
+
+    change(mut scene, Rows { order: 1 }, mut shell)?
+    let .Some(stamp2) = scene.prepared_stamp() else { assert false; return }
+    let rec2 = ui.authority.Submission { stamp: stamp2, device_gen: 1, fence: 2 }
+    assert stamp2.rev > stamp1.rev
+    assert scene.a11y.speak(a) == "Alpha edited, button"
+    assert scene.control(a) == .Some(p1)
+    assert scene.submit_present(rec2)
+    assert !scene.confirm_present(rec1, .Displayed)
+    assert scene.confirm_present(rec2, .Dropped)
+    assert scene.control(a) == .Some(p1)
+    change(mut scene, Rows { order: 1 }, mut shell)?
+    let .Some(stamp3) = scene.prepared_stamp() else { assert false; return }
+    let rec3 = ui.authority.Submission { stamp: stamp3, device_gen: 1, fence: 3 }
+    assert scene.submit_present(rec3) && scene.confirm_present(rec3, .Displayed)
+    let .Some(p3) = scene.control(a) else { assert false; return }
+    assert p3.stamp == stamp3 && p3.target.owner == p1.target.owner
+}
+
+struct BuildError {}
+
+fn incomplete_build(mut v: ui.View<u64>) fails { BuildError } {
+    v.text("unfinished", "This draft must not commit", ui.StyleId.none())
+    v.on_click(999u64)
+    fail BuildError {}
+}
+
+test "consumer build failure in scratch declaration leaves last good state coherent" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(Model {}, mut shell, ui.OutlineText {}, draw)
+    let id = ui.key("content").child("a")
+    let before = scene.prepared_stamp()
+    let rect = scene.rect_of(id)
+    let control = scene.control(id)
+    let rejected = try {
+        let scratch = ui.View.empty<u64>(320.0, 200.0)
+        incomplete_build(mut scratch)?
+        // The failed build did not reach the commit path.
+        scene.invalidate()
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, draw)
+        false
+    } catch { BuildError {} => true }
+    assert rejected
+    assert scene.prepared_stamp() == before
+    assert scene.rect_of(id) == rect && scene.control(id) == control
+    assert scene.a11y.speak(id) == "Original, button"
+    assert scene.control(ui.key("unfinished")) is .None
+    assert shell.presented == 1u64 && shell.runs == 1u64
+}

@@ -1,0 +1,22 @@
+query-v2 test scope=reaching
+vein_identity_replay.cloned scope does not create a second valid lifetime (depth 0, Direct) native
+  fail cases=1: blood trap: heap_budget_exceeded in ui:ui.engine.init_axes at pkg/ui/slab/layout.blood:1153
+backtrace:
+  #0 0x1055fa704
+  #1 0x1055771d8
+  #2 0x10557e820
+  #3 0x105591eb4
+  #4 ui_ui.engine.place_axes_fd013a5b9701fd6084060b2a583d79c54ca60176 (0x1051700bc)
+  #5 ui_ui.engine.place_with_a72f2d46876ed140bbd265f55fccf4bb076395b7 (0x105175d48)
+  #6 ui_ui.engine.place_frame_with_6545f06f44d35128707c0c1521f42f5eaa (0x1051720f8)
+  #7 ui_ui.Scene.step_finish_ops_972d3d1e4fb326338d91a2c18bc1e6cead90 (0x10501a828)
+  #8 ui_ui.step_finish_478d8c27884528fcea4d433f4ff97011ceb6e5a171bb5d (0x10520d1b0)
+  #9 ui_ui.Scene.step_with_f313e15f4ce480b8a3dcdd7694117048228ce781da (0x1050237d0)
+  #10 vein_ui_engine_vein_ui_engine.Tree.accept_5a8fd8c3259fce9808d376 (0x1052162fc)
+  #11 vein_identity_replay_vein_identity_replay.cloned_scope_does_not_ (0x105215810)
+  #12 0x10556d484
+  #13 0x18c7d3dfc
+
+  rerun: blood test 'vein_identity_replay.cloned scope does not create a second valid lifetime' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0
+exit=1

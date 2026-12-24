@@ -1,0 +1,5 @@
+namespace vein_identity_replay
+test "Tree must close" {
+    let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    assert t.revision() == 0u64
+}
