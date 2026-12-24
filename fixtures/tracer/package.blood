@@ -1,0 +1,11 @@
+Package {
+    name: "vein_ui"
+    version: "0.1.0"
+    entry: "vein_ui.tracer.main"
+    caps: [.Stdio]
+    ffi: Ffi {
+        symbols: ["vein_probe_enabled", "vein_probe_tick"]
+        macos: Link { c_sources: ["native/probe.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit", "Metal", "QuartzCore", "CoreGraphics"] }
+    }
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}
