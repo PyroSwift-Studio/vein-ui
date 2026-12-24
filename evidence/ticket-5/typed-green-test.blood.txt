@@ -1,0 +1,32 @@
+namespace vein_identity_replay
+
+fn one(label: str) -> Vec<vein_ui_engine.Group> {
+    [vein_ui_engine.Group { key: "content", rows: [vein_ui_engine.Row { key: "a", label: label.clone(), action: 11u64 }] }]
+}
+
+test "typed submission rejects hover-dependent duplicate without touching prepared displayed state" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, move one("Original"), mut shell, ui.OutlineText {})?
+    let a = ui.key("content").child("a")
+    let .Some(rect) = scene.rect_of(a) else { assert false; return }
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let receipt = ui.authority.Submission { stamp, device_gen: 1u64, fence: 1u64 }
+    assert scene.submit_present(receipt) && scene.confirm_present(receipt, .Displayed)
+    scene.input(.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 })
+    assert scene.hovered() == a
+    let before = scene.prepared_stamp()
+    let pick = scene.control(a)
+    let bad = one("Edited")
+    if scene.hovered() == a { bad[0].rows.push(vein_ui_engine.Row { key: "a", label: "Duplicate", action: 22u64 }) }
+    let rejected = try {
+        scene.commit(1u64, move bad, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert rejected
+    assert scene.revision() == 1u64
+    assert scene.prepared_stamp() == before
+    assert scene.rect_of(a) == .Some(rect) && scene.control(a) == pick
+    assert scene.label(a) == "Original, button"
+    assert shell.presented == 1u64 && shell.runs == 1u64
+}

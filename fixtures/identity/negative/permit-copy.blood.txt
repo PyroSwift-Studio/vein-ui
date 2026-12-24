@@ -1,0 +1,12 @@
+namespace vein_identity_replay
+@derive(Copy)
+struct CopiedPermit { value: vein_ui_engine.Permit }
+test "Permit cannot become Copy" {
+    let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let p = CopiedPermit { value: t.prepare(0u64, [])? }
+    let a = p
+    let b = p
+    vein_ui_engine.Permit.cancel(move a.value)
+    vein_ui_engine.Permit.cancel(move b.value)
+}

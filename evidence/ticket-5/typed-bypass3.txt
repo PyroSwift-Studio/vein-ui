@@ -1,0 +1,35 @@
+Evidence directory: <redacted>/build/identity.1rFBTo
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+query-v2 test scope=reaching
+vein_identity_replay.external callers cannot fabricate a Permit (depth 0, Direct) unprepared
+vein_identity_replay.external callers cannot modify a validated Permit (depth 0, Direct) unprepared
+vein_identity_replay.external callers cannot mutate live Scene (depth 0, Direct) unprepared
+vein_identity_replay.external callers cannot submit a draw callback (depth 0, Direct) unprepared
+refused vein_identity_replay.external callers cannot fabricate a Permit: [check] rejected privacy_violation: priv struct literal (vein_identity_replay.external callers cannot fabricate a Permit) at fixtures/identity/identity_tests.blood:16:15 (expr 1)
+  --> fixtures/identity/identity_tests.blood:16:15
+   |
+16 |     let bad = vein_ui_engine.Permit { groups: [], window: 1u64, revision: 0u64 }
+refused vein_identity_replay.external callers cannot modify a validated Permit: [check] rejected sealed_field_read: groups (vein_identity_replay.external callers cannot modify a validated Permit) at fixtures/identity/identity_tests.blood:23:5 (expr 12)
+  --> fixtures/identity/identity_tests.blood:23:5
+   |
+23 |     p.groups.push(vein_ui_engine.Group { key: "", rows: [] })
+refused vein_identity_replay.external callers cannot mutate live Scene: [check] rejected sealed_field_read: scene (vein_identity_replay.external callers cannot mutate live Scene) at fixtures/identity/identity_tests.blood:6:5 (expr 6)
+ --> fixtures/identity/identity_tests.blood:6:5
+  |
+6 |     tree.scene.invalidate()
+refused vein_identity_replay.external callers cannot submit a draw callback: [check] unsupported closure: a closure is second-class: pass a closure literal directly as a call argument (such as `{ x => my_fn(x) }` or `{ (a) -> u64 => a + 1 }`) rather than storing a closure or passing a generic/effectful/fallible named `fn` directly; inside `fork { ... }`, move inline closure calls (such as `Shared.with` or `Shared.with_mutex`) into a named `fn` (vein_identity_replay.external callers cannot submit a draw callback) at fixtures/identity/identity_tests.blood:12:23 (expr 11)
+  --> fixtures/identity/identity_tests.blood:12:23
+   |
+12 |     tree.commit(0u64, { mut v: ui.View<u64> => arbitrary(mut v) }, mut shell, ui.OutlineText {})?
+listed=0 picked=4 executed=0 passed=0 failed=0 skipped=0 refused=4

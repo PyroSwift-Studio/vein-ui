@@ -1,0 +1,13 @@
+namespace vein_identity_replay
+
+test "cloned scope does not create a second valid lifetime" {
+    let origin = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    let duplicate = origin.clone()
+    let permit = origin.prepare(0u64, [vein_ui_engine.Group { key: "content", rows: [] }])?
+    let shell = ui.FakeShell {}
+    let rejected = try {
+        duplicate.accept(move permit, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert rejected
+}

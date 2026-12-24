@@ -1,0 +1,52 @@
+namespace vein_identity_replay
+
+@derive(Copy)
+struct Model { variant: u64 = 0 }
+
+fn hover_draw(s: Model, mut v: ui.View<u64>) {
+    v.col("content", ui.Box { gap: 4.0 }) { mut v =>
+        let a = v.scope_id().child("a")
+        v.button_box("a", "Original", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), 1u64)
+        if s.variant == 1 && v.is_hovered(a) {
+            v.button_box("a", "Duplicate", .Fixed(110.0), .Fixed(30.0), ui.StyleId.none(), 2u64)
+        }
+    }
+}
+
+fn on(mut s: Model, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> { cmds }
+
+test "hover seeded live draw disagrees with preflight and typed rejection loses prior geometry" {
+    let scene = ui.Scene.open<u64>(16, 320.0, 200.0)
+    let shell = ui.FakeShell {}
+    let model = Model {}
+    scene.prefer(.Instant)
+    scene.auto_confirm = false
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, hover_draw)
+    let a = ui.key("content").child("a")
+    let .Some(geometry) = scene.rect_of(a) else { assert false; return }
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let receipt = ui.authority.Submission { stamp, device_gen: 1, fence: 1 }
+    assert scene.submit_present(receipt)
+    assert scene.confirm_present(receipt, .Displayed)
+    let pick = scene.control(a)
+    assert pick is .Some(_)
+    scene.input_with(mut model, .Move { x: geometry.x + geometry.w * 0.5, y: geometry.y + geometry.h * 0.5 }, hover_draw, on)
+
+    // The empty View has no live hover and accepts the same model that fails in Scene.
+    vein_ui_engine.preflight(Model { variant: 1 }, scene.vp(), hover_draw)?
+    scene.invalidate()
+    let rejected = try {
+        let _ = scene.step_with(Model { variant: 1 }, mut shell, ui.OutlineText {}, { s, mut v =>
+            hover_draw(s, mut v)
+            vein_ui_engine.validate(v)?
+        })
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, vein_ui_engine.KeyError.Invalid => false }
+    assert rejected
+    assert shell.presented == 1u64 && shell.runs == 1u64
+    assert scene.prepared_stamp() == .Some(stamp)
+    assert scene.rect_of(a) == .Some(geometry)
+    assert scene.control(a) == pick
+    assert scene.a11y.speak(a) == "Original, button"
+    assert scene.node_count() == 2u64
+}

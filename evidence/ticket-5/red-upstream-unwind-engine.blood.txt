@@ -1,0 +1,18 @@
+namespace vein_ui_engine
+
+@derive(Copy, Eq)
+pub enum KeyError { Invalid, Duplicate }
+
+pub fn named(key: str) -> str fails { KeyError } { key }
+
+/// Validate the actual completed draft, before Blood's layout and route publication.
+/// The pinned View stores derived Ids; check uniqueness across the whole scene to
+/// reject both sibling duplicates and derived-ID collisions.
+pub fn validate<Msg>(v: ui.View<Msg>) fails { KeyError } {
+    let seen = std.Set.new<u64>()
+    for id in v.decl.id {
+        if id.is_none() || id == ui.Id.root() { fail KeyError.Invalid }
+        if seen.contains(id.bits) { fail KeyError.Duplicate }
+        let _ = seen.insert(id.bits)
+    }
+}

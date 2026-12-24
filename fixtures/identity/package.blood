@@ -1,0 +1,5 @@
+Package {
+    name: "vein_identity_replay"
+    version: "0.1.0"
+    deps: [Dep { name: "vein_ui_engine" }, Dep { name: "ui", allow_ffi: true }]
+}

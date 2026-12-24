@@ -1,0 +1,8 @@
+namespace vein_ui_engine
+
+@derive(Copy, Eq)
+pub enum KeyError { Invalid, Duplicate }
+
+pub fn named(key: str) -> str fails { KeyError } { key }
+
+pub fn validate<Msg>(v: ui.View<Msg>) fails { KeyError } {}

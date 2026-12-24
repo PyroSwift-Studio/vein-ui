@@ -1,0 +1,9 @@
+namespace vein_identity_replay
+test "Permit cannot clone into another owner" {
+    let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let p = t.prepare(0u64, [])?
+    defer vein_ui_engine.Permit.cancel(move p)
+    let copied = p.clone()
+    vein_ui_engine.Permit.cancel(move copied)
+}
