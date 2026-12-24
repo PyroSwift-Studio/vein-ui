@@ -1,0 +1,21 @@
+# Vein UI
+
+A thin native retained UI engine contract over Blood's existing `pkg/ui`. The first tracer is a raw keyed text node, not a component kit or a second renderer.
+
+## Run the Mac tracer
+
+Requirements: Apple Silicon Mac with an active, logged-in AppKit session and Metal GPU; Xcode command-line tools, Git, Bash, Python 3. Obtain the [Blood v0.0.22 release](https://github.com/anomalyco/blood/releases/tag/v0.0.22) archive and SHA256SUMS, and checkout source `0d07ddcf89721ce27cff19f8a346029fc0f28937` separately:
+
+```
+<pin>/blood-0.0.22-macos-arm64.tar.gz
+<pin>/SHA256SUMS.txt
+<pin>/source/                  # Blood Git checkout at exact pin
+```
+
+```sh
+scripts/tracer.sh /path/to/pin
+```
+
+The script stages the exact verified archive and the required upstream Git tree into an ignored `build/tracer.*` directory. It runs deterministic replay, builds the same executable you can launch interactively, then opens its own short-lived native window. Leave the fixture's window focused during the automated run. The probe posts only AppKit events to its own window (no system-wide input or unrelated window capture). A failed trial is retained, not overwritten. The output has the interactive binary, raw native/test logs, process timings, metrics and the fixture's own renderer readback images. Launch the printed binary without `VEIN_TRACER_PROBE=1` for manual use: click `OFF`, then press Space, then close the window.
+
+See [the engine contract](docs/native-tracer-contract.md) and [ticket evidence](evidence/ticket-2/README.md) for scope and limitations. Windows/Linux native proof is not claimed by this tracer.

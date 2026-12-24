@@ -1,0 +1,4 @@
+commit=0 semantic=OFF, button submit_calls=1 idle_turns=0
+native_window=visible key=1 windowserver_own_onscreen=1 number=153652 layer=CAMetalLayer metal_device=Apple M5 Max drawable=640x400 scale=2.00
+sample=startup mono_ns=1642725039146375 cpu_us=98869 rss_bytes=93372416 footprint_bytes=297862080 peak_rss_bytes=93536256 submit_calls=1 idle_turns=1 key=1
+native_event=mouse_down_up logical_x=8.00 logical_y=8.00

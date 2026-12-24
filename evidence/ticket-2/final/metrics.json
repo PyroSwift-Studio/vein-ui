@@ -1,0 +1,55 @@
+{
+  "startup_ms_to_owned_onscreen_witness_after_first_readback": 800.472666,
+  "idle_duration_ms": 2503.427083,
+  "idle_percent_single_core": 0.9054387944400136,
+  "samples": {
+    "startup": {
+      "mono_ns": 1643054104147291,
+      "cpu_us": 193129,
+      "rss_bytes": 95027200,
+      "footprint_bytes": 300565464,
+      "peak_rss_bytes": 95191040,
+      "submit_calls": 1,
+      "idle_turns": 1,
+      "key": 1
+    },
+    "idle_begin": {
+      "mono_ns": 1643054991590583,
+      "cpu_us": 225169,
+      "rss_bytes": 96436224,
+      "footprint_bytes": 302056408,
+      "peak_rss_bytes": 96550912,
+      "submit_calls": 4,
+      "idle_turns": 27,
+      "key": 1
+    },
+    "idle_end": {
+      "mono_ns": 1643057495017666,
+      "cpu_us": 247836,
+      "rss_bytes": 94240768,
+      "footprint_bytes": 39568344,
+      "peak_rss_bytes": 96550912,
+      "submit_calls": 4,
+      "idle_turns": 96,
+      "key": 1
+    }
+  },
+  "renderer_readback": {
+    "off-initial": {
+      "sha256": "1b1068e4e04111811a622bf4fd809e5c3ab03a1ca82c67d9c40c983912cca1d8",
+      "width": 640,
+      "height": 400
+    },
+    "on": {
+      "sha256": "5375617bb6cd909ad1837d52e4a5455f3e1851f7ba539c99a07108c1d65a6dbf",
+      "width": 640,
+      "height": 400
+    },
+    "off-final": {
+      "sha256": "1b1068e4e04111811a622bf4fd809e5c3ab03a1ca82c67d9c40c983912cca1d8",
+      "width": 640,
+      "height": 400
+    }
+  },
+  "onscreen_submits": 4
+}

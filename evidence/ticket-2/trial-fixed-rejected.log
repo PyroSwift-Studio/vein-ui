@@ -1,0 +1,4 @@
+commit=0 semantic=OFF, button submit_calls=1 idle_turns=0
+native_window=visible key=1 windowserver_own_onscreen=1 number=153563 layer=CAMetalLayer metal_device=Apple M5 Max drawable=640x400 scale=2.00
+sample=idle_begin mono_ns=1642571432234750 cpu_us=140543 rss_bytes=88227840 footprint_bytes=298517440 peak_rss_bytes=94011392
+ui metal trace: win=1 seq=1 offscreen=0 n=1 drops=0 present_us=4547/4547/4547/4547 permit_us=0/0/0/0 upload_us=101/101/101/101 icon_us=0/0/0/0 glyph_us=198/198/198/198 drawable_us=1335/1335/1335/1335 ov_drawable_us=0/0/0/0 encode_commit_us=2911/2911/2911/2911 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=1 overlay_cand=0 base_runs=1 overlay_runs=0 emitted_glyphs=3 line_builds=1 frame_builds=1 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=0 width_miss=1 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0

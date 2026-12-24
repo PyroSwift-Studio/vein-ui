@@ -1,0 +1,20 @@
+namespace vein_ui.tracer
+
+@derive(Copy, Eq)
+pub enum Msg { Flip }
+
+@derive(Copy)
+pub struct State { active: bool = false }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    // Keep the clickable label inside content, away from native window chrome.
+    v.col("content", ui.Box { pad: ui.Insets.all(40.0) }) { mut v =>
+        v.text("switch", if s.active { "ON" } else { "OFF" }, ui.StyleId.none())
+        v.on_click(.Flip)
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { Msg.Flip => s.active = !s.active }
+    cmds
+}

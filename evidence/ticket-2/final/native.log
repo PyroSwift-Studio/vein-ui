@@ -1,0 +1,16 @@
+commit=0 semantic=OFF, button submit_calls=1 idle_turns=0
+native_window=visible key=1 windowserver_own_onscreen=1 number=153925 layer=CAMetalLayer metal_device=Apple M5 Max drawable=640x400 scale=2.00
+sample=startup mono_ns=1643054104147291 cpu_us=193129 rss_bytes=95027200 footprint_bytes=300565464 peak_rss_bytes=95191040 submit_calls=1 idle_turns=1 key=1
+native_hit=UiMetalView application_active=1 owned_events=3 key=1 responder=UiMetalView logical_x=48.00 logical_y=48.00 window_x=48.00 window_y=152.00
+native_event=mouse_move_down_up logical_x=48.00 logical_y=48.00
+ui metal trace: win=1 seq=1 offscreen=0 n=2 drops=0 present_us=714/12712/12712/12712 permit_us=0/0/0/0 upload_us=29/1075/1075/1075 icon_us=0/1/1/1 glyph_us=112/3763/3763/3763 drawable_us=378/2006/2006/2006 ov_drawable_us=0/0/0/0 encode_commit_us=194/5863/5863/5863 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=2 overlay_cand=0 base_runs=2 overlay_runs=0 emitted_glyphs=5 line_builds=2 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=0 width_miss=2 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+route stage=1 focused=true hovered=true
+commit=1 semantic=ON, button submit_calls=2 idle_turns=22
+native_event=space_down_up application_active=1 key=1 responder=UiMetalView
+commit=2 semantic=OFF, button submit_calls=3 idle_turns=22
+ui metal trace: win=1 seq=2 offscreen=0 n=2 drops=0 present_us=114/149/149/149 permit_us=0/0/0/0 upload_us=1/17/17/17 icon_us=0/1/1/1 glyph_us=6/29/29/29 drawable_us=31/42/42/42 ov_drawable_us=0/0/0/0 encode_commit_us=59/73/73/73 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=2 overlay_cand=0 base_runs=2 overlay_runs=0 emitted_glyphs=6 line_builds=0 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=1 width_miss=0 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+route stage=2 focused=true hovered=false
+sample=idle_begin mono_ns=1643054991590583 cpu_us=225169 rss_bytes=96436224 footprint_bytes=302056408 peak_rss_bytes=96550912 submit_calls=4 idle_turns=27 key=1
+sample=idle_end mono_ns=1643057495017666 cpu_us=247836 rss_bytes=94240768 footprint_bytes=39568344 peak_rss_bytes=96550912 submit_calls=4 idle_turns=96 key=1
+native_event=perform_close
+closed stage=3 submit_calls=4 idle_turns=96

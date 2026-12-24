@@ -1,0 +1,12 @@
+commit=0 semantic=OFF, button submit_calls=1 idle_turns=0
+native_window=visible key=1 number=153438 layer=CAMetalLayer metal_device=Apple M5 Max drawable=640x400 scale=2.00
+sample=idle_begin mono_ns=1642375305495333 cpu_us=111854 rss_bytes=93978624 footprint_bytes=299385816 peak_rss_bytes=93978624
+sample=idle_end mono_ns=1642377815418000 cpu_us=132958 rss_bytes=93437952 footprint_bytes=35488728 peak_rss_bytes=94044160
+native_event=mouse_down_up
+ui metal trace: win=1 seq=1 offscreen=0 n=2 drops=0 present_us=748/3618/3618/3618 permit_us=0/0/0/0 upload_us=29/110/110/110 icon_us=0/1/1/1 glyph_us=118/181/181/181 drawable_us=385/1545/1545/1545 ov_drawable_us=0/0/0/0 encode_commit_us=212/1780/1780/1780 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=2 overlay_cand=0 base_runs=2 overlay_runs=0 emitted_glyphs=5 line_builds=2 frame_builds=2 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=0 width_miss=2 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+commit=1 semantic=ON, button submit_calls=2 idle_turns=30
+native_event=space_down_up
+commit=2 semantic=OFF, button submit_calls=3 idle_turns=30
+native_event=perform_close
+ui metal trace: win=1 seq=2 offscreen=0 n=1 drops=0 present_us=348/348/348/348 permit_us=0/0/0/0 upload_us=13/13/13/13 icon_us=0/0/0/0 glyph_us=19/19/19/19 drawable_us=274/274/274/274 ov_drawable_us=0/0/0/0 encode_commit_us=39/39/39/39 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=1 overlay_cand=0 base_runs=1 overlay_runs=0 emitted_glyphs=3 line_builds=0 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=1 width_miss=0 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+closed stage=3 submit_calls=3 idle_turns=30
