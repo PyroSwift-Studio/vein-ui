@@ -1,0 +1,56 @@
+namespace vein_keyed_collection
+
+priv fn trial() -> u8 needs { std.sys.Stdio } fails { vein_ui_engine.KeyError } {
+    // Fixed arithmetic seed, 100k logical records; first 10k variable-height
+    // estimates and actual text widths exercised by repeated scrolling.
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..100000u64 {
+        let label = if i % 3u64 == 0u64 { "abcd efgh ijkl mnop qrst uvwx" } else { "row_${i}" }
+        data.push(vein_ui_engine.ListRecord { key: i + 1u64, label, detail: "value",
+            estimate: 16.0 + (i % 3u64).to_f32() * 8.0, header: i % 100u64 == 0u64 })
+    }
+    let start = std.perf.now_ns()
+    let b0 = std.perf.heap_bytes()
+    let a0 = std.perf.heap_allocs()
+    let l = vein_ui_engine.KeyedList.open(move data, 240.0, 320.0, 80.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
+    let open_ns = std.perf.now_ns() - start
+    let open_bytes = std.perf.heap_bytes() - b0
+    let open_alloc = std.perf.heap_allocs() - a0
+    let t = vein_ui_engine.Tree.open(128, 240.0, 320.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let times: Vec<u64> = []
+    let peak_rows: u64 = 0u64
+    let peak_hits: u64 = 0u64
+    let measured: u64 = 0u64
+    let peak_measured: u64 = 0u64
+    let sample_bytes = std.perf.heap_bytes()
+    let sample_allocs = std.perf.heap_allocs()
+    for i in 1u64..65u64 {
+        let from = std.perf.now_ns()
+        if i % 8u64 == 0u64 {
+            if !l.request(i * 127u64 + 2u64, .Focus) { return 5u8 }
+            l.cancel_request()
+        } else { let _ = l.scroll_delta(173.0 + (i % 7u64).to_f32() * 19.0) }
+        l.commit(mut t, mut shell, ui.OutlineText {})?
+        let .Some(stamp) = t.prepared_stamp() else { return 2u8 }
+        let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence: i }
+        if !t.submit_present(rec) || !t.confirm_present(rec, .Displayed) { return 3u8 }
+        peak_rows = std.num.max<u64>(peak_rows, l.realized_count())
+        peak_hits = std.num.max<u64>(peak_hits, shell.hits)
+        let n = l.measure(t)
+        peak_measured = std.num.max<u64>(peak_measured, n)
+        measured += n
+        times.push(std.perf.now_ns() - from)
+    }
+    let bytes = std.perf.heap_bytes() - sample_bytes
+    let allocs = std.perf.heap_allocs() - sample_allocs
+    times.sort()
+    std.sys.Stdio.eprintln("records=100000 iterations=64 viewport=320pt overscan=80pt seed_step=173+i_mod_7*19 jump_every_8=i*127+2 estimated_open_ns=${open_ns} open_allocated_bytes=${open_bytes} open_allocations=${open_alloc} peak_row_slots=${peak_rows} peak_hits=${peak_hits} sampled_rows=${measured} peak_rows_measured=${peak_measured} logical_commits=64 fake_presented=${shell.presented} batch_allocated_bytes=${bytes} batch_allocations=${allocs} median_ns=${times[32]} p95_ns=${times[60]} max_ns=${times[63]}")
+    if peak_rows > 64u64 || peak_measured > 64u64 { 4u8 } else { 0u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } { try { trial()? } catch { _ => 1u8 } }
+}

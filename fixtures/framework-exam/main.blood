@@ -1,0 +1,13 @@
+namespace vein_framework_exam
+
+priv fn trial() -> u8 needs { std.sys.Stdio } fails { vein_ui_engine.KeyError } {
+    let start = std.perf.now_ns()
+    let bytes = std.perf.heap_bytes()
+    let allocations = std.perf.heap_allocs()
+    let s = run_exam()?
+    std.sys.Stdio.eprintln("records=100000 viewport=900x640 list_viewport=280x160 overscan=40 seed=0 peak_rows=${s.rows} peak_hits=${s.hits} peak_quads=${s.quads} peak_runs=${s.runs} sampled_rows=${s.measured} fake_presentations=${s.presentations} elapsed_ns=${std.perf.now_ns()-start} cumulative_allocated_bytes=${std.perf.heap_bytes()-bytes} allocations=${std.perf.heap_allocs()-allocations}")
+    0u8
+}
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } { try { trial()? } catch { _ => 1u8 } }
+}

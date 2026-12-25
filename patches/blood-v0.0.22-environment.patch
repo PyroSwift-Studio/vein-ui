@@ -1,0 +1,191 @@
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -180,6 +180,7 @@
+     sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {}
+     /// True iff the pending `.Paint` came solely from updating hover.
+     priv hover_only_paint: bool = false
++    priv environment_remeasure: bool = false
+     /// Pose generation of `slab.shown` (`0` before the first commit or after an external step).
+     priv shown_pose_gen: u64 = 0u64
+     /// Pose generation of `slab.prev` rotated from `slab.shown`.
+@@ -361,6 +362,89 @@
+     w.pending = w.pending.join(.Rebuild { cause: .Msg })
+ }
+ 
++/// Only paint-token values; no geometry, fonts, opacity, ownership or action changes.
++@derive(Copy)
++pub struct PalettePaint {
++    bg: Option<ui.Color> = .None
++    color: Option<ui.Color> = .None
++    hover_bg: Option<ui.Color> = .None
++}
++
++/// Rebind style palette slots on the live declaration without executing draw
++/// or measuring text. Intern copies rather than mutating shared slots.
++pub fn Scene.repaint_palette<Msg>(mut w: ui.Scene<Msg>, colors: std.Map<u64, ui.PalettePaint>) {
++    if w.staged || w.pending is .Rebuild { w.invalidate(); return }
++    let d = w.slab.v.decl.len()
++    for i in 0..d {
++        if colors.get_cloned(w.slab.v.decl.id[i].bits) is .Some(p) {
++            let old = w.slab.v.decl.style_of(i)
++            let style = ui.Style {
++                bg: if p.bg is .Some(_) { p.bg } else { old.bg },
++                color: if p.color is .Some(_) { p.color } else { old.color },
++                hover_bg: if p.hover_bg is .Some(_) { p.hover_bg } else { old.hover_bg },
++                ..old
++            }
++            if style != old {
++                let slot = w.slab.v.decl.intern_style(ui.engine.NO_SLOT, style)
++                w.slab.v.decl.style[i] = slot
++            }
++        }
++    }
++    w.hover_only_paint = false
++    w.pending = w.pending.join(.Paint)
++}
++
++/// Narrow retained paint update for a realized plain button. Composite
++/// navigation declarations must rebuild because their neighbor bindings change.
++pub fn Scene.set_plain_enabled<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, enabled: bool) -> bool {
++    if w.staged || w.pending is .Rebuild { return false }
++    let .Some(node) = w.slab.v.decl.find(id) else { return false }
++    let i = node.to_u64()
++    if !(w.slab.v.decl.kind[i] is .Button) || w.slab.v.decl.msg[i] is .None { return false }
++    let marked = false
++    for m in mut w.slab.v.decl.marks {
++        if m.node != node { continue }
++        if m.composite is .Some(_) || m.field_label is .Some(_) || m.is_switch || m.input_handler { return false }
++    }
++    for key in w.slab.v.decl.keys { if key.owner == id { return false } }
++    for m in mut w.slab.v.decl.marks {
++        if m.node != node { continue }
++        marked = true
++        if enabled { m.flags &= ~ui.DISABLED } else { m.flags |= ui.DISABLED }
++    }
++    if !enabled && !marked {
++        ui.engine.insert_mark_sorted(mut w.slab.v.decl, ui.engine.Mark { node, flags: ui.DISABLED, value_at: 0u32, value_len: 0u32 })
++    }
++    w.members.sync(mut w.authority, w.routing.window, w.slab.v.decl, w.slab.v.fields)
++    w.slab.v.decl.owner_gen.clear()
++    w.members.apply_blocks(mut w.slab.v.decl)
++    w.live_routes_hash = members_fingerprint(w.members, w.slab.v.fields.view_of())
++    // Paint-only frames retain the resident binding block; View.msgs was moved at draw.
++    let _ = w.release_unmounted()
++    validate_pending_focus(mut w)
++    w.hover_only_paint = false
++    w.pending = w.pending.join(.Paint)
++    true
++}
++
++@derive(Copy)
++pub struct FrameWork { builds: u64 = 0u64, layouts: u64 = 0u64, probes: u64 = 0u64, paints: u64 = 0u64 }
++
++/// Counts actual executed phases, including an anchor-cap remeasure. Probes
++/// are the retained measurement count of the last layout pass, never the old
++/// pass's cached count on a paint-only frame.
++pub fn Scene.frame_work<Msg>(w: ui.Scene<Msg>) -> ui.FrameWork {
++    let r = ui.FrameWork {}
++    for phase in w.slab.ran {
++        if phase == ui.engine.Phase.Build { r.builds += 1u64 }
++        if phase == ui.engine.Phase.Layout { r.layouts += 1u64 }
++        if phase == ui.engine.Phase.Paint { r.paints += 1u64 }
++    }
++    if w.environment_remeasure { r.layouts += 1u64 }
++    if r.layouts > 0u64 { r.probes = w.slab.laid.all_probes() }
++    r
++}
++
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood):
+ /// advances `trim_gen` when `Scene.trim` shrinks rotating sidecars.
+ @budget(max_heap_allocs: 0)
+@@ -1030,6 +1114,7 @@
+         hover_only = false
+     }
+     w.slab.ran.clear()
++    w.environment_remeasure = false
+     w.a11y.begin()
+     let build = kind is ui.engine.FrameKind.Rebuild { cause: _ }
+     let did_fullscreen = w.fullscreen
+@@ -1420,7 +1505,7 @@
+             w.slab.swap_shown()
+             w.prev_pose_gen = old_shown_gen
+             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
+-            let _ = w.remeasure_anchored_once(text)
++            w.environment_remeasure = w.remeasure_anchored_once(text)
+             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
+             let focus_before = w.eph.focus
+             let vis_before = w.slab.shown.focus_visible
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -478,6 +478,8 @@
+     fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     snap_children: bool = false
++    /// Reflect direct child layout positions along the allocated inline axis, preserving declaration order.
++    mirror_inline: bool = false
+     /// Draw keyboard focus around this shape instead of the larger action box.
+     focus_for: ui.Id = ui.NO_KEY
+     enter_dy: f32 = 0.0
+--- a/pkg/ui/slab/layout.blood
++++ b/pkg/ui/slab/layout.blood
+@@ -1123,6 +1123,21 @@
+     (next, if align == .Baseline { up + down } else { tall }, up)
+ }
+ 
++/// Mirror physical inline placement after the ordinary allocator has chosen
++/// widths and lines/tracks. Descendants are still visited in logical preorder.
++@budget(max_heap_allocs: 0)
++priv fn mirror_inline_children(decl: ui.engine.Decl, i: u64, x0: f32, room: f32, mut laid: ui.engine.Laid) {
++    if !decl.style_of(i).mirror_inline { return }
++    let end = decl.end[i].to_u64()
++    loop (j: u64 = i + 1u64) {
++        if j >= end { break () }
++        let r = laid.target[j]
++        let x = x0.to_f64() + room.to_f64() - (r.x.to_f64() - x0.to_f64()) - r.w.to_f64()
++        laid.target[j].x = x.to_f32()
++        continue(decl.end[j].to_u64())
++    }
++}
++
+ /// Pass 1 down: node `i` has its width; text narrower than its line wraps (the second probe),
+ /// and each child gets its width and x.
+ priv fn grow_w<T: ui.engine.TextSystem>(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, heights: Vec<ui.Sizing>, i: u64, t: T, mut laid: ui.engine.Laid) needs { HostTextOps } {
+@@ -1147,6 +1162,7 @@
+         ui.engine.Kind.Row { align: _ } => {
+             if flow_row(decl, i) {
+                 place_weighted_stack(decl, widths, i, inner_w, x0, true, mut laid)
++                mirror_inline_children(decl, i, x0, inner_w, mut laid)
+                 return
+             }
+             let fixed_total: f32 = 0.0
+@@ -1235,10 +1251,12 @@
+                     }
+                 }
+             }
++            mirror_inline_children(decl, i, x0, inner_w, mut laid)
+         }
+         ui.engine.Kind.Grid { at, cols } => {
+             if i < decl.grid_plans.len() && decl.grid_plans[i] is .Some(plan) {
+                 place_planned_width(decl, widths, i, at.to_u64(), plan, inner_w, x0, mut laid)
++                mirror_inline_children(decl, i, x0, inner_w, mut laid)
+                 return
+             }
+             let a = at.to_u64()
+@@ -1276,14 +1294,17 @@
+                     }
+                 }
+             }
++            mirror_inline_children(decl, i, x0, inner_w, mut laid)
+         }
+         ui.engine.Kind.Col { align } => {
+             let room = if unnarrowed && px > 0.0 { more(inner_w, widest(decl, i, laid)) } else { inner_w }
+             stretch_w(decl, widths, i, x0, room, align, mut laid)
++            mirror_inline_children(decl, i, x0, room, mut laid)
+         }
+         ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } | ui.engine.Kind.Stack => {
+             let room = if unnarrowed && px > 0.0 { more(inner_w, widest(decl, i, laid)) } else { inner_w }
+             stretch_w(decl, widths, i, x0, room, ui.Align.Start, mut laid)
++            mirror_inline_children(decl, i, x0, room, mut laid)
+         }
+         ui.engine.Kind.Button => {
+             if !(heights[i] is ui.Sizing.Fixed { pt: _ }) && decl.text_len[i] != 0u32 && is_multiline_field(decl, i) {

@@ -1,0 +1,2 @@
+records=100000 iterations=64 viewport=320pt overscan=80pt seed_step=173+i_mod_7*19 jump_every_8=i*127+2 estimated_open_ns=1870667 open_allocated_bytes=17054356 open_allocations=95 peak_row_slots=23 peak_hits=15 sampled_rows=1407 peak_rows_measured=23 logical_commits=64 fake_presented=64 batch_allocated_bytes=6102888 batch_allocations=4603 median_ns=24125 p95_ns=28250 max_ns=233667
+process_peak_rss_bytes=27721728 exit=0

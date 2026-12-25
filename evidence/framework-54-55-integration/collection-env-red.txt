@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_keyed_collection.collection request and measure wait for exact environment presentation (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_keyed_collection:vein_keyed_collection.collection request and measure wait for exact environment presentation#af50ba7bc382 (fixtures/keyed-collection/collection_tests.blood:281)
+
+  rerun: blood test 'vein_keyed_collection.collection request and measure wait for exact environment presentation' --engine native
+listed=0 picked=14 executed=14 passed=13 failed=1 skipped=0 refused=0
+exit=1

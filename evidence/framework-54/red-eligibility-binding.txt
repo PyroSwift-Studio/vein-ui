@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_environment.plain button eligibility change is paint-only and never resurrects an old pick (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_environment_replay:vein_environment.plain button eligibility change is paint-only and never resurrects an old pick#d0da1851844d (fixtures/environment/environment_tests.blood:159)
+
+  rerun: blood test 'vein_environment.plain button eligibility change is paint-only and never resurrects an old pick' --engine native
+listed=0 picked=5 executed=5 passed=4 failed=1 skipped=0 refused=0

@@ -1,0 +1,105 @@
+namespace vein_ui_engine
+
+@derive(Copy, Eq)
+pub enum Direction { Ltr, Rtl }
+
+@derive(Copy, Eq)
+pub enum ThemeMode { Dark, Light }
+
+@derive(Copy, Eq)
+pub enum Contrast { Normal, High }
+
+/// Values supplied by the consumer/host; never inferred from platform APIs.
+@derive(Copy, Eq)
+pub struct Environment {
+    backing_scale: f32 = 1.0
+    font_scale: f32 = 1.0
+    direction: Direction = .Ltr
+    theme: ThemeMode = .Dark
+    contrast: Contrast = .Normal
+    motion: ui.MotionPref = .Instant
+    visible: bool = true
+}
+
+pub fn Environment.valid(e: Environment) -> bool {
+    std.f32.is_finite(e.backing_scale) && e.backing_scale >= 0.25 && e.backing_scale <= 8.0 &&
+    std.f32.is_finite(e.font_scale) && e.font_scale >= 0.5 && e.font_scale <= 4.0
+}
+
+/// Integer device edges, not independently rounded dimensions.
+@derive(Copy, Eq)
+pub struct PixelRect { left: i64, top: i64, right: i64, bottom: i64 }
+
+pub fn snap_rect(r: ui.Rect, scale: f32) -> Option<PixelRect> {
+    if !std.f32.is_finite(scale) || scale < 0.25 || scale > 8.0 { return .None }
+    let left = r.x.to_f64() * scale.to_f64()
+    let top = r.y.to_f64() * scale.to_f64()
+    // Match the shared layout edge's f32 addition before scale conversion.
+    let right = (r.x + r.w).to_f64() * scale.to_f64()
+    let bottom = (r.y + r.h).to_f64() * scale.to_f64()
+    if r.w < 0.0 || r.h < 0.0 { return .None }
+    for x in [left, top, right, bottom] {
+        // Limit to exactly representable integer edges; fail closed on extreme layouts.
+        if !std.f64.is_finite(x) || x < -9007199254740991.0 || x > 9007199254740991.0 { return .None }
+    }
+    .Some(PixelRect { left: std.f64.round(left).to_i64(), top: std.f64.round(top).to_i64(),
+        right: std.f64.round(right).to_i64(), bottom: std.f64.round(bottom).to_i64() })
+}
+
+/// Inline edges use direction; block start/end stay top/bottom.
+@derive(Copy, Eq)
+pub struct LogicalInsets {
+    start: f32 = 0.0
+    top: f32 = 0.0
+    end: f32 = 0.0
+    bottom: f32 = 0.0
+}
+pub fn LogicalInsets.physical(p: LogicalInsets, direction: Direction) -> ui.Insets {
+    ui.Insets { left: if direction == .Rtl { p.end } else { p.start },
+        top: p.top, right: if direction == .Rtl { p.start } else { p.end }, bottom: p.bottom }
+}
+
+pub fn logical_placement(p: ui.Placement, direction: Direction) -> ui.Placement {
+    if direction == .Ltr { return p }
+    match p {
+        .TopStart => .TopEnd
+        .TopEnd => .TopStart
+        .BottomStart => .BottomEnd
+        .BottomEnd => .BottomStart
+        .Left => .Right
+        .Right => .Left
+        .LeftStart => .RightStart
+        .LeftEnd => .RightEnd
+        .RightStart => .LeftStart
+        .RightEnd => .LeftEnd
+        _ => p
+    }
+}
+
+/// Named roles are resolved through Blood's existing Theme palette.
+@derive(Copy, Eq)
+pub enum PaletteRole { Background, Surface, Border, Text, Muted, Subtle, Accent }
+
+pub fn Environment.color(e: Environment, role: PaletteRole) -> ui.Color {
+    let theme = if e.theme == .Light { ui.Theme.light() } else { ui.Theme.dark() }
+    if e.contrast == .High {
+        let black = ui.Color.from_rgb(0x000000u32, 1.0)
+        let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+        let bg = if e.theme == .Light { white } else { black }
+        let fg = if e.theme == .Light { black } else { white }
+        return match role {
+            .Background | .Surface => bg
+            .Accent => if e.theme == .Light { ui.Color.from_rgb(0x003399u32, 1.0) } else { ui.Color.from_rgb(0xffdf00u32, 1.0) }
+            _ => fg
+        }
+    }
+    match role {
+        .Background => theme.bg
+        .Surface => theme.surface
+        .Border => theme.border
+        .Text => theme.text
+        .Muted => theme.muted
+        .Subtle => theme.subtle
+        .Accent => theme.accent
+    }
+}

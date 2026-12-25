@@ -1,0 +1,13 @@
+query-v2 test scope=reaching
+vein_identity_replay.Tree must close (depth 0, Direct) unprepared
+refused vein_identity_replay.Tree must close: [access] rejected linear_not_consumed: linear value `t` must be consumed before scope exit (vein_identity_replay:vein_identity_replay.Tree must close) at fixtures/identity/identity_tests.blood:4:12 (expr 7)
+ --> fixtures/identity/identity_tests.blood:4:12
+  |
+4 |     assert t.revision() == 0u64
+ at fixtures/identity/identity_tests.blood:3:13 (expr 1): `t` bound here
+ --> fixtures/identity/identity_tests.blood:3:13
+  |
+3 |     let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+  hint: consume `t` on every exit path (e.g. `close(move t)` or return it)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
