@@ -76,6 +76,36 @@ backend counters remain intact. A rejected request must not discard a pending
 receipt. The logical native-compiled tests demonstrate these invariants; they do
 not reproduce pixel buffers or native compositor behavior.
 
+## Servicing a frame independently of a model commit
+
+A consumer can now service the Scene's pending work without rebuilding the
+application's desired declaration or advancing its revision:
+
+```blood
+tree.input(.Resize { width: 480.0, height: 320.0 })
+if tree.wants_frame_now() {
+    let kind = tree.step_frame(mut backend, ui.OutlineText {})
+}
+```
+
+`wants_frame_now()` delegates to the pinned Scene's immediate-refresh query;
+`step_frame` delegates to its existing frame pipeline, returning
+`ui.engine.FrameKind` (`.Idle`, `.Paint`, `.Relayout`, or `.Rebuild`).
+The host provides monotonic timestamps via the existing `.Tick` input.
+Neither an idle step nor a redraw changes the consumer model revision. A
+redraw may prepare a new authority stamp, but it cannot acknowledge a frame
+on behalf of a native host. The existing one-in-flight latch still owns
+backpressure; an outstanding submission is not replaced by subsequent input
+or a redraw. Only the exact completion can release that submission.
+
+This is the frame-service prerequisite of #16, not its full acceptance:
+no native scheduling/visibility policy, reduced-motion or retained animation
+qualification, actual compositor receipt, or geometry-visible claim is made.
+The current row vocabulary has no consumer timer or animation API.
+The logical replay checks idle, hover paint, resize, and outstanding receipt
+backpressure, including 120 fixed-clock idle ticks. The backend is FakeShell
+and the receipt is synthetic, not evidence of Metal display timing.
+
 ## Keys, generations, revisions
 
 - Stable group and row keys derive via `ui.key(parent).child(key)`. A repeated

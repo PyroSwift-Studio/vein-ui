@@ -90,8 +90,18 @@ pub fn Tree.accept<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mo
     if window != t.window || revision != t.rev { fail KeyError.Stale }
     t.model.groups = move groups
     t.scene.invalidate()
-    let _ = t.scene.step_with(t.model, mut shell, text, draw_model)
+    let _ = t.step_frame(mut shell, text)
     t.rev = t.rev + 1u64
+}
+
+/// A host requests a refresh only when the existing Blood Scene has frame work.
+/// This does not certify that a frame was displayed.
+pub fn Tree.wants_frame_now(t: Tree) -> bool { t.scene.wants_frame_now() }
+
+/// Services pending input/layout/paint against the committed model without changing
+/// its revision or confirming presentation. An idle step does not submit paint.
+pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mut shell: S, text: T) -> ui.engine.FrameKind {
+    t.scene.step_with(t.model, mut shell, text, draw_model)
 }
 
 pub fn Tree.revision(t: Tree) -> u64 { t.rev }
