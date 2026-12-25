@@ -1,0 +1,63 @@
+diff --git a/pkg/ui/linux/wayland_buffer_plan.h b/pkg/ui/linux/wayland_buffer_plan.h
+new file mode 100644
+index 0000000..6125b97
+--- /dev/null
++++ b/pkg/ui/linux/wayland_buffer_plan.h
+@@ -0,0 +1,57 @@
++// Internal Linux adapter arithmetic. Surface-local dimensions precede app zoom.
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <limits.h>
++
++typedef enum {
++    UI_WL_INTEGER_UNSUPPORTED, // at least one optional global is absent
++    UI_WL_INTEGER_WAITING,     // both globals, no preferred_scale event yet
++    UI_WL_FRACTIONAL,
++} UiWlScaleSource;
++
++typedef struct {
++    UiWlScaleSource source;
++    uint32_t scale_120, buffer_scale, width_px, height_px;
++    // Set destination with the matching buffer, or unset (-1,-1) if a viewport exists.
++    int32_t destination_w, destination_h;
++} UiWlBufferPlan;
++
++// Return false instead of silently clamping, stretching, or substituting a density.
++// The adapter supplies actual target limits, not a guessed monitor DPI.
++static inline bool ui_wl_buffer_plan(
++    uint32_t surface_w, uint32_t surface_h,
++    bool fractional_global, bool viewporter_global,
++    bool have_preferred, uint32_t preferred_120, uint32_t integer_scale,
++    uint32_t max_dim, uint64_t max_pixels, UiWlBufferPlan *out
++) {
++    if (!out || !surface_w || !surface_h || surface_w > INT32_MAX || surface_h > INT32_MAX ||
++        !max_dim || !max_pixels) return false;
++    bool both = fractional_global && viewporter_global;
++    bool fraction = both && have_preferred;
++    // Blood's existing integer path supports 1–4. Reject invalid observations rather than
++    // relabelling a clamped value as exact.
++    if (!fraction && (integer_scale < 1u || integer_scale > 4u)) return false;
++    uint32_t scale = fraction ? preferred_120 : integer_scale * 120u;
++    // Positive protocol numerator, supported existing environment density range 0.25–8.
++    if (scale < 30u || scale > 960u) return false;
++    // Protocol top-level buffer size: round nearest, ties away from zero. Integer arithmetic
++    // avoids the double round of rounded(engine-point extent) * app zoom * density.
++    uint64_t pw = ((uint64_t)surface_w * scale + 60u) / 120u;
++    uint64_t ph = ((uint64_t)surface_h * scale + 60u) / 120u;
++    if (!pw || !ph || pw > max_dim || ph > max_dim || pw > max_pixels / ph) return false;
++    *out = (UiWlBufferPlan){
++        .source = fraction ? UI_WL_FRACTIONAL : (both ? UI_WL_INTEGER_WAITING : UI_WL_INTEGER_UNSUPPORTED),
++        .scale_120 = scale, .buffer_scale = fraction ? 1u : integer_scale,
++        .width_px = (uint32_t)pw, .height_px = (uint32_t)ph,
++        .destination_w = fraction ? (int32_t)surface_w : -1,
++        .destination_h = fraction ? (int32_t)surface_h : -1,
++    };
++    return true;
++}
++
++// A plan cannot be applied to an old-dimension buffer. Actual commit, frame ownership,
++// viewport lifecycle and presentation witness remain responsibilities of the existing host.
++static inline bool ui_wl_buffer_matches(const UiWlBufferPlan *plan, uint32_t w, uint32_t h) {
++    return plan && w == plan->width_px && h == plan->height_px;
++}
