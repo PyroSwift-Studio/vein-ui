@@ -48,3 +48,8 @@ Optional responsive foundations: [constraint sizing and weighted flow](docs/cons
 `scripts/anchored-overlays.sh /path/to/pinned-blood` exercises the typed
 scroll and root-layer portal seam: same-frame anchors, collision, modal
 routing, dismissal and focus restoration. See [anchored overlays](docs/anchored-overlays.md).
+
+The responsive and planned-grid primitive tracer is documented in
+[responsive containers and planned grids](docs/responsive-grid.md).
+`scripts/responsive-grid.sh` runs the public logical-engine gate and existing
+flow/overlay/layout/identity regression fixtures against the same pinned source.

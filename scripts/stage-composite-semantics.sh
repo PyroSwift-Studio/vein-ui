@@ -1,5 +1,5 @@
 #!/bin/bash
-# Apply only to a disposable, verified Blood v0.0.22 archive after verified constraint-flow and anchored-overlay patches.
+# Apply only to a disposable, verified Blood v0.0.22 archive after verified constraint-flow, anchored-overlay and planned-grid patches.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 [[ $# == 1 ]] || { echo "usage: $0 <staged Blood workspace>" >&2; exit 2; }

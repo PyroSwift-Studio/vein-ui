@@ -141,7 +141,7 @@
          }
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
-@@ -2961,6 +2961,7 @@
+@@ -2994,6 +2994,7 @@
      flags: u8
      value_at: u32
      value_len: u32
@@ -149,7 +149,7 @@
  }
  
  namespace ui
-@@ -3019,6 +3020,16 @@
+@@ -3052,6 +3053,16 @@
      let at = v.decl.bytes.len().to_u32()
      v.decl.bytes.push_bytes(digits[0u64..len])
      push_describe_mark(mut v, node, flags, at, len.to_u32())
