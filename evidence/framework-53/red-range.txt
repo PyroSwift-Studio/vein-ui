@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.native_composite_supported (fixtures/composite-semantics/semantic_tests.blood) at fixtures/composite-semantics/semantic_tests.blood:85:10
+  --> fixtures/composite-semantics/semantic_tests.blood:85:10
+   |
+85 |  assert !vein_ui_engine.native_composite_supported()
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1
