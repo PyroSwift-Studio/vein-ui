@@ -57,6 +57,10 @@ if [[ "$mode" == --vein-tree ]]; then
     git apply --check "$repo/patches/blood-v0.0.22-web-projector.patch"
     git apply "$repo/patches/blood-v0.0.22-web-projector.patch"
     shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-projector.after.sha256"
+    shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-render.before.sha256"
+    git apply --check "$repo/patches/blood-v0.0.22-web-render.patch"
+    git apply "$repo/patches/blood-v0.0.22-web-render.patch"
+    shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-render.after.sha256"
     cp -R "$repo/engine" "$out/upstream/engine"
     cp "$repo/fixtures/web-tree/bridge.blood" "$out/upstream/engine/web_bridge.blood"
     # Web dependency exists only in this disposable target; native package and API unchanged.
@@ -66,7 +70,7 @@ if [[ "$mode" == --vein-tree ]]; then
     printf '%s\n' 'Workspace { members: ["std", "pkg/verify", "pkg/abi", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/web", "engine"] }' > workspace.blood
     "$blood" --db db load . > "$out/load.txt" 2>&1 || { cat "$out/load.txt"; die "Vein workspace rejected"; }
     "$blood" --db db build "$entry" --cdylib --target wasm32-unknown-unknown --emit-ir -o "$out/ir" 2>&1 | tee "$out/ir-build.txt" || die "Vein IR emission failed"
-    (cd "$repo" && shasum -a 256 engine/*.blood fixtures/web-tree/* patches/blood-v0.0.22-web-projector.* > "$out/vein-source.sha256")
+    (cd "$repo" && shasum -a 256 engine/*.blood fixtures/web-tree/* patches/blood-v0.0.22-web-projector.* patches/blood-v0.0.22-web-render.* > "$out/vein-source.sha256")
     stock=1
 else
     set +e
@@ -125,6 +129,7 @@ if [[ $stock != 0 ]]; then
     cp pkg/ui/linux/shaders.wgsl.inc "$out/preview/ui.wgsl"
     if [[ "$mode" == --vein-tree ]]; then
         sed -e 's/Blood UI · Live preview/Vein UI browser tracer/' -e 's/Switches that keep their identity/One retained Vein tree/' -e '/<p data-example>/d' -e 's/data-height="134"/data-height="160"/' -e 's/Blood preview/Vein raw buttons/' -e '/<section>/,/<\/section>/d' tools/ui-preview/index.html > "$out/preview/index.html"
+        sed 's/data-height="160"/data-height="300"/' "$out/preview/index.html" > "$out/preview/parity.html"
         cp "$repo/fixtures/web-tree/bridge.blood" "$out/preview/view.txt"
     else
         cp tools/ui-preview/switches.blood "$out/preview/view.txt"
@@ -148,3 +153,10 @@ if [[ ${WEB_PREVIEW_BUILD_ONLY:-0} == 1 ]]; then
     exit 0
 fi
 node "$repo/fixtures/$fixture/browser.mjs" "$out/preview" "$chrome" "$out" | tee "$out/browser.txt" || die "browser proof failed"
+if [[ "$mode" == --vein-tree && ${WEB_PREVIEW_PARITY:-0} == 1 ]]; then
+    for lane in canvas gpu fallback; do
+        mkdir "$out/$lane"
+        node "$repo/fixtures/web-tree/browser.mjs" "$out/preview" "$chrome" "$out/$lane" "$lane" > "$out/$lane.json" || die "$lane parity proof unavailable or failed"
+    done
+    node "$repo/fixtures/web-tree/parity.mjs" "$out/canvas.json" "$out/gpu.json" "$out/fallback.json" | tee "$out/parity.txt"
+fi

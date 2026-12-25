@@ -103,3 +103,23 @@ CDP pointer click, DOM semantic action, stable reordered button nodes,
 painted canvas and text, idle sleep and close.
 
 See [recorded qualification](../evidence/ticket-65/README.md).
+
+## Web 03 renderer qualification
+
+The standard 160pt fixture above still forces Canvas 2D. The separate 300pt
+`parity.html` fixture has nested rounded clips, intrinsic text, a width-dependent
+branch and a decorative non-modal overlay. Both renderers consume the exact
+same validated plane schema; the web-only pinned patch admits overlay bits for
+ordinary quads and text, not overlay controls. Images, custom surfaces, strokes,
+triangles, glyph/icon planes, editable controls and general/modal overlays are
+not qualified. Text is browser Canvas2D font drawing from Blood OutlineText
+geometry, not parity of native font shaping, hinting or rasterization.
+
+Request `?backend=gpu` for WebGPU with explicit Canvas2D fallback (actual backend
+shown in the status; startup fallback reason logged by the renderer). If no
+Canvas2D context is available, startup fails. Device loss retires the host,
+removes semantic targets and requires reopening. A GPU browser receipt marks
+successful synchronous command submission and semantic DOM commit, **not**
+GPU completion or physical display. Runtime asynchronous failures can arrive
+later; no physical scanout permission is inferred. See the
+[renderer parity evidence](../evidence/ticket-66/README.md).
