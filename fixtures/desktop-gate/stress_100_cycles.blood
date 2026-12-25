@@ -1034,22 +1034,22 @@ priv fn draw_pipelined_10k(st: PipelinedState, mut v: ui.View<u64>) {
         let g_row = v.open_row("row_${r}", ui.Box { w: .Fixed { pt: st.width }, h: .Fixed { pt: 22.0 }, gap: 4.0 })
         let b_box = ui.Box.fixed(200.0, 20.0)
         let d_box = ui.Box.fixed(120.0, 20.0)
-        v.button_box("lbl_${r}", "rec_${r + 1u64} ep=${st.epoch}", b_box.w, b_box.h, ui.StyleId.none(), r + 1u64)
+        v.button_box("lbl_${r}", "rec_${r + 1u64}", b_box.w, b_box.h, ui.StyleId.none(), r + 1u64)
         v.text_box("det_${r}", "m=${(r * 37u64) % 1000u64}", d_box.w, d_box.h, ui.StyleId.none())
         v.end(move g_row)
     }
     v.end(move g_root)
 }
 
-priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Clock } {
+priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Vec<u64>, u64, u64) needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } {
     let dts: Vec<u64> = []
     let steps: Vec<u64> = []
     let win = ui.Window.open(480.0, 460.0, "Vein Pipelined 60Hz 10k", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
-    if !win.is_open() { return (move dts, move steps, 0u64) }
+    if !win.is_open() { return (move dts, move steps, 0u64, 0u64) }
     let handle = win.host_handle()
     let .Some(ident) = query_mac_identity(handle) else {
         win.close()
-        return (move dts, move steps, 0u64)
+        return (move dts, move steps, 0u64, 0u64)
     }
     let scene = ui.Scene.open<u64>(128u64, 480.0, 460.0)
     let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
@@ -1085,10 +1085,14 @@ priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs
     let presented_times: Vec<u64> = []
     if last_pt > 0u64 { presented_times.push(last_pt) }
 
+    if emit_ready {
+        log_out("LIVE_READY target_frames=$frames")
+    }
     // 60Hz paced pipelined submission loop (16.667ms target cadence, up to RING_COUNT=3 in flight).
     let in_flight: u64 = 0u64
     let target_period_ns: u64 = 16_666_667u64
-    let next_due = std.perf.now_ns()
+    let t_loop0 = std.perf.now_ns()
+    let next_due = t_loop0
 
     for f in 0u64..frames {
         let now = std.perf.now_ns()
@@ -1109,7 +1113,7 @@ priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs
         let bp_spins: u64 = 0u64
         while in_flight >= 2u64 && bp_spins < 200u64 {
             let _ = win.poll(0u64, mut ev)
-            std.time.sleep(std.time.millis(1))
+            std.time.sleep(std.time.millis(2))
             let nr = ui.MacReceiptHost.poll(handle, mut rec_buf)
             for i in 0u64..nr {
                 if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
@@ -1160,6 +1164,7 @@ priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs
         }
     }
 
+    let loop_wall_ns = std.perf.now_ns() - t_loop0
     scene.close()
     win.close()
 
@@ -1168,7 +1173,7 @@ priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs
         let dt = presented_times[i] - presented_times[i - 1u64]
         if dt > 0u64 { dts.push(dt) }
     }
-    (move dts, move steps, presented_times.len())
+    (move dts, move steps, presented_times.len(), loop_wall_ns)
 }
 
 priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } fails { vein_ui_engine.KeyError } {
@@ -1342,7 +1347,7 @@ priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, st
     vein_ui_engine.KeyedList.close(move l)
 
     // 3B. Pipelined 60Hz Metal burst (RING_COUNT=3 overlapped at 16.667ms cadence).
-    let (pipe_dts, pipe_steps, pipe_receipts) = run_pipelined_60hz_burst(60u64)
+    let (pipe_dts, pipe_steps, pipe_receipts, _pipe_wall_ns) = run_pipelined_60hz_burst(60u64, false)
     let pipe_jank16 = count_over_ns(pipe_dts, CEILING_FRAME_INTERVAL_P95_NS)
     let pipe_jank33 = count_over_ns(pipe_dts, 33_333_333u64)
     pipe_dts.sort()
@@ -1431,10 +1436,7 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
 
 priv fn run_live_probe(live_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } {
     let target_frames = live_seconds * 60u64
-    log_out("LIVE_READY target_frames=$target_frames")
-    let t0 = std.perf.now_ns()
-    let (dts, steps, receipts) = run_pipelined_60hz_burst(target_frames)
-    let wall_ns = std.perf.now_ns() - t0
+    let (dts, steps, receipts, wall_ns) = run_pipelined_60hz_burst(target_frames, true)
     let jank16 = count_over_ns(dts, CEILING_FRAME_INTERVAL_P95_NS)
     dts.sort()
     steps.sort()
