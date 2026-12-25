@@ -1,1 +1,1 @@
-Verified 68 original IR shards
+Verified 68 distinct original IR shards (BLAKE3 derive-key b2.unit.bytes.v2); seed cc=b1e48a7f21bae08cfa0b7e29d73fb05bbcf2fbcb56b3faffa1e4dd68636e97eb

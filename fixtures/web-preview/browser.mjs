@@ -87,8 +87,18 @@ try {
   console.log(JSON.stringify({renderer, painted, before:first, after:await rows(), pointer:'CDP press/release; explicit pointercancel', idle:counter, stableMs:350}))
 } finally {
   socket?.close()
-  if (child && child.exitCode === null) { child.kill(); await Promise.race([new Promise(ok=>child.once('exit',ok)),delay(2000)]) }
-  await log.close()
-  server.closeAllConnections()
-  server.close()
+  const alive = () => child && child.exitCode === null && child.signalCode === null
+  try {
+    if (alive()) {
+      const exited = new Promise(ok => child.once('exit', ok))
+      child.kill('SIGTERM')
+      await Promise.race([exited, delay(2000)])
+      if (alive()) { child.kill('SIGKILL'); await Promise.race([exited, delay(2000)]) }
+      assert.ok(!alive(), 'private Chrome did not exit')
+    }
+  } finally {
+    await log.close()
+    server.closeAllConnections()
+    await new Promise(ok => server.close(ok))
+  }
 }

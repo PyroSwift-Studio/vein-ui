@@ -29,6 +29,18 @@ The third row kept ID `95e6f437fa04fde1`. At-rest counter remains stable
 for 350 ms. These are actual headless-browser observations, not GPU
 or native screen evidence.
 
+A follow-up independent review caught invalid initial manifest verification:
+the seed uses domain-separated BLAKE3, not SHA-256, and Bash conditional
+guards did not reliably abort. The initial count-only receipt is retained
+as `initial-unreliable-seed-count.txt`, not acceptance evidence. The
+corrected gate recomputes every manifest digest using pinned Blood's
+native BLAKE3 helper and separately verifies all 68 SHA-256 receipts.
+Corrupt copied seed, duplicate/omitted members, metadata definitions
+(even with correct rehashed receipt), wrong layout/compiler/entry,
+same-length corruption, and symlink are rejected. The wrong archive
+and wrong source pin are rejected at the public entrypoint. The
+hardened gate repeats the same WASM build/replay and Chrome qualification.
+
 The local run retains all machine logs, original IR and compiler
 manifest alongside hashed read-only browser assets. Re-run using
 `scripts/web-preview.sh`; see the [contract](../../docs/web-preview-tracer.md).

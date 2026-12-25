@@ -38,11 +38,18 @@ compile LLVM bitcode directly. This is a local split build, not a claim
 that the stock command succeeded:
 
 1. Blood's `--emit-ir --cdylib --target wasm32-unknown-unknown` emits
-   the pinned preview's standalone IR seed; check its manifest.
+   the pinned preview's standalone IR seed. Require distinct complete
+   regular-file membership, expected schema/entry/target/compiler path and the observed split-lane compiler identity,
+   exact triples and layouts. The digest in the manifest is
+   domain-separated BLAKE3 (context `b2.unit.bytes.v2`), not SHA-256;
+   a tiny native helper built with the same pinned compiler/source std
+   recomputes it. Independently record and check actual SHA-256 for each
+   original shard. Disallow executable IR in the exact metadata shard.
+   Run real copied-seed negative controls before linking.
 2. The emitted metadata-only shard lacks a datalayout. Copy the exact
    wasm32 layout from the emitted runtime into a separate derived copy,
    only if the expected triple/layout and metadata-only checks pass.
-   Record both digests and keep the original. All other shards are
+   Record both SHA-256 digests and keep the original. All other shards are
    unmodified.
 3. Clang serializes actual LLVM IR to bitcode; wasm-ld performs actual
    Wasm codegen/link using the pinned upstream link policy flags. No
@@ -50,7 +57,7 @@ that the stock command succeeded:
    copied without edits.
 
 This path is a qualification workaround for the installed toolchain,
-not a new Blood build system. An unexpected stock error or incompatible
+not a new Blood build system. The fallback rejects any unqualified seed compiler identity; an unexpected stock error or incompatible
 IR/toolchain fails the run. A full Clang with WASM backend and matching
 wasm-ld can bypass the split build through `WASM_CLANG` and `WASM_LD`.
 

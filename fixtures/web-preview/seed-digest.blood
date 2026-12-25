@@ -1,0 +1,11 @@
+/// Seed receipts use the emitter's domain-separated BLAKE3, not SHA-256.
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        for path in std.os.args() {
+            let data = std.sys.Fs.read_text(path) ?? { std.sys.Stdio.eprintln("Cannot read IR shard"); return 1u8 }
+            let hex = std.enc.hex_32(std.hash.blake3_derive_key("b2.unit.bytes.v2", data))
+            std.sys.Stdio.write_out("$hex\n") ?? { return 1u8 }
+        }
+        return 0u8
+    }
+}
