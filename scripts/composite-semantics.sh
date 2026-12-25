@@ -35,6 +35,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
 "$repo/scripts/stage-composite-semantics.sh" "$out/ws" | tee "$out/composite-semantics-patch.txt"
+"$repo/scripts/stage-environment.sh" "$out/ws" | tee "$out/environment-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$repo/fixtures/anchored-overlays" "$repo/fixtures/composite-semantics" "$repo/fixtures/responsive-grid" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"
@@ -46,5 +47,5 @@ for file in fixtures/composite-semantics/semantic_tests.blood fixtures/responsiv
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/composite-semantics/*.blood fixtures/responsive-grid/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* patches/blood-v0.0.22-composite* patches/blood-v0.0.22-planned-grid* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/stage-planned-grid.sh scripts/stage-composite-semantics.sh scripts/composite-semantics.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/composite-semantics/*.blood fixtures/responsive-grid/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* patches/blood-v0.0.22-composite* patches/blood-v0.0.22-planned-grid* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/stage-planned-grid.sh scripts/stage-composite-semantics.sh scripts/composite-semantics.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

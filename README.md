@@ -53,3 +53,5 @@ The responsive and planned-grid primitive tracer is documented in
 [responsive containers and planned grids](docs/responsive-grid.md).
 `scripts/responsive-grid.sh` runs the public logical-engine gate and existing
 flow/overlay/layout/identity regression fixtures against the same pinned source.
+
+- [Host-injected environment, logical direction, paint-only palette and device edges](docs/environment.md)

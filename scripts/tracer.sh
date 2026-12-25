@@ -35,6 +35,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
 "$repo/scripts/stage-composite-semantics.sh" "$out/ws" | tee "$out/composite-semantics-patch.txt"
+"$repo/scripts/stage-environment.sh" "$out/ws" | tee "$out/environment-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/tracer" "$out/ws/fixtures/tracer"
 cat > "$out/ws/workspace.blood" <<'WORKSPACE'
