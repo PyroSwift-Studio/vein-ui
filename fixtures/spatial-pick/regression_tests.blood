@@ -1,0 +1,26 @@
+namespace vein_spatial_pick
+
+test "regression arc exact start endpoint hits with butt cap" {
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 4.0 }
+    let zero_tol = vein_ui_engine.PickTolerance {}
+    let cx = 50.0f32
+    let cy = 50.0f32
+    let r = 30.0f32
+
+    // Exact binary start=0.25, end=1.25: f32 rounding of start endpoint causes rem_euclid to wrap to ~2*pi
+    let arc_pos = vein_ui_engine.SpatialStroke.Arc { center: pt(cx, cy), radius: r, start: 0.25, end: 1.25, ink }
+    let p_start = pt((cx.to_f64() + r.to_f64() * std.f64.cos(0.25)).to_f32(), (cy.to_f64() + r.to_f64() * std.f64.sin(0.25)).to_f32())
+    assert vein_ui_engine.stroke_hit(p_start, arc_pos, .Round, zero_tol, 1.0)?
+    assert vein_ui_engine.stroke_hit(p_start, arc_pos, .Butt, zero_tol, 1.0)?
+}
+
+test "regression polygon hole boundary edges treat all four edges consistently" {
+    let outer: Vec<ui.canvas.Pt> = [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 100.0), pt(0.0, 100.0)]
+    let hole: Vec<ui.canvas.Pt> = [pt(30.0, 30.0), pt(70.0, 30.0), pt(70.0, 70.0), pt(30.0, 70.0)]
+    let poly = vein_ui_engine.PolygonShape { outer, holes: [hole], rule: .EvenOdd }
+    let on_left = vein_ui_engine.point_in_polygon(pt(30.0, 50.0), poly)?
+    let on_right = vein_ui_engine.point_in_polygon(pt(70.0, 50.0), poly)?
+    let on_top = vein_ui_engine.point_in_polygon(pt(50.0, 30.0), poly)?
+    let on_bot = vein_ui_engine.point_in_polygon(pt(50.0, 70.0), poly)?
+    assert on_left == on_right && on_top == on_bot && on_left == on_top
+}

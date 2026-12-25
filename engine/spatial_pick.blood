@@ -340,7 +340,7 @@ priv fn point_in_validated_polygon(p: ui.canvas.Pt, poly: PolygonShape) -> bool 
     if !pick_pt_ok(p) { return false }
     if !point_in_ring(p, poly.outer, poly.rule) { return false }
     for h in poly.holes {
-        if point_in_ring_even_odd(p, h) { return false }
+        if point_in_ring(p, h, .EvenOdd) { return false }
     }
     true
 }
@@ -617,11 +617,21 @@ priv fn arc_distance_f64(p: ui.canvas.Pt, center: ui.canvas.Pt, radius: f32, sta
     let tau = 6.283185307179586
     let ang = if vx * vx + vy * vy < 1.0e-12 { a0 } else { std.f64.atan2(vy, vx) }
     let rel = std.f64.rem_euclid(ang - a0, tau)
-    if sweep < 0.0 && rel > 0.0 { rel -= tau }
+    let ang_tol = std.num.min<f64>(1.0e-3, std.num.max<f64>(1.0e-5, 1.0e-6 * (std.f64.abs(cx) + std.f64.abs(cy) + r) / std.num.max<f64>(r, 1.0e-3)))
+    if sweep >= 0.0 {
+        if rel > tau - ang_tol { rel -= tau }
+    } else if rel > ang_tol {
+        rel -= tau
+    }
     let t = rel / sweep
     let d_arc = std.f64.abs(std.f64.hypot(vx, vy) - r)
     if caps == .Butt {
-        return if t >= -1.0e-6 && t <= 1.0 + 1.0e-6 { .Some(d_arc) } else { .None }
+        let ok = if sweep >= 0.0 {
+            rel >= -ang_tol && rel <= sweep + ang_tol
+        } else {
+            rel <= ang_tol && rel >= sweep - ang_tol
+        }
+        return if ok { .Some(d_arc) } else { .None }
     }
     let e0x = cx + r * std.f64.cos(a0)
     let e0y = cy + r * std.f64.sin(a0)

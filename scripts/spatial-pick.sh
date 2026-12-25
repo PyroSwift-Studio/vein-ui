@@ -50,9 +50,10 @@ WORKSPACE
 cd "$out/ws"
 if [[ "$mode" == --tests-only ]]; then
     "$blood" --db "$out/db" test "fixtures/spatial-pick/pick_tests.blood" | tee "$out/spatial-pick-pick_tests.txt"
+    "$blood" --db "$out/db" test "fixtures/spatial-pick/regression_tests.blood" | tee "$out/spatial-pick-regression_tests.txt"
     exit 0
 fi
-for item in spatial-pick/pick_tests spatial-viewport/viewport_tests spatial-viewport/oracle_tests spatial-paint/paint_tests framework-exam/exam_tests keyed-collection/collection_tests identity/identity_tests; do
+for item in spatial-pick/pick_tests spatial-pick/regression_tests spatial-viewport/viewport_tests spatial-viewport/oracle_tests spatial-paint/paint_tests framework-exam/exam_tests keyed-collection/collection_tests identity/identity_tests; do
     "$blood" --db "$out/db" test "fixtures/$item.blood" | tee "$out/${item//\//-}.txt"
 done
 if [[ -f fixtures/spatial-pick/staged-native.blood.txt && -f fixtures/spatial-pick/native-main.blood.txt ]]; then
