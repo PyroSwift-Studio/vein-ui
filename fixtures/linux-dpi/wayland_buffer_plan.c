@@ -10,7 +10,47 @@ static UiWlBufferPlan get(uint32_t w, uint32_t h, bool fs, bool vp, bool have,
     return p;
 }
 
+static void generation_controls(void) {
+    UiWlBackingEpoch epoch = {0};
+    UiWlBackingKey integer = { .w=121, .h=120, .gpu_w=121, .gpu_h=120, .scale=2, .effective_scale=2, .buffer_scale=2,
+        .destination_w=-1, .destination_h=-1 };
+    UiWlBackingKey fractional = integer;
+    fractional.buffer_scale=1; fractional.destination_w=121; fractional.destination_h=120;
+    assert(!ui_wl_backing_current(&epoch, 0));
+    ui_wl_backing_observe(&epoch, integer);
+    uint64_t old = epoch.generation;
+    assert(ui_wl_backing_current(&epoch, old));
+    ui_wl_backing_observe(&epoch, integer);
+    assert(ui_wl_backing_current(&epoch, old));
+    // Same w/h and density; only protocol mapping changed. Reject prior frame.
+    ui_wl_backing_observe(&epoch, fractional);
+    assert(!ui_wl_backing_current(&epoch, old));
+    const uint64_t newer = epoch.generation;
+    assert(ui_wl_backing_current(&epoch, newer));
+    // ABA transition cannot re-admit a frame with the same geometry.
+    ui_wl_backing_observe(&epoch, integer);
+    assert(!ui_wl_backing_current(&epoch, old) && !ui_wl_backing_current(&epoch, newer));
+    uint64_t fresh=epoch.generation;
+    integer.effective_scale=2.5f;
+    ui_wl_backing_observe(&epoch, integer);
+    assert(!ui_wl_backing_current(&epoch, fresh));
+    fresh=epoch.generation;
+    integer.w=120;
+    ui_wl_backing_observe(&epoch, integer);
+    assert(!ui_wl_backing_current(&epoch, fresh));
+    // Saturation permanently refuses old or wrapped authority.
+    epoch.generation=UINT64_MAX-1;
+    integer.h=119;
+    ui_wl_backing_observe(&epoch, integer);
+    assert(!ui_wl_backing_current(&epoch, UINT64_MAX));
+    integer.w=101;
+    ui_wl_backing_observe(&epoch, integer);
+    assert(epoch.generation==UINT64_MAX && !ui_wl_backing_current(&epoch, old));
+    puts("PASS unchanged, same-density protocol transition, ABA, zoom, resize, generation saturation");
+}
+
 int main(void) {
+    generation_controls();
     // Protocol preference is in 120ths. The independent axes use top-level half-up rounding.
     const uint32_t n[] = {120, 150, 180, 210, 240, 300, 360};
     const uint32_t ws[] = {101, 126, 152, 177, 202, 253, 303};

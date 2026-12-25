@@ -1,0 +1,31 @@
+Evidence directory: <staged>
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_buffer_plan.h: OK
+fbb1ba1e24c47b43dfb5a2025b3275ea12c98547357724f4d9c3b2e4a93c55f0  <repo>/patches/blood-v0.0.22-linux-dpi-plan.patch
+<repo>/patches/blood-v0.0.22-linux-dpi-native.patch:591: new blank line at EOF.
++
+<repo>/patches/blood-v0.0.22-linux-dpi-native.patch:1072: new blank line at EOF.
++
+warning: 2 lines add whitespace errors.
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/protocols/fractional-scale-v1-client-protocol.h: OK
+pkg/ui/linux/protocols/fractional-scale-v1-protocol.c: OK
+pkg/ui/linux/protocols/viewporter-client-protocol.h: OK
+pkg/ui/linux/protocols/viewporter-protocol.c: OK
+1d448052e7bf053a3874bc1080f73beb7ee87b2f433503f6cdbd39ff4f80ca79  <repo>/patches/blood-v0.0.22-linux-dpi-native.patch
+8e3b7543f94787b3bac894af3585f73136ab96a45a1dd76eacc09878928496a8  <repo>/fixtures/linux-dpi/actual_wayland_plan.c
+f41aa4b8ff22eaa072160d5771c1043cff6f3ccb95463eb82966c3a8660b19f0  <repo>/fixtures/linux-dpi/wayland_buffer_plan.c
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+PASS unchanged, same-density protocol transition, ABA, zoom, resize, generation saturation
+PASS 7 fractional scales, 3 missing-global combinations, configure/preference/detach, two surfaces, zoom counterexample, exact limits and refusal preservation
