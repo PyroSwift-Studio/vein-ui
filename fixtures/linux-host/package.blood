@@ -1,0 +1,16 @@
+Package {
+    name: "vein_linux_host"
+    version: "0.1.0"
+    entry: "vein_linux_host.main"
+    caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.tokens" },
+        Dep { name: "ui.render_plan" },
+        Dep { name: "vein_ui_engine" },
+        Dep { name: "vein_host_linux", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["blood_linux_receipt_test_inject", "blood_linux_test_lose_device"] }
+    test_deps: [Dep { name: "verify" }]
+}

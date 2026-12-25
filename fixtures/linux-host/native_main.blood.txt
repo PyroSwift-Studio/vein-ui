@@ -1,0 +1,609 @@
+namespace vein_linux_host
+
+fn native_rgba_checker(w: u64, h: u64, r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 4u64 + y / 4u64) % 2u64) == 0u64
+            px.push(if even { r1 } else { r2 })
+            px.push(if even { g1 } else { g2 })
+            px.push(if even { b1 } else { b2 })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn native_nodes(slot: u32, note_val: str, title: str, swapped: bool) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let b = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 102u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let c = vein_ui_engine.Node {
+        key: "row_c"
+        kind: .Button { label: "Gamma", action: 103u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let d = vein_ui_engine.Node {
+        key: "row_d"
+        kind: .Button { label: "Delta", action: 104u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let e = vein_ui_engine.Node {
+        key: "row_e"
+        kind: .Button { label: "Epsilon", action: 105u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let items: Vec<vein_ui_engine.Node> = if swapped {
+        [move b, move a, move c, move d, move e]
+    } else {
+        [move a, move b, move c, move d, move e]
+    }
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "scroller"
+                    kind: .Scroll
+                    layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 96.0 }, gap: 4.0 }
+                    children: move items
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(48.0, 48.0)
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "Note", value: note_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }
+                },
+            ]
+        }
+    ]
+}
+
+fn commit_native(mut s: vein_host_linux.LinuxSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+fn pump_events_brief(mut s: vein_host_linux.LinuxSession, mut ev: [ui.engine.HostEvent; 32], rounds: u64) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    for _r in 0u64..rounds {
+        let n = s.poll_events(12u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return false }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    true
+}
+
+fn pump_until_promoted(
+    mut br: vein_host_linux.LinuxResourceBridge,
+    mut s: vein_host_linux.LinuxSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.LinuxHost } {
+    for _tick in 0u64..60u64 {
+        match br.poll_and_settle(mut s) {
+            .Ok(.Promoted { receipt }) => return .Some(receipt)
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        let n = s.poll_events(12u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+fn drain_one_posted_displayed(
+    mut s: vein_host_linux.LinuxSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.LinuxHost } {
+    if !s.post_event(kind, mods, a, b) { return .None }
+    for _t in 0u64..16u64 {
+        let n = s.poll_events(8u64, mut ev)
+        for i in 0u64..n {
+            let e = ev[i]
+            if e.kind == kind && s.route_host_event_displayed(e) is .Some(res) {
+                return .Some(res)
+            }
+            let _ = s.route_host_event_displayed(e)
+        }
+    }
+    .None
+}
+
+priv fn run_linux_host_probe(lane: str) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let mode: ui.SurfaceMode = if lane == "headless" {
+        ui.SurfaceMode.Headless {}
+    } else {
+        ui.SurfaceMode.Standard {}
+    }
+    let .Some(s0) = vein_host_linux.LinuxSession.open(
+        360.0, 260.0, "Vein Linux Host Qualification", ui.tokens.Theme.Dark, mode, 64u64,
+    ) else { return 2u8 }
+    let br = vein_host_linux.LinuxResourceBridge.open_for(s0, 8u64, 4u64, 16u64)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+
+    let info = s0.adapter_info()
+    let expected_backend: vein_host_linux.LinuxBackendKind = if lane == "wayland" {
+        .Wayland
+    } else if lane == "x11" {
+        .X11
+    } else {
+        .Headless
+    }
+    if info.backend_kind != expected_backend {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 3u8
+    }
+    if info.classification != .SoftwareLavapipe {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 4u8
+    }
+    let backend_str = match info.backend_kind {
+        .Headless => "Headless"
+        .Wayland => "Wayland"
+        .X11 => "X11"
+    }
+    let class_str = match info.classification {
+        .SoftwareLavapipe => "SoftwareLavapipe"
+        .HardwareGpu => "HardwareGpu"
+        .Unknown => "Unknown"
+    }
+    log_line("ADAPTER_INFO lane=$lane backend=$backend_str classification=$class_str adapter_type=${info.adapter_type} vendor_id=${info.vendor_id} name=${info.name}")
+
+    let caps = s0.input_capabilities()
+    if !caps.linux_host_supported || caps.mac_host_supported || caps.windows_host_supported {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 5u8
+    }
+
+    let panel_id = vein_ui_engine.group_id("panel")
+    let title_id = panel_id.child("title")
+    let note_id = panel_id.child("note")
+    let sc_id = panel_id.child("scroller")
+    let a_id = sc_id.child("row_a")
+    let d_id = sc_id.child("row_d")
+
+    if s0.presented_geometry(title_id) != .Err(.NotPresented) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 6u8
+    }
+    if drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_DOWN, 0u32, 32 * 16, 32 * 16) != .Some(.Rejected { reason: .Unconfirmed }) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 7u8
+    }
+
+    let img1 = native_rgba_checker(16u64, 16u64, 240u8, 60u8, 40u8, 30u8, 30u8, 40u8)
+    let .Ok(l1) = br.upload_image(mut s0, img1.view_of(), 16u64, 16u64) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 8u8
+    }
+
+    let _ = pump_events_brief(mut s0, mut ev, 2u64)
+    let _ = s0.sync_backing()
+    if !commit_native(mut s0, native_nodes(l1.slot, "init", "Linux Live 1", false)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 9u8
+    }
+    if !(br.step_and_present_with(mut s0, [l1]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 10u8
+    }
+    let .Some(rec1) = pump_until_promoted(mut br, mut s0, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 11u8
+    }
+    let pt1 = rec1.presented_ns() ?? 0u64
+    let ser1 = rec1.submit_serial
+    let stamp1 = s0.presented_stamp()
+    let dgen1 = s0.device_gen()
+    let lgen1 = s0.layer_gen()
+    let .Ok(gt1) = s0.presented_geometry(title_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 12u8
+    }
+    let pw1 = gt1.pixel_rect.right - gt1.pixel_rect.left
+    if pt1 == 0u64 || pw1 <= 0i64 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 13u8
+    }
+    log_line("PRESENTED_1 lane=$lane serial=$ser1 presented_ns=$pt1 header_w=${gt1.rect.w} pixel_w=$pw1 dgen=$dgen1 lgen=$lgen1")
+
+    // Edit field state through Tree.edit_field and verify persistence through all recoveries.
+    s0.input(.Focus { id: note_id })
+    let .Some(pick_note) = s0.control(note_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 14u8
+    }
+    let .Some(route_note) = s0.field_route(note_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 15u8
+    }
+    if !s0.edit_field(pick_note, ui.FieldChange {
+        operation: .Paste
+        selection: ui.FieldSelection { anchor: 0u64, caret: 4u64 }
+        text: "persisted-across-linux-recovery"
+        basis: .Some(route_note.text_rev)
+    }) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 16u8
+    }
+
+    // Stage 2: In-flight lease replacement + resize -> BlockedOnResize -> finish_resize -> new receipt.
+    if !commit_native(mut s0, native_nodes(l1.slot, s0.value_of(note_id) ?? "", "Linux Pre-Replace", false)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 17u8
+    }
+    if !(br.step_and_present_with(mut s0, [l1]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 18u8
+    }
+    let img2 = native_rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
+    let .Ok(l2) = br.replace_image(mut s0, l1, img2.view_of(), 32u64, 32u64) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 19u8
+    }
+    if br.stats().pool.retired_pending_count != 1u64 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 20u8
+    }
+    if pump_until_promoted(mut br, mut s0, mut ev) is .None {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 21u8
+    }
+    if br.stats().pool.retired_pending_count != 0u64 || br.stats().reclaimed_gpu_textures != 1u64 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 22u8
+    }
+    if !(br.begin_resize(mut s0, 520u32, 340u32) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 23u8
+    }
+    if !(br.can_present(s0) is .Err(.BlockedOnResize)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 24u8
+    }
+    let _ = pump_events_brief(mut s0, mut ev, 2u64)
+    if !(br.finish_resize(mut s0) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 25u8
+    }
+    let lgen2 = s0.layer_gen()
+    if lgen2 == lgen1 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 26u8
+    }
+    if !commit_native(mut s0, native_nodes(l2.slot, s0.value_of(note_id) ?? "", "Linux Resized 2", false)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 27u8
+    }
+    if !(br.step_and_present_with(mut s0, [l2]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 28u8
+    }
+    let .Some(rec2) = pump_until_promoted(mut br, mut s0, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 29u8
+    }
+    let pt2 = rec2.presented_ns() ?? 0u64
+    let .Ok(gt2) = s0.presented_geometry(title_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 30u8
+    }
+    let pw2 = gt2.pixel_rect.right - gt2.pixel_rect.left
+    if pt2 <= pt1 || !(gt2.rect.w > gt1.rect.w + 100.0) || pw2 <= pw1 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 31u8
+    }
+    log_line("RESIZED_2 lane=$lane lgen=$lgen2 presented_ns=$pt2 header_w=${gt2.rect.w} pixel_w=$pw2")
+
+    // Stage 3: #12 Input parity (H/V scroll, clipped rejection, L/R/M mouse buttons, capture, EV_BLUR cancel, Tab/Enter).
+    let .Ok(gsc) = s0.presented_geometry(sc_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 32u8
+    }
+    let sx = ((gsc.rect.x + gsc.rect.w * 0.5) * 16.0).to_i32()
+    let sy = ((gsc.rect.y + gsc.rect.h * 0.5) * 16.0).to_i32()
+    if drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_MOVE, 0u32, sx, sy) is .None {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 33u8
+    }
+    if !(drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_SCROLL, 0u32, -(20 * 16), -(48 * 16)) is .Some(.Delivered { outcome })
+        && outcome.target == .Some(sc_id) && outcome.scroll_dx > 19.0 && outcome.scroll_dy > 47.0) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 34u8
+    }
+    if !(br.step_and_present_with(mut s0, [l2]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 35u8
+    }
+    let .Some(rec3) = pump_until_promoted(mut br, mut s0, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 36u8
+    }
+    let pt3 = rec3.presented_ns() ?? 0u64
+    let .Ok(gsc3) = s0.presented_geometry(sc_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 37u8
+    }
+    let .Ok(ga3) = s0.presented_geometry(a_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 38u8
+    }
+    let .Ok(gd3) = s0.presented_geometry(d_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 39u8
+    }
+    if !(gsc3.scroll_offset > 40.0) || !ga3.clip.clipped_out {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 40u8
+    }
+    let ax = ((ga3.rect.x + ga3.rect.w * 0.5) * 16.0).to_i32()
+    let ay = ((ga3.rect.y + ga3.rect.h * 0.5) * 16.0).to_i32()
+    if drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_DOWN, 0u32, ax, ay) != .Some(.Rejected { reason: .Clipped }) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 41u8
+    }
+    let dx = ((gd3.visible_rect.x + 12.0) * 16.0).to_i32()
+    let dy = ((gd3.visible_rect.y + 8.0) * 16.0).to_i32()
+    let _ = drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_DOWN, 0u32, dx, dy)
+    let left_up = drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_UP, 0u32, dx, dy)
+    let left_act: u64 = if left_up is .Some(.Delivered { outcome }) { outcome.action ?? 0u64 } else { 0u64 }
+    if left_act != 104u64 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 42u8
+    }
+    let right_bits = 1u32 << ui.engine.BUTTON_SHIFT
+    if !(drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_DOWN, right_bits, dx, dy) is .Some(.Delivered { outcome })
+        && outcome.button == .Some(.Right) && outcome.capture_active) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 43u8
+    }
+    if !(drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_UP, right_bits, dx, dy) is .Some(.Delivered { outcome })
+        && outcome.button == .Some(.Right) && outcome.capture_released && outcome.action is .None) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 44u8
+    }
+    let mid_bits = 2u32 << ui.engine.BUTTON_SHIFT
+    if !(drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_DOWN, mid_bits, dx, dy) is .Some(.Delivered { outcome })
+        && outcome.button == .Some(.Middle) && outcome.capture_active) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 45u8
+    }
+    if !(drain_one_posted_displayed(mut s0, mut ev, ui.engine.EV_BLUR, 0u32, 0, 0) is .Some(.Delivered { outcome })
+        && outcome.capture_cancelled) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 46u8
+    }
+    log_line("INPUT_PARITY_3 lane=$lane presented_ns=$pt3 scroll_y=${gsc3.scroll_offset} left_act=$left_act right_ok=1 mid_cancel=1")
+
+    // Stage 4: DPI UI scale (1.5x) + sync_backing -> pixel width grows cleanly -> restore 1.0x.
+    if !s0.set_ui_scale(1500u64) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 47u8
+    }
+    let _ = s0.sync_backing()
+    if !commit_native(mut s0, native_nodes(l2.slot, s0.value_of(note_id) ?? "", "Linux DPI 1.5x", false)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 48u8
+    }
+    if !(br.step_and_present_with(mut s0, [l2]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 49u8
+    }
+    let .Some(rec4) = pump_until_promoted(mut br, mut s0, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 50u8
+    }
+    let pt4 = rec4.presented_ns() ?? 0u64
+    let .Ok(gt4) = s0.presented_geometry(title_id) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 51u8
+    }
+    let pw4 = gt4.pixel_rect.right - gt4.pixel_rect.left
+    if pt4 <= pt3 || pw4 <= pw2 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 52u8
+    }
+    let _ = s0.set_ui_scale(1000u64)
+    let _ = s0.sync_backing()
+    log_line("DPI_SCALE_4 lane=$lane presented_ns=$pt4 pixel_w_1x=$pw2 pixel_w_15x=$pw4")
+
+    // Stage 5: Suspend / resume -> Hidden disarm (0 encodes) -> resume -> present.
+    if !(br.suspend(mut s0) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 53u8
+    }
+    if !(br.can_present(s0) is .Err(.SurfaceUnavailable)) || s0.frame_schedule().decision != .Hidden {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 54u8
+    }
+    let enc_before = s0.encodes_count()
+    if br.step_and_present_with(mut s0, [l2]) is .Ok(_) || s0.encodes_count() != enc_before {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 55u8
+    }
+    if !(br.resume(mut s0) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 56u8
+    }
+    let _ = pump_events_brief(mut s0, mut ev, 2u64)
+    let _ = s0.sync_backing()
+    if !commit_native(mut s0, native_nodes(l2.slot, s0.value_of(note_id) ?? "", "Linux Resumed 5", false)) {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 57u8
+    }
+    match br.step_and_present_with(mut s0, [l2]) {
+        .Ok(_) => ()
+        .Err(err) => {
+            log_line("STAGE5_ERR err=$err dgen=${s0.device_gen()} lgen=${s0.layer_gen()} open=${s0.is_open()}")
+            vein_host_linux.LinuxSession.close(move s0)
+            return 58u8
+        }
+    }
+    let .Some(rec5) = pump_until_promoted(mut br, mut s0, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 59u8
+    }
+    let pt5 = rec5.presented_ns() ?? 0u64
+    if pt5 <= pt4 {
+        vein_host_linux.LinuxSession.close(move s0)
+        return 60u8
+    }
+    log_line("SUSPEND_RESUME_5 lane=$lane presented_ns=$pt5")
+
+    // Stage 6: Surface adopt -> layer_gen bump + stale stamp1 rejected.
+    let lgen_pre_adopt = s0.layer_gen()
+    let (s1, adopt_res) = br.adopt_surface(move s0, ui.tokens.Theme.Dark, mode)
+    if !(adopt_res is .Ok(_)) || s1.layer_gen() == lgen_pre_adopt {
+        vein_host_linux.LinuxSession.close(move s1)
+        return 61u8
+    }
+    let _ = pump_events_brief(mut s1, mut ev, 2u64)
+    let _ = s1.sync_backing()
+    if !commit_native(mut s1, native_nodes(l2.slot, s1.value_of(note_id) ?? "", "Linux Adopted 6", true)) {
+        vein_host_linux.LinuxSession.close(move s1)
+        return 62u8
+    }
+    if !(br.step_and_present_with(mut s1, [l2]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s1)
+        return 63u8
+    }
+    let .Some(rec6) = pump_until_promoted(mut br, mut s1, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s1)
+        return 64u8
+    }
+    let pt6 = rec6.presented_ns() ?? 0u64
+    if pt6 <= pt5 || s1.route_input(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) {
+        vein_host_linux.LinuxSession.close(move s1)
+        return 65u8
+    }
+    log_line("ADOPT_RECREATE_6 lane=$lane lgen=${s1.layer_gen()} presented_ns=$pt6")
+
+    // Stage 7: Full window recreation -> new device_gen + old lease l2 rejected.
+    let .Some(s2) = br.recreate_window(
+        move s1, 420.0, 280.0, "Vein Linux Recreated", ui.tokens.Theme.Dark, mode,
+    ) else { return 66u8 }
+    if s2.device_gen() == dgen1 || s2.device_gen() == 0u64 || !(br.pool.validate_lease(l2) is .Err(.StaleHandle)) {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 67u8
+    }
+    let img3 = native_rgba_checker(24u64, 24u64, 240u8, 190u8, 30u8, 40u8, 30u8, 20u8)
+    let .Ok(l3) = br.upload_image(mut s2, img3.view_of(), 24u64, 24u64) else {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 68u8
+    }
+    let _ = pump_events_brief(mut s2, mut ev, 2u64)
+    let _ = s2.sync_backing()
+    if !commit_native(mut s2, native_nodes(l3.slot, s2.value_of(note_id) ?? "", "Linux Recreated 7", true)) {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 69u8
+    }
+    if !(br.step_and_present_with(mut s2, [l3]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 70u8
+    }
+    let .Some(rec7) = pump_until_promoted(mut br, mut s2, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 71u8
+    }
+    let pt7 = rec7.presented_ns() ?? 0u64
+    if pt7 <= pt6 {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 72u8
+    }
+    log_line("WINDOW_RECREATE_7 lane=$lane dgen=${s2.device_gen()} presented_ns=$pt7")
+
+    // Stage 8: Real wgpu_linux device loss + recovery preserving Tree logical state.
+    br.trigger_device_loss(mut s2)
+    if !s2.is_device_lost() || !(br.can_present(s2) is .Err(.DeviceLost)) {
+        vein_host_linux.LinuxSession.close(move s2)
+        return 73u8
+    }
+    let .Some(s3) = br.recover_from_device_loss(
+        move s2, 420.0, 280.0, "Vein Linux Recovered", ui.tokens.Theme.Dark, mode,
+    ) else { return 74u8 }
+    if s3.is_device_lost() || s3.value_of(note_id) != .Some("persisted-across-linux-recovery") {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 75u8
+    }
+    let .Ok(l4) = br.upload_image(mut s3, img3.view_of(), 24u64, 24u64) else {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 76u8
+    }
+    let _ = pump_events_brief(mut s3, mut ev, 2u64)
+    let _ = s3.sync_backing()
+    if !commit_native(mut s3, native_nodes(l4.slot, s3.value_of(note_id) ?? "", "Linux Recovered 8", true)) {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 77u8
+    }
+    if !(br.step_and_present_with(mut s3, [l4]) is .Ok(_)) {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 78u8
+    }
+    let .Some(rec8) = pump_until_promoted(mut br, mut s3, mut ev) else {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 79u8
+    }
+    let pt8 = rec8.presented_ns() ?? 0u64
+    if pt8 <= pt7 {
+        vein_host_linux.LinuxSession.close(move s3)
+        return 80u8
+    }
+    log_line("DEVICE_LOSS_RECOVER_8 lane=$lane dgen=${s3.device_gen()} presented_ns=$pt8")
+
+    // Stage 9: Teardown & zero-leak assertions.
+    br.teardown(mut s3)
+    let st = br.stats()
+    log_line("TEARDOWN_ZERO_LEAKS_9 lane=$lane allocated=${st.pool.allocated_total} reclaimed=${st.pool.reclaimed_total} gpu_uploads=${st.gpu_uploads} gpu_reclaimed=${st.reclaimed_gpu_textures} active=${st.pool.active_count} pending=${st.pool.retired_pending_count} explicit_errors=${st.explicit_errors}")
+    let ok = st.pool.allocated_total > 0u64
+        && st.pool.allocated_total == st.pool.reclaimed_total
+        && st.gpu_uploads == st.reclaimed_gpu_textures
+        && st.pool.active_count == 0u64
+        && st.pool.retired_pending_count == 0u64
+        && st.explicit_errors >= 3u64
+    vein_host_linux.LinuxSession.close(move s3)
+    if !ok { return 81u8 }
+    log_line("LINUX_HOST_NATIVE_OK lane=$lane")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let lane = std.sys.Env.var("VEIN_LINUX_HOST_LANE") ?? "headless"
+        run_linux_host_probe(lane)
+    }
+}

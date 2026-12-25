@@ -1,0 +1,843 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 139ab5d..e52ddef 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -521,6 +521,82 @@ pub extern service MacUnsafeHost {
+     fn set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
+ }
+ 
++/// Host-owned Linux presentation receipt statuses (`UI_LINUX_RECEIPT_*` in `linux/ui_linux.h`).
++pub const LINUX_RECEIPT_PENDING: u32 = 0u32
++pub const LINUX_RECEIPT_DISPLAYED: u32 = 1u32
++pub const LINUX_RECEIPT_DROPPED: u32 = 2u32
++pub const LINUX_RECEIPT_UNKNOWN: u32 = 3u32
++
++pub const LINUX_RECEIPT_FLAG_PRESENTED_TIME: u32 = 1u32
++pub const LINUX_RECEIPT_FLAG_OFFSCREEN: u32 = 2u32
++pub const LINUX_RECEIPT_FLAG_SWAPCHAIN: u32 = 4u32
++pub const LINUX_RECEIPT_FLAG_INJECTED: u32 = 8u32
++
++/// Linux surface backend kinds (`UI_SURFACE_*` in `linux/ui_linux.h`).
++pub const LINUX_SURFACE_HEADLESS: u32 = 0u32
++pub const LINUX_SURFACE_WAYLAND: u32 = 1u32
++pub const LINUX_SURFACE_XCB: u32 = 2u32
++
++/// Linux Vulkan/wgpu adapter classifications (`WGPUAdapterType` in `webgpu.h`).
++pub const LINUX_ADAPTER_NONE: u32 = 0u32
++pub const LINUX_ADAPTER_DISCRETE_GPU: u32 = 1u32
++pub const LINUX_ADAPTER_INTEGRATED_GPU: u32 = 2u32
++pub const LINUX_ADAPTER_CPU: u32 = 3u32
++pub const LINUX_ADAPTER_UNKNOWN: u32 = 4u32
++
++/// Generation-bound native Linux presentation receipt (`UiLinuxReceipt` in `linux/ui_linux.h`, 64 bytes, align 8).
++@repr(C, nopad) @derive(Eq, Show, std.Default, abi.C, Copy)
++pub struct LinuxReceiptRecord {
++    host_handle: u64
++    device_gen: u64
++    layer_gen: u64
++    window_id: u64
++    stamp_rev: u64
++    submit_serial: u64
++    presented_ns: u64
++    status: u32
++    flags: u32
++}
++
++/// Snapshot of the Linux host's GPU/surface/adapter identity (`UiLinuxHostIdentity` in `linux/ui_linux.h`, 64 bytes, align 8).
++@repr(C, nopad) @derive(Eq, Show, std.Default, abi.C, Copy)
++pub struct LinuxHostIdentity {
++    host_handle: u64
++    device_gen: u64
++    layer_gen: u64
++    surface_kind: u32
++    adapter_type: u32
++    vendor_id: u32
++    device_id: u32
++    pixel_w: u32
++    pixel_h: u32
++    scale: f32
++    device_lost: u32
++    surface_configured: u32
++    reserved: u32
++}
++
++/// Linux-only host identity, adapter classification, and presentation receipt service (`pkg/ui/linux/{shell_linux,wgpu_linux}.c`).
++@derive(abi.C)
++pub extern service LinuxHost {
++    fn identity(host: u64, mut out: [ui.LinuxHostIdentity]) -> u64 = "blood_linux_host_identity"
++    fn adapter_name(host: u64, mut out: [u8]) -> u64 = "blood_linux_host_adapter_name"
++    fn receipt_arm(host: u64, window_id: u64, stamp_rev: u64) -> u64 = "blood_linux_receipt_arm"
++    fn receipt_poll(host: u64, mut out: [ui.LinuxReceiptRecord]) -> u64 = "blood_linux_receipt_poll"
++    fn receipt_test_inject(
++        host: u64,
++        host_handle: u64,
++        device_gen: u64,
++        layer_gen: u64,
++        window_id: u64,
++        stamp_rev: u64,
++        submit_serial: u64,
++        status: u32,
++        presented_ns: u64,
++    ) -> u64 = "blood_linux_receipt_test_inject"
++    fn test_lose_device(host: u64) -> u64 = "blood_linux_test_lose_device"
++}
++
+ /// Queries the linked platform host's capability bitmask without opening a window.
+ @budget(max_heap_allocs: 0)
+ pub fn host_capabilities() -> ui.Capabilities needs { ui.WindowHost } {
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 7577119..6f2f585 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1250,6 +1250,61 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+     return drain_events(s, host, ev_buf, ev_cap);
+ }
+ 
++static void linux_receipt_push_locked(LinuxShell *s, UiLinuxReceipt rec) {
++    if (s->receipt_count == 64u) {
++        s->receipt_head = (s->receipt_head + 1u) % 64u;
++        s->receipt_count--;
++    }
++    s->receipt_queue[s->receipt_tail] = rec;
++    s->receipt_tail = (s->receipt_tail + 1u) % 64u;
++    s->receipt_count++;
++}
++
++static void linux_finish_armed_receipt(
++    LinuxShell *s, uint64_t dgen, uint64_t lgen, uint32_t status, uint64_t presented_ns, uint32_t flags
++) {
++    pthread_mutex_lock(&s->mu);
++    if (!s->receipt_armed) {
++        pthread_mutex_unlock(&s->mu);
++        return;
++    }
++    bool armed = s->receipt_armed;
++    uint64_t r_host = s->receipt_arm_host;
++    uint64_t r_dgen = s->receipt_arm_dgen;
++    uint64_t r_lgen = s->receipt_arm_lgen;
++    uint64_t r_wid = s->receipt_arm_wid;
++    uint64_t r_rev = s->receipt_arm_rev;
++    uint64_t r_ser = s->receipt_arm_serial;
++    s->receipt_armed = false;
++    if (armed) {
++        uint32_t final_st = status;
++        uint64_t final_ns = presented_ns;
++        uint32_t final_flags = flags;
++        if (final_st == UI_LINUX_RECEIPT_DISPLAYED) {
++            if (dgen == 0uLL || lgen == 0uLL || dgen != r_dgen || lgen != r_lgen || final_ns == 0uLL) {
++                final_st = UI_LINUX_RECEIPT_DROPPED;
++                final_ns = 0uLL;
++                final_flags &= ~UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME;
++            }
++        } else {
++            final_ns = 0uLL;
++            final_flags &= ~UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME;
++        }
++        linux_receipt_push_locked(s, (UiLinuxReceipt){
++            .host_handle = r_host,
++            .device_gen = r_dgen,
++            .layer_gen = r_lgen,
++            .window_id = r_wid,
++            .stamp_rev = r_rev,
++            .submit_serial = r_ser,
++            .presented_ns = final_ns,
++            .status = final_st,
++            .flags = final_flags,
++        });
++    }
++    pthread_mutex_unlock(&s->mu);
++}
++
+ // Lower `IconRun` entries into centered `TextRun`s (face 0) reusing per-shell scratch buffers.
+ // `UI_CAP_ICONS` stays unset because full-color BGRA8 icon atlasing and `blood_ui_evict_icon` are
+ // not implemented yet; this keeps SF Symbols, file icons, and emoji visible on Linux without adding
+@@ -1635,12 +1690,14 @@ static uint64_t present_scene(
+     // On windowed surfaces wgpu_linux only owns a live swapchain until dedicated offscreen_tex
+     // support lands there; fail closed rather than presenting an offscreen frame to the screen.
+     if (offscreen_only && s->kind != UI_SURFACE_HEADLESS) {
++        linux_finish_armed_receipt(s, 0uLL, 0uLL, UI_LINUX_RECEIPT_UNKNOWN, 0uLL, UI_LINUX_RECEIPT_FLAG_OFFSCREEN);
+         errno = ENOSYS;
+         return 0;
+     }
+     // A hidden window takes no frame: on Wayland the first buffer would map it.
+     if (!ui_shell_core_is_visible(&s->core) && s->kind != UI_SURFACE_HEADLESS) {
+         if (!offscreen_only && (flags & 1uLL) == 0uLL) s->animating = false;
++        linux_finish_armed_receipt(s, 0uLL, 0uLL, UI_LINUX_RECEIPT_DROPPED, 0uLL, 0u);
+         return 0;
+     }
+     bool limited_live = !offscreen_only && s->kind != UI_SURFACE_HEADLESS && s->live_frame_limit > 0;
+@@ -1648,6 +1705,7 @@ static uint64_t present_scene(
+         pthread_mutex_lock(&s->mu);
+         bool done = s->live_quit_sent;
+         pthread_mutex_unlock(&s->mu);
++        if (done) linux_finish_armed_receipt(s, 0uLL, 0uLL, UI_LINUX_RECEIPT_DROPPED, 0uLL, 0u);
+         if (done) return 0;
+     }
+     if (!offscreen_only) {
+@@ -1658,7 +1716,10 @@ static uint64_t present_scene(
+     if (s->kind == UI_SURFACE_WAYLAND) {
+         // A resize that arrived during the wait is queued, and this scene is laid out for the old size.
+         uint32_t w = s->w_pt, h = s->h_pt;
+-        if (!wayland_frame_ready(s) || s->w_pt != w || s->h_pt != h) return 0;
++        if (!wayland_frame_ready(s) || s->w_pt != w || s->h_pt != h) {
++            linux_finish_armed_receipt(s, 0uLL, 0uLL, UI_LINUX_RECEIPT_DROPPED, 0uLL, 0u);
++            return 0;
++        }
+         wayland_request_frame(s);
+     }
+     uint32_t tn = (uint32_t)(tri_count < UINT32_MAX ? tri_count : UINT32_MAX);
+@@ -1699,6 +1760,20 @@ static uint64_t present_scene(
+     if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+         shell_die(s);
+     }
++    {
++        UiLinuxHostIdentity gid;
++        memset(&gid, 0, sizeof(gid));
++        if (ui_gpu_identity) (void)ui_gpu_identity(s->gpu, &gid);
++        uint32_t rflags = UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME
++            | ((s->kind == UI_SURFACE_HEADLESS || offscreen_only) ? UI_LINUX_RECEIPT_FLAG_OFFSCREEN : UI_LINUX_RECEIPT_FLAG_SWAPCHAIN);
++        if (us > 0uLL && !atomic_load_explicit(&s->dead, memory_order_acquire)) {
++            uint64_t p_ns = mono_ns();
++            if (p_ns == 0uLL) p_ns = 1uLL;
++            linux_finish_armed_receipt(s, gid.device_gen, gid.layer_gen, UI_LINUX_RECEIPT_DISPLAYED, p_ns, rflags);
++        } else {
++            linux_finish_armed_receipt(s, gid.device_gen, gid.layer_gen, UI_LINUX_RECEIPT_DROPPED, 0uLL, 0u);
++        }
++    }
+     if (limited_live && us > 0uLL) {
+         bool send_quit = false;
+         pthread_mutex_lock(&s->mu);
+@@ -1732,8 +1807,13 @@ uint64_t blood_linux_present(
+     uint64_t flags,
+     uint64_t sidebar_w_milli
+ ) {
+-    return present_scene(NULL, 0, NULL, 0, host, quads, quad_count, runs, run_count, text_bytes, text_len,
+-                         strokes, stroke_count, images, image_count, clips, clip_count, flags, sidebar_w_milli);
++    uint64_t us = present_scene(NULL, 0, NULL, 0, host, quads, quad_count, runs, run_count, text_bytes, text_len,
++                                strokes, stroke_count, images, image_count, clips, clip_count, flags, sidebar_w_milli);
++    if (us == 0uLL) {
++        BORROW_SHELL(s, host);
++        if (s) linux_finish_armed_receipt(s, 0uLL, 0uLL, UI_LINUX_RECEIPT_DROPPED, 0uLL, 0u);
++    }
++    return us;
+ }
+ 
+ // Shows or hides the window; 1 when it changed. Wayland unmaps by committing no buffer, and maps
+@@ -2428,6 +2508,125 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
+     return 0uLL;
+ }
+ 
++uint64_t blood_linux_host_identity(uint64_t host, UiLinuxHostIdentity *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire) || !s->gpu) return 0uLL;
++    UiLinuxHostIdentity id;
++    memset(&id, 0, sizeof(id));
++    if (!ui_gpu_identity || !ui_gpu_identity(s->gpu, &id)) return 0uLL;
++    id.host_handle = host;
++    id.surface_kind = (uint32_t)s->kind;
++    if (id.pixel_w == 0u || id.pixel_h == 0u) {
++        float es = effective_scale(s);
++        float fw = roundf((float)s->w_pt * es);
++        float fh = roundf((float)s->h_pt * es);
++        id.pixel_w = fw >= 1.0f ? (uint32_t)fw : 1u;
++        id.pixel_h = fh >= 1.0f ? (uint32_t)fh : 1u;
++        id.scale = es;
++    }
++    if (!ui_shell_core_is_visible(&s->core) && s->kind != UI_SURFACE_HEADLESS) {
++        id.layer_gen = 0uLL;
++    }
++    *out = id;
++    return 1uLL;
++}
++
++uint64_t blood_linux_host_adapter_name(uint64_t host, uint8_t *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || !ui_gpu_adapter_name) return 0uLL;
++    return ui_gpu_adapter_name(s->gpu, out, out_len);
++}
++
++uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    if (host == 0uLL || window_id == 0uLL || stamp_rev == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core) || !s->gpu) {
++        return 0uLL;
++    }
++    if (!ui_shell_core_is_visible(&s->core) && s->kind != UI_SURFACE_HEADLESS) return 0uLL;
++    UiLinuxHostIdentity id;
++    memset(&id, 0, sizeof(id));
++    if (!ui_gpu_identity || !ui_gpu_identity(s->gpu, &id) || id.device_gen == 0uLL || id.layer_gen == 0uLL || id.device_lost != 0u) {
++        return 0uLL;
++    }
++    pthread_mutex_lock(&s->mu);
++    uint64_t serial = ++s->receipt_next_serial;
++    if (serial == 0uLL) serial = ++s->receipt_next_serial;
++    s->receipt_armed = true;
++    s->receipt_arm_host = host;
++    s->receipt_arm_dgen = id.device_gen;
++    s->receipt_arm_lgen = id.layer_gen;
++    s->receipt_arm_wid = window_id;
++    s->receipt_arm_rev = stamp_rev;
++    s->receipt_arm_serial = serial;
++    pthread_mutex_unlock(&s->mu);
++    return serial;
++}
++
++uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    uint64_t n = 0uLL;
++    pthread_mutex_lock(&s->mu);
++    while (n < out_len && s->receipt_count > 0u) {
++        out[n++] = s->receipt_queue[s->receipt_head];
++        s->receipt_head = (s->receipt_head + 1u) % 64u;
++        s->receipt_count--;
++    }
++    pthread_mutex_unlock(&s->mu);
++    return n;
++}
++
++uint64_t blood_linux_receipt_test_inject(
++    uint64_t host,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    uint32_t final_st = status;
++    uint64_t final_ns = presented_ns;
++    uint32_t rflags = UI_LINUX_RECEIPT_FLAG_INJECTED;
++    if (final_st == UI_LINUX_RECEIPT_DISPLAYED) {
++        if (final_ns == 0uLL) {
++            final_st = UI_LINUX_RECEIPT_DROPPED;
++        } else {
++            rflags |= UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME;
++        }
++    } else {
++        final_ns = 0uLL;
++    }
++    pthread_mutex_lock(&s->mu);
++    linux_receipt_push_locked(s, (UiLinuxReceipt){
++        .host_handle = host_handle,
++        .device_gen = device_gen,
++        .layer_gen = layer_gen,
++        .window_id = window_id,
++        .stamp_rev = stamp_rev,
++        .submit_serial = submit_serial,
++        .presented_ns = final_ns,
++        .status = final_st,
++        .flags = rflags,
++    });
++    pthread_mutex_unlock(&s->mu);
++    return 1uLL;
++}
++
++uint64_t blood_linux_test_lose_device(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || !ui_gpu_test_lose_device) return 0uLL;
++    return ui_gpu_test_lose_device(s->gpu) ? 1uLL : 0uLL;
++}
++
+ 
+ #else
+ #include <errno.h>
+@@ -2720,6 +2919,40 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
+     errno = ENOSYS;
+     return 0uLL;
+ }
++uint64_t blood_linux_host_identity(uint64_t host, UiLinuxHostIdentity *out, uint64_t out_len) {
++    (void)host; (void)out; (void)out_len;
++    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_linux_host_adapter_name(uint64_t host, uint8_t *out, uint64_t out_len) {
++    (void)host; (void)out; (void)out_len;
++    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    (void)host; (void)window_id; (void)stamp_rev;
++    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len) {
++    (void)host; (void)out; (void)out_len;
++    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_linux_receipt_test_inject(
++    uint64_t host, uint64_t host_handle, uint64_t device_gen, uint64_t layer_gen,
++    uint64_t window_id, uint64_t stamp_rev, uint64_t submit_serial, uint32_t status, uint64_t presented_ns
++) {
++    (void)host; (void)host_handle; (void)device_gen; (void)layer_gen;
++    (void)window_id; (void)stamp_rev; (void)submit_serial; (void)status; (void)presented_ns;
++    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_linux_test_lose_device(uint64_t host) {
++    (void)host;
++    errno = ENOSYS;
++    return 0uLL;
++}
+ #endif
+ 
+ // Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index 17cd2bd..b63f4dc 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -150,6 +150,7 @@ typedef struct LinuxShell {
+     uint32_t              ptr_serial;
+     bool                  ptr_inside;
+     bool                  ptr_down;
++    uint8_t               ptr_button_mask;
+     struct wl_output     *wl_out[MAX_OUTPUTS];
+     int32_t               out_x[MAX_OUTPUTS];
+     int32_t               out_y[MAX_OUTPUTS];
+@@ -262,6 +263,18 @@ typedef struct LinuxShell {
+ 
+     bool      theme_light;
+ 
++    // Host-owned presentation receipt mailbox (guarded by mu).
++    bool          receipt_armed;
++    uint64_t      receipt_arm_host;
++    uint64_t      receipt_arm_dgen;
++    uint64_t      receipt_arm_lgen;
++    uint64_t      receipt_arm_wid;
++    uint64_t      receipt_arm_rev;
++    uint64_t      receipt_arm_serial;
++    uint64_t      receipt_next_serial;
++    UiLinuxReceipt receipt_queue[64];
++    uint32_t      receipt_head, receipt_tail, receipt_count;
++
+     // Reusable per-shell scratch buffers for lowering IconRun entries into TextRuns.
+     TextRun  *icon_runs;
+     size_t    icon_runs_cap;
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index aba7165..1947672 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -246,6 +246,83 @@ bool     ui_gpu_save_png(UiGpu *g, const char *path);
+ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
+ void     ui_gpu_destroy(UiGpu *g);
+ 
++// Host-owned Linux presentation receipt & adapter identity contracts (matching ui.LINUX_* in pkg/ui/host/abi.blood).
++#define UI_LINUX_RECEIPT_PENDING   0u
++#define UI_LINUX_RECEIPT_DISPLAYED 1u
++#define UI_LINUX_RECEIPT_DROPPED   2u
++#define UI_LINUX_RECEIPT_UNKNOWN   3u
++
++#define UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME (1u << 0)
++#define UI_LINUX_RECEIPT_FLAG_OFFSCREEN      (1u << 1)
++#define UI_LINUX_RECEIPT_FLAG_SWAPCHAIN      (1u << 2)
++#define UI_LINUX_RECEIPT_FLAG_INJECTED       (1u << 3)
++
++#define UI_LINUX_ADAPTER_NONE           0u
++#define UI_LINUX_ADAPTER_DISCRETE_GPU   1u
++#define UI_LINUX_ADAPTER_INTEGRATED_GPU 2u
++#define UI_LINUX_ADAPTER_CPU            3u
++#define UI_LINUX_ADAPTER_UNKNOWN        4u
++
++typedef struct UiLinuxReceipt {
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++    uint64_t window_id;
++    uint64_t stamp_rev;
++    uint64_t submit_serial;
++    uint64_t presented_ns;
++    uint32_t status;
++    uint32_t flags;
++} UiLinuxReceipt;
++_Static_assert(sizeof(UiLinuxReceipt) == 64, "UiLinuxReceipt: size");
++_Static_assert(_Alignof(UiLinuxReceipt) == 8, "UiLinuxReceipt: align");
++
++typedef struct UiLinuxHostIdentity {
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++    uint32_t surface_kind;
++    uint32_t adapter_type;
++    uint32_t vendor_id;
++    uint32_t device_id;
++    uint32_t pixel_w;
++    uint32_t pixel_h;
++    float    scale;
++    uint32_t device_lost;
++    uint32_t surface_configured;
++    uint32_t reserved;
++} UiLinuxHostIdentity;
++_Static_assert(sizeof(UiLinuxHostIdentity) == 64, "UiLinuxHostIdentity: size");
++_Static_assert(_Alignof(UiLinuxHostIdentity) == 8, "UiLinuxHostIdentity: align");
++
++#if (defined(__clang__) || defined(__GNUC__)) && !defined(UI_LINUX_GPU_IMPL)
++#define UI_LINUX_GPU_WEAK __attribute__((weak))
++#else
++#define UI_LINUX_GPU_WEAK
++#endif
++
++UI_LINUX_GPU_WEAK bool     ui_gpu_identity(const UiGpu *g, UiLinuxHostIdentity *out);
++UI_LINUX_GPU_WEAK uint64_t ui_gpu_adapter_name(const UiGpu *g, uint8_t *out, uint64_t out_cap);
++UI_LINUX_GPU_WEAK void     ui_gpu_bump_layer_gen(UiGpu *g);
++UI_LINUX_GPU_WEAK bool     ui_gpu_test_lose_device(UiGpu *g);
++
++uint64_t blood_linux_host_identity(uint64_t host, UiLinuxHostIdentity *out, uint64_t out_len);
++uint64_t blood_linux_host_adapter_name(uint64_t host, uint8_t *out, uint64_t out_len);
++uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev);
++uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len);
++uint64_t blood_linux_receipt_test_inject(
++    uint64_t host,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++);
++uint64_t blood_linux_test_lose_device(uint64_t host);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index e9cc922..dd653d4 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -547,9 +547,10 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+ // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
+ // not while the button is down, when the move would drag what it holds there.
+ static void pointer_left(LinuxShell *s) {
+-    bool dragging = s->ptr_down;
++    bool dragging = s->ptr_down || s->ptr_button_mask != 0u;
+     s->ptr_inside = false;
+     s->ptr_down = false;
++    s->ptr_button_mask = 0u;
+     if (!dragging) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
+ }
+ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
+@@ -570,19 +571,38 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x,
+ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
++    bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
++    if (pressed) wl_clip_set_serial(s, ser);
++    uint32_t btn_bits = 0u;
++    uint8_t mask_bit = 0u;
+     if (button == 0x110u) {
+-        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+-        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
++        btn_bits = UI_BUTTON_LEFT;
++        mask_bit = 1u;
++    } else if (button == 0x111u) {
++        btn_bits = UI_BUTTON_RIGHT;
++        mask_bit = 2u;
++    } else if (button == 0x112u) {
++        btn_bits = UI_BUTTON_MIDDLE;
++        mask_bit = 4u;
++    } else {
++        return;
+     }
++    if (pressed) s->ptr_button_mask |= mask_bit;
++    else s->ptr_button_mask &= (uint8_t)~mask_bit;
++    s->ptr_down = s->ptr_button_mask != 0u;
++    push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | btn_bits, s->ptr_x, s->ptr_y);
+ }
+-// Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
++// Wayland scrolls down/right by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    double delta = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
++    uint32_t mods = xkb_mods(s->xkb_st) | (s->axis_fine ? UI_WHEEL_PRECISE : 0u);
++    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
++        ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .b = clamp_fp16(delta), .t_ns = mono_ns() });
++    } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
++        ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .a = clamp_fp16(delta), .t_ns = mono_ns() });
++    }
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+diff --git a/pkg/ui/linux/wgpu_linux.c b/pkg/ui/linux/wgpu_linux.c
+index f2313a6..755d8e6 100644
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -4,6 +4,7 @@
+ // band: quads, tris, images, strokes, glyphs), into a Vulkan swapchain or,
+ // offscreen target it can write out as a PNG. Built against wgpu-native v29 (webgpu.h + wgpu.h).
+ #define _POSIX_C_SOURCE 200809L
++#define UI_LINUX_GPU_IMPL 1
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
+ 
+@@ -87,7 +88,16 @@ static void on_device_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGP
+     if (dl) atomic_store_explicit(&dl->lost, true, memory_order_release);
+ }
+ 
++static _Atomic uint64_t g_linux_device_seq = 0uLL;
++static _Atomic uint64_t g_linux_layer_seq = 0uLL;
++
+ struct UiGpu {
++    uint64_t            device_gen;
++    uint64_t            layer_gen;
++    uint32_t            adapter_type;
++    uint32_t            vendor_id;
++    uint32_t            device_id;
++    char                adapter_name[128];
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+     WGPUInstance        instance;
+@@ -353,7 +363,12 @@ static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
+ 
+ // Like present, set/cancel on the owner thread. No hook survives a successful draw.
+ bool ui_gpu_post_next(UiGpu *g, UiLinuxPostPass fn, void *ctx) {
+-    if (!g || !g->headless) return false;
++    if (!g) return false;
++    if (fn == NULL && ctx == NULL) {
++        g->layer_gen++;
++        if (g->layer_gen == 0uLL) g->layer_gen = 1uLL;
++    }
++    if (!g->headless) return false;
+     g->post_next = fn;
+     g->post_ctx = fn ? ctx : NULL;
+     return true;
+@@ -446,6 +461,7 @@ static bool configure_targets(UiGpu *g) {
+     uint32_t ph = !(fh >= 1.0f) ? 1u : (fh > (float)g->max_dim ? g->max_dim : (uint32_t)fh);
+     if (g->headless) {
+         if (g->target_tex && g->px_w == pw && g->px_h == ph) return true;
++        bool had_target = (g->target_tex != NULL);
+         if (g->target_view) wgpuTextureViewRelease(g->target_view);
+         if (g->target_tex) wgpuTextureRelease(g->target_tex);
+         WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+@@ -458,7 +474,12 @@ static bool configure_targets(UiGpu *g) {
+         g->target_view = g->target_tex ? wgpuTextureCreateView(g->target_tex, NULL) : NULL;
+         pop_scopes(g, &failed);
+         g->px_w = pw; g->px_h = ph;
+-        if (!failed && g->target_view) return true;
++        if (!failed && g->target_view) {
++            if (had_target) {
++                g->layer_gen = atomic_fetch_add_explicit(&g_linux_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
++            }
++            return true;
++        }
+         if (g->target_view) wgpuTextureViewRelease(g->target_view);
+         if (g->target_tex) wgpuTextureRelease(g->target_tex);
+         g->target_view = NULL;
+@@ -467,6 +488,7 @@ static bool configure_targets(UiGpu *g) {
+     }
+     if (g->surface_ok && g->px_w == pw && g->px_h == ph) return true;
+     if (probe_device_lost(g)) return false;
++    bool was_configured = g->surface_configured;
+     WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
+     cfg.device = g->device;
+     cfg.format = g->surface_fmt;
+@@ -481,6 +503,9 @@ static bool configure_targets(UiGpu *g) {
+     g->px_w = pw; g->px_h = ph;
+     g->surface_ok = true;
+     g->surface_configured = true;
++    if (was_configured) {
++        g->layer_gen = atomic_fetch_add_explicit(&g_linux_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
++    }
+     return true;
+ }
+ 
+@@ -798,6 +823,26 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     }
+     adapter_wait_release(aw);
+     if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
++    {
++        WGPUAdapterInfo ainfo = WGPU_ADAPTER_INFO_INIT;
++        if (wgpuAdapterGetInfo(g->adapter, &ainfo) == WGPUStatus_Success) {
++            g->adapter_type = (uint32_t)ainfo.adapterType;
++            g->vendor_id = ainfo.vendorID;
++            g->device_id = ainfo.deviceID;
++            const char *src_name = (ainfo.device.data && ainfo.device.length > 0u)
++                ? ainfo.device.data
++                : ((ainfo.description.data && ainfo.description.length > 0u) ? ainfo.description.data : NULL);
++            size_t src_len = (ainfo.device.data && ainfo.device.length > 0u)
++                ? ainfo.device.length
++                : ((ainfo.description.data && ainfo.description.length > 0u) ? ainfo.description.length : 0u);
++            if (src_name && src_len > 0u) {
++                size_t copy_n = src_len < (sizeof(g->adapter_name) - 1u) ? src_len : (sizeof(g->adapter_name) - 1u);
++                memcpy(g->adapter_name, src_name, copy_n);
++                g->adapter_name[copy_n] = '\0';
++            }
++            wgpuAdapterInfoFreeMembers(ainfo);
++        }
++    }
+ 
+     // A device allows textures up to 8192 pixels a side unless asked for more.
+     WGPULimits lim = WGPU_LIMITS_INIT;
+@@ -852,6 +897,8 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+         ui_gpu_destroy(g);
+         return NULL;
+     }
++    g->device_gen = atomic_fetch_add_explicit(&g_linux_device_seq, 1uLL, memory_order_relaxed) + 1uLL;
++    g->layer_gen = atomic_fetch_add_explicit(&g_linux_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
+     return g;
+ }
+ 
+@@ -886,7 +933,49 @@ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
+ }
+ 
+ void ui_gpu_retire_swapchain(UiGpu *g) {
+-    if (g) g->surface_ok = false;
++    if (!g) return;
++    if (g->surface_ok || g->surface_configured) {
++        g->layer_gen = atomic_fetch_add_explicit(&g_linux_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
++    }
++    g->surface_ok = false;
++}
++
++void ui_gpu_bump_layer_gen(UiGpu *g) {
++    if (!g || is_device_lost(g)) return;
++    g->layer_gen = atomic_fetch_add_explicit(&g_linux_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
++}
++
++bool ui_gpu_test_lose_device(UiGpu *g) {
++    if (!g) return false;
++    mark_device_lost(g);
++    g->surface_ok = false;
++    return true;
++}
++
++bool ui_gpu_identity(const UiGpu *g, UiLinuxHostIdentity *out) {
++    if (!g || !out) return false;
++    bool lost = !g->device || is_device_lost(g);
++    out->device_gen = lost ? 0uLL : g->device_gen;
++    out->layer_gen = lost ? 0uLL : g->layer_gen;
++    out->adapter_type = g->adapter_type;
++    out->vendor_id = g->vendor_id;
++    out->device_id = g->device_id;
++    out->pixel_w = g->px_w;
++    out->pixel_h = g->px_h;
++    out->scale = g->scale;
++    out->device_lost = lost ? 1u : 0u;
++    out->surface_configured = (g->headless ? (g->target_tex != NULL) : g->surface_configured) ? 1u : 0u;
++    return true;
++}
++
++uint64_t ui_gpu_adapter_name(const UiGpu *g, uint8_t *out, uint64_t out_cap) {
++    if (!g || !out || out_cap == 0uLL) return 0uLL;
++    size_t len = strnlen(g->adapter_name, sizeof(g->adapter_name));
++    if (len == 0u) return 0uLL;
++    size_t copy_n = len < (size_t)out_cap ? len : (size_t)out_cap;
++    memcpy(out, g->adapter_name, copy_n);
++    if (copy_n < (size_t)out_cap) out[copy_n] = 0u;
++    return (uint64_t)copy_n;
+ }
+ 
+ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+@@ -1869,11 +1958,11 @@ static bool read_rows(UiGpu *g, uint8_t *dst, uint32_t y, uint32_t rows) {
+ }
+ 
+ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+-    if (!g || !g->device || is_device_lost(g) || !g->headless || !g->target_tex || g->px_w == 0 || g->px_h == 0) return 0uLL;
++    if (!g || !g->device || is_device_lost(g) || g->px_w == 0 || g->px_h == 0) return 0uLL;
+     if (dst_cap == 0uLL) {
+         return ((uint64_t)g->px_w << 32) | (uint64_t)g->px_h;
+     }
+-    if (!dst) return 0uLL;
++    if (!g->headless || !g->target_tex || !dst) return 0uLL;
+     uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
+     if ((uint64_t)g->px_h > UINT64_MAX / tight_bpr) return 0uLL;
+     uint64_t tight_total = tight_bpr * (uint64_t)g->px_h;
+@@ -2058,6 +2147,28 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+ void ui_gpu_destroy(UiGpu *g) {
+     (void)g;
+ }
++
++bool ui_gpu_identity(const UiGpu *g, UiLinuxHostIdentity *out) {
++    (void)g; (void)out;
++    errno = ENOSYS;
++    return false;
++}
++
++uint64_t ui_gpu_adapter_name(const UiGpu *g, uint8_t *out, uint64_t out_cap) {
++    (void)g; (void)out; (void)out_cap;
++    errno = ENOSYS;
++    return 0uLL;
++}
++
++void ui_gpu_bump_layer_gen(UiGpu *g) {
++    (void)g;
++}
++
++bool ui_gpu_test_lose_device(UiGpu *g) {
++    (void)g;
++    errno = ENOSYS;
++    return false;
++}
+ #endif
+ 
+ #if UI_LINUX_HAS_TEXT
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 3d807a5..83c2765 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1218,12 +1218,18 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+-                if (bp->detail == 1) {
+-                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
++                if (bp->detail == 1 || bp->detail == 2 || bp->detail == 3) {
++                    uint32_t btn_bits = bp->detail == 3 ? UI_BUTTON_RIGHT
++                                      : (bp->detail == 2 ? UI_BUTTON_MIDDLE : UI_BUTTON_LEFT);
++                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
++                               x11_pointer_mods(s, bp->state) | btn_bits,
+                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
+                                                  .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
++                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 6 || bp->detail == 7)) {
++                    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
++                                                 .a = (bp->detail == 6 ? 24 : -24) * 16, .t_ns = mono_ns() });
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {
+@@ -1506,8 +1512,12 @@ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, uint64_t host, int timeout) {
+ }
+ 
+ UI_LINUX_INTERNAL void x11_set_visible(LinuxShell *s) {
+-    if (!ui_shell_core_is_visible(&s->core)) xcb_unmap_window(s->xcb, s->xwin);
+-    else xcb_map_window(s->xcb, s->xwin);
++    if (!ui_shell_core_is_visible(&s->core)) {
++        ui_gpu_retire_swapchain(s->gpu);
++        xcb_unmap_window(s->xcb, s->xwin);
++    } else {
++        xcb_map_window(s->xcb, s->xwin);
++    }
+     xcb_flush(s->xcb);
+ }
+ 
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index fda1a03..2d2f9e9 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -149,6 +149,12 @@
+ // (kind == 16) events generated by OS key auto-repeat (never on UI_EV_MODS, UI_EV_KEY_UP,
+ // EV_SCROLL (kind == 6), composed UI_EV_COMMIT, or blood_ui_register_hotkey).
+ #define UI_MOD_REPEAT 16u
++// EV_DOWN / EV_UP button packing inside HostEvent.mods (bits 16..17, matching ui.engine.BUTTON_*).
++#define UI_BUTTON_SHIFT  16u
++#define UI_BUTTON_MASK   (0x3u << UI_BUTTON_SHIFT)
++#define UI_BUTTON_LEFT   0u
++#define UI_BUTTON_RIGHT  (1u << UI_BUTTON_SHIFT)
++#define UI_BUTTON_MIDDLE (2u << UI_BUTTON_SHIFT)
+ // Non-zero return code from `blood_ui_close` (`0` = closed, deferred, or already closed/unknown).
+ // Enforced by macOS (windowed surfaces closed off the main thread) and Windows (windowed surfaces
+ // closed off their owning UI thread; Windows also sets ERROR_ACCESS_DENIED): both return
