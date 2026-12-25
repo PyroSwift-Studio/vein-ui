@@ -137,6 +137,7 @@ fn click(mut t: vein_ui_engine.Tree, id: ui.Id) {
 pub fn run_exam() -> ExamStats fails { vein_ui_engine.KeyError } {
     let stats = ExamStats {}
     let l = vein_ui_engine.KeyedList.open(records(), 280.0, 160.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 900.0, 640.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
