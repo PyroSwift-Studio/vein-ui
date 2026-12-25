@@ -223,8 +223,12 @@ Rebuild consumers and discard stored picks/permits from older engine versions;
 there is no old-ID alias. New group IDs do not depend on ordering or count,
 and row/field IDs derive from their owning group. Moving a node between groups
 changes identity. Internal root/container IDs are reserved in the same
-collision validator as group, row and field IDs. The native host and the
-Blood package pin are unchanged.
+collision validator as group, row and field IDs. Consecutive admitted
+declarations also reject a shared numeric ID if its exact local key or parent
+differs; validating every ancestor guards the complete logical path. Removal
+then remount retires the old owner even without a settled display receipt. See
+[owned nested declarations](nested-declarations.md). The native host and Blood
+package pin are unchanged.
 
 The logical replay proves separate group rectangles, a synthetic pointer
 action on the second group, and preserved owner generation after reordering

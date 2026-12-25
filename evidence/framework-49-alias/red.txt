@@ -1,0 +1,10 @@
+query-v2 test scope=reaching
+vein_identity_replay.colliding ancestor keys cannot preserve a descendant path or bypass legacy adapter (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_identity_replay.colliding ancestor keys cannot preserve a descendant path or bypass legacy adapter#86c8543063bf (fixtures/identity/identity_tests.blood:881)
+
+  rerun: blood test 'vein_identity_replay.colliding ancestor keys cannot preserve a descendant path or bypass legacy adapter' --engine native
+vein_identity_replay.cross-revision colliding logical keys cannot inherit a live owner (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_identity_replay.cross-revision colliding logical keys cannot inherit a live owner#e03d40718ff1 (fixtures/identity/identity_tests.blood:840)
+
+  rerun: blood test 'vein_identity_replay.cross-revision colliding logical keys cannot inherit a live owner' --engine native
+listed=0 picked=22 executed=22 passed=20 failed=2 skipped=0 refused=0

@@ -1,0 +1,12 @@
+query-v2 test scope=reaching
+vein_identity_replay.an owned node cannot be made its own child (depth 0, Direct) unprepared
+refused vein_identity_replay.an owned node cannot be made its own child: [access] rejected use_after_move: use of moved value `node` (moved at expr 7) — `.clone()` `node` before moving it (vein_identity_replay:vein_identity_replay.an owned node cannot be made its own child) at fixtures/identity/identity_tests.blood:5:5 (expr 4)
+ --> fixtures/identity/identity_tests.blood:5:5
+  |
+5 |     node.children.push(move node)
+ at fixtures/identity/identity_tests.blood:5:29 (expr 7): `node` moved here
+ --> fixtures/identity/identity_tests.blood:5:29
+  |
+5 |     node.children.push(move node)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
