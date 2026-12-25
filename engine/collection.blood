@@ -27,6 +27,7 @@ pub linear struct KeyedList {
     priv bound_revision: Option<u64> = .None
     priv bound_window: u64 = 0u64
     priv bound_list: ui.Id = ui.Id.none()
+    priv semantic_label: ui.Id = ui.Id.none()
 }
 
 priv fn finite_between(v: f32, lo: f32, hi: f32) -> bool {
@@ -185,13 +186,24 @@ priv fn list_row(l: KeyedList, r: ListRecord, sticky: bool) -> Node {
     }
 }
 
+/// Optional exact relation to a declared label in the same Tree. The
+/// default collection remains the original native List with no added relation.
+pub fn KeyedList.set_semantic_label(mut l: KeyedList, id: ui.Id) {
+    if l.semantic_label != id {
+        l.semantic_label = id
+        l.bound_revision = .None
+        l.pending = .None
+    }
+}
+
 pub fn KeyedList.node(l: KeyedList) -> Node {
     let at = l.list.shown()
     let rows: Vec<Node> = []
     for i in at.first..at.end { rows.push(list_row(l, l.records[i], false)) }
     if at.sticky is .Some(s) { rows.push(list_row(l, l.records[s.row], true)) }
     Node { key: LIST_KEY, kind: .VirtualList { at },
-        layout: ui.Box.fixed(l.width, l.view), children: move rows }
+        layout: ui.Box.fixed(l.width, l.view), children: move rows,
+        semantics: if l.semantic_label.is_none() { .None } else { .Some(ui.CompositeSem { role: .ListBox, label: l.semantic_label }) } }
 }
 
 /// Convenience for an exact consumer-owned collection scene. Only this
@@ -353,4 +365,19 @@ pub fn KeyedList.needs_commit(l: KeyedList) -> bool { l.bound_revision is .None 
 pub fn KeyedList.mounted_id(l: KeyedList) -> ui.Id { l.bound_list }
 pub fn KeyedList.mounted_action(l: KeyedList, key: u64) -> ui.Id {
     if l.bound_list.is_none() { ui.Id.none() } else { l.bound_list.child(row_key(key)).child("label") }
+}
+
+/// Resolve the current focused record from the bounded realized range only.
+/// The Tree must still admit the exact bound route; headers/foreign focus
+/// cannot turn a generic browser keyboard event into a collection request.
+pub fn KeyedList.focused_key(l: KeyedList, t: Tree) -> Option<u64> {
+    if !t.collection_current(l.bound_window, l.bound_revision) { return .None }
+    let id = t.focused()
+    if id.is_none() || t.control(id) is .None { return .None }
+    let at = l.list.shown()
+    for i in at.first..at.end {
+        let row = l.records[i]
+        if !row.header && l.mounted_action(row.key) == id { return .Some(row.key) }
+    }
+    .None
 }
