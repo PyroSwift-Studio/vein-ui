@@ -1,0 +1,2 @@
+PASS: native text role, exact Tree field edits, undo, grapheme/UTF8/UTF16/bound refusal, stale text, modal and retired routes, no Canvas field duplicate
+PASS: raw edit stamp/epoch/UTF8/close negatives and fresh selection

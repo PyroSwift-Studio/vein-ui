@@ -354,8 +354,8 @@ this slice.
 Run `WEB_PREVIEW_SEMANTICS=1` for actual Chromium Canvas2D and WebGPU lanes.
 The accessible tree witnesses group ownership, selected/disabled choice,
 tab and tabpanel linkage, slider label/description and numeric value; the
-DOM separately witnesses the exact active option relation. It also witnesses
-and modal containment. Real CDP keyboard events traverse the choice/tab
+DOM separately witnesses the exact active option relation. The AX tree also witnesses
+modal containment. Real CDP keyboard events traverse the choice/tab
 group, activate a tab and issue typed range requests; an actual Wasm ingress
 witness records the full target IDs and opcodes. Modal and retired owners
 lose their routes, actual hidden-tab actions are refused, and stale same-task

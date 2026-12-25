@@ -1,0 +1,4 @@
+PASS: exact unsigned identity, choice/group active, selected tab/panel label and slider relation, disabled and role mismatch, typed clamped endpoint, retired and modal projection
+PASS: raw pending, foreign epoch/owner, old stamp and closed typed requests fail without mutation
+REJECTED before compositor: semantic flags above bounded role/state
+REJECTED before compositor: native selected flag contradicts sidecar
