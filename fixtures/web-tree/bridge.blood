@@ -5,6 +5,11 @@ priv const WEB_VERSION: u32 = 1u32
 priv const MAX_PLANE: u64 = 1048576u64
 priv linear struct WebState {
     tree: Tree
+    list: KeyedList
+    managed: bool = false
+    list_result: u32 = 0u32
+    list_measured: u64 = 0u64
+    list_epoch: u64 = 0u64
     projector: ui.web.Projector
     epoch: u64
     pending: Option<ui.authority.Submission> = .None
@@ -29,8 +34,9 @@ priv linear struct WebState {
 }
 
 priv fn WebState.close(move s: WebState) {
-    let WebState { tree, .. } = move s
+    let WebState { tree, list, .. } = move s
     tree.close()
+    list.close()
 }
 
 priv fn demo_nodes(flipped: bool, actions: u64, parity: bool) -> Vec<Node> {
@@ -160,9 +166,36 @@ priv fn semantic_nodes(s: WebState) -> Vec<Node> {
     move roots
 }
 
+priv fn WebState.managed_action(mut s: WebState, action: u64) -> bool {
+    if action == WEB_MANAGED_REQUEST {
+        s.list_result = if s.list.request(WEB_MANAGED_TARGET, .Activate) { 1u32 } else { 2u32 }
+    } else if action == WEB_MANAGED_COMPLETE {
+        s.list_result = if s.list.complete_request(mut s.tree) && s.tree.take_action() == .Some(WEB_MANAGED_TARGET) { 3u32 } else { 4u32 }
+    } else if action == WEB_MANAGED_MEASURE {
+        s.list_measured = s.list.measure(s.tree)
+    } else if action > 0u64 && action <= s.list.count() {
+        if !s.list.select(action) { return false }
+        s.list_result = 5u32
+    } else { return true }
+    s.rebuild()
+}
+
+priv fn WebState.managed_scroll(mut s: WebState, x: f32, y: f32, dy: f32) -> bool {
+    if !s.tree.display_current() { return false }
+    let .Some(rect) = s.tree.rect_of(s.list.mounted_id()) else { return false }
+    if x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h { return false }
+    let _ = s.list.scroll_delta(dy)
+    if s.list.needs_commit() && !s.rebuild() { s.poisoned = true }
+    true
+}
+
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
+        if s.managed {
+            s.list.commit_with(mut s.tree, managed_toolbar(s.list, s.list_result, s.list_measured), [], mut s.projector.shell, ui.OutlineText {})?
+            return true
+        }
         let nodes: Vec<Node> = if s.asset.gen == 0u64 {
             if s.semantics { semantic_nodes(s) } else if s.editing { editor_nodes(s) } else if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
         } else if s.asset.current is .Some(_) {
@@ -179,7 +212,10 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 }
+    let managed = height == WEB_MANAGED_HEIGHT
+    let list = try { KeyedList.open(managed_records(managed), 280.0, 160.0, 40.0)? } catch { _ => return 0u64 }
+    let cap = if managed { 128u64 } else { 64u64 }
+    let state = WebState { tree: Tree.open(cap, width, height), list: move list, managed, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
@@ -220,6 +256,14 @@ pub fn web_set_environment(handle: u64, epoch: u64, scale: f32, font: f32, flags
     if !apply_asset_policy(mut s.asset, now, env.visible, reduced) { s.poisoned = false; return false }
     if env != old {
         if !s.tree.set_environment(env) { return false }
+        if s.managed {
+            s.list.cancel_request()
+            if old.font_scale != env.font_scale {
+                if s.list_epoch == std.u64.MAX { return false }
+                s.list_epoch += 1u64
+                try { s.list.change_layout(280.0, 160.0, s.list_epoch)? } catch { _ => return false }
+            }
+        }
         s.composed = .None
         s.pointer_x = -1.0
         s.pointer_y = -1.0
@@ -282,67 +326,79 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         }
     } else if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN ||
         kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_KEY || kind == ui.engine.EV_SCROLL {
-        if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_BLUR { s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.input(.Cancel) }
+        if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_BLUR {
+            if s.managed { s.list.cancel_request() }
+            s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.input(.Cancel)
+        }
         if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP {
             s.pointer_x = a.to_f32() / 16.0
             s.pointer_y = b.to_f32() / 16.0
         }
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
-        if ev.input(s.pointer_x, s.pointer_y) is .Some(input) { s.tree.input(input) }
+        if ev.input(s.pointer_x, s.pointer_y) is .Some(input) {
+            if s.managed && input is .Wheel { x, y, dy, .. } {
+                if !s.managed_scroll(x,y,dy) { s.tree.input(input) }
+            } else { s.tree.input(input) }
+        }
     }
     let semantic = s.tree.take_semantic_action()
     if s.tree.take_action() is .Some(action) {
-        let changed = true
-        if action == 11u64 { s.flipped = !s.flipped }
-        if action == 11u64 || action == 22u64 || action == 45u64 {
-            if s.actions == std.u64.MAX { s.poisoned = true; return 0u32 }
-            s.actions += 1u64
-            if action == 45u64 { s.portal = false }
-        } else if s.semantics {
-            match semantic {
-                .Some(.Select { id, action }) => {
-                    if id == group_id("sem").child("choices").child("first") && action == 71u64 { s.choice = false }
-                    else if id == group_id("sem").child("choices").child("second") && action == 73u64 && !s.retired { s.choice = true }
-                    else if id == group_id("sem").child("tabs").child("basic") && action == 78u64 { s.tab_two = false }
-                    else if id == group_id("sem").child("tabs").child("advanced") && action == 79u64 { s.tab_two = true }
-                    else { changed = false }
-                },
-                .Some(.SetRange { id, action, value }) => {
-                    if id == group_id("sem").child("panel").child("level") && action == 74u64 { s.level = value }
-                    else { changed = false }
-                },
-                _ => {
-                    match action {
-                        75u64 => { s.retired = !s.retired; if s.retired { s.choice = false } },
-                        76u64 => { s.modal = 1u32 },
-                        77u64 => { s.modal = 0u32 },
-                        _ => { changed = false }
+        if s.managed {
+            if !s.managed_action(action) { return 0u32 }
+        } else {
+            let changed = true
+            if action == 11u64 { s.flipped = !s.flipped }
+            if action == 11u64 || action == 22u64 || action == 45u64 {
+                if s.actions == std.u64.MAX { s.poisoned = true; return 0u32 }
+                s.actions += 1u64
+                if action == 45u64 { s.portal = false }
+            } else if s.semantics {
+                match semantic {
+                    .Some(.Select { id, action }) => {
+                        if id == group_id("sem").child("choices").child("first") && action == 71u64 { s.choice = false }
+                        else if id == group_id("sem").child("choices").child("second") && action == 73u64 && !s.retired { s.choice = true }
+                        else if id == group_id("sem").child("tabs").child("basic") && action == 78u64 { s.tab_two = false }
+                        else if id == group_id("sem").child("tabs").child("advanced") && action == 79u64 { s.tab_two = true }
+                        else { changed = false }
+                    },
+                    .Some(.SetRange { id, action, value }) => {
+                        if id == group_id("sem").child("panel").child("level") && action == 74u64 { s.level = value }
+                        else { changed = false }
+                    },
+                    _ => {
+                        match action {
+                            75u64 => { s.retired = !s.retired; if s.retired { s.choice = false } },
+                            76u64 => { s.modal = 1u32 },
+                            77u64 => { s.modal = 0u32 },
+                            _ => { changed = false }
+                        }
                     }
                 }
-            }
-        } else if s.editing {
-            match action {
-                60u64 => { s.retired = !s.retired },
-                61u64 => { s.flipped = true },
-                62u64 => { s.modal = 1u32 },
-                63u64 => { s.modal = 0u32 },
-                _ => { changed = false }
-            }
-        } else if s.routing {
-            match action {
-                44u64 => { s.portal = !s.portal },
-                46u64 => { s.portal = false },
-                51u64 => { s.modal = 1u32; s.portal = false },
-                52u64 => { s.modal = 2u32 },
-                53u64 => { s.modal = 1u32 },
-                50u64 => { s.modal = 0u32 },
-                54u64 => { s.modal = 0u32; s.retired = true },
-                _ => { changed = false }
-            }
-        } else { changed = false }
-        if changed && !s.rebuild() { s.poisoned = true; return 0u32 }
-        if s.editing { s.flipped = false }
+            } else if s.editing {
+                match action {
+                    60u64 => { s.retired = !s.retired },
+                    61u64 => { s.flipped = true },
+                    62u64 => { s.modal = 1u32 },
+                    63u64 => { s.modal = 0u32 },
+                    _ => { changed = false }
+                }
+            } else if s.routing {
+                match action {
+                    44u64 => { s.portal = !s.portal },
+                    46u64 => { s.portal = false },
+                    51u64 => { s.modal = 1u32; s.portal = false },
+                    52u64 => { s.modal = 2u32 },
+                    53u64 => { s.modal = 1u32 },
+                    50u64 => { s.modal = 0u32 },
+                    54u64 => { s.modal = 0u32; s.retired = true },
+                    _ => { changed = false }
+                }
+            } else { changed = false }
+            if changed && !s.rebuild() { s.poisoned = true; return 0u32 }
+            if s.editing { s.flipped = false }
+        }
     }
+    if s.managed && s.list.needs_commit() && !s.rebuild() { return 0u32 }
     accept_asset(mut s.asset, epoch)
     prepare_asset(mut s.asset, epoch, now)
     if s.asset.dirty {

@@ -1,0 +1,48 @@
+namespace vein_ui_engine
+
+priv const WEB_MANAGED_HEIGHT: f32 = 800.0
+priv const WEB_MANAGED_REQUEST: u64 = 2000001u64
+priv const WEB_MANAGED_COMPLETE: u64 = 2000002u64
+priv const WEB_MANAGED_MEASURE: u64 = 2000003u64
+priv const WEB_MANAGED_TARGET: u64 = 55555u64
+
+priv fn managed_records(enabled: bool) -> Vec<ListRecord> {
+    let rows: Vec<ListRecord> = []
+    if enabled {
+        for i in 0u64..100000u64 {
+            rows.push(ListRecord { key: i+1u64, label: "record ${i+1u64}", detail: "status",
+                estimate: 16.0+(i%3u64).to_f32()*8.0, header: i%100u64 == 0u64 })
+        }
+    }
+    move rows
+}
+
+priv fn managed_toolbar(l: KeyedList, result: u32, measured: u64) -> Vec<Node> {
+    let selected = match l.selection() { .Some(key) => "Selected ${key}", .None => "Selected none" }
+    let status = "${selected}; ${l.count()} records; ${l.realized_count()} realized; ${measured} measured; result ${result}"
+    [Node { key: "managed-tools", kind: .Column, children: [
+        route_button("ask", "Request record 55555", WEB_MANAGED_REQUEST, 280.0, 32.0),
+        route_button("complete", "Complete request", WEB_MANAGED_COMPLETE, 280.0, 32.0),
+        route_button("measure", "Measure realized rows", WEB_MANAGED_MEASURE, 280.0, 32.0),
+        Node { key: "status", kind: .Text { label: status }, layout: ui.Box { w: .Fixed(280.0), h: .Hug } }
+    ] }]
+}
+
+// Read-only witness from the same model and frame (not a second list or hit map).
+@export("web_managed_word")
+pub fn web_managed_word(handle: u64, epoch: u64, word: u32) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || epoch != s.epoch || !s.managed { return 0u64 }
+    match word {
+        0u32 => s.list.count(),
+        1u32 => s.list.realized_count(),
+        2u32 => match s.list.anchor() { .Some((key, _)) => key, .None => 0u64 },
+        3u32 => match s.list.anchor() { .Some((_, within)) => within.to_u64(), .None => 0u64 },
+        4u32 => match s.list.selection() { .Some(key) => key, .None => 0u64 },
+        5u32 => s.list_result.to_u64(),
+        6u32 => s.list_measured,
+        7u32 => s.tree.revision(),
+        _ => 0u64
+    }
+}

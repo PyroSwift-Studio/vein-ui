@@ -9,7 +9,7 @@ if [[ "$mode" == --vein-tree-full ]]; then
     [[ ${WEB_PREVIEW_BUILD_ONLY:-0} != 1 ]] || die "full browser gate cannot skip browser proof"
     mode=--vein-tree
     export WEB_PREVIEW_PARITY=1 WEB_PREVIEW_ROUTING=1
-    export WEB_PREVIEW_ENVIRONMENT=1 WEB_PREVIEW_ASSETS=1 WEB_PREVIEW_EDITOR=1 WEB_PREVIEW_SEMANTICS=1
+    export WEB_PREVIEW_ENVIRONMENT=1 WEB_PREVIEW_ASSETS=1 WEB_PREVIEW_EDITOR=1 WEB_PREVIEW_SEMANTICS=1 WEB_PREVIEW_MANAGED=1
 fi
 entry=preview
 if [[ "$mode" == --vein-tree ]]; then entry=vein_ui_engine; fi
@@ -82,6 +82,7 @@ if [[ "$mode" == --vein-tree ]]; then
     cp -R "$repo/engine" "$out/upstream/engine"
     cp "$repo/fixtures/web-tree/bridge.blood" "$out/upstream/engine/web_bridge.blood"
     cp "$repo/fixtures/web-tree/assets.blood" "$out/upstream/engine/web_assets.blood"
+    cp "$repo/fixtures/web-tree/managed.blood" "$out/upstream/engine/web_managed.blood"
     # Web dependency exists only in this disposable target; native package and API unchanged.
     sed -i '' 's/Dep { name: "ui", allow_ffi: true }/Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.web" }, Dep { name: "vein_assets" }/; /version:/a\
     ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "web_*"] }
@@ -152,6 +153,7 @@ if [[ $stock != 0 ]]; then
         sed 's/data-height="160"/data-height="360"/' "$out/preview/index.html" > "$out/preview/routing.html"
         sed 's/data-height="160"/data-height="500"/' "$out/preview/index.html" > "$out/preview/editor.html"
         sed 's/data-height="160"/data-height="600"/' "$out/preview/index.html" > "$out/preview/semantics.html"
+        sed 's/data-height="160"/data-height="800"/' "$out/preview/index.html" > "$out/preview/managed.html"
         cp "$repo/fixtures/web-tree/bridge.blood" "$out/preview/view.txt"
         cp "$repo/fixtures/web-tree/asset-host.html" "$out/preview/"
         node "$repo/fixtures/web-tree/asset-host-fixture.mjs" "$repo/fixtures/gif-assets/fixture.blood" "$out/preview/fixture.gif"
@@ -174,6 +176,7 @@ fi
 node "$repo/fixtures/$fixture/contract.mjs" "$out/preview" | tee "$out/contract.txt" || die "contract failed"
 if [[ "$mode" == --vein-tree ]]; then
     node "$repo/fixtures/web-tree/environment-contract.mjs" "$out/preview" | tee "$out/environment-contract.txt" || die "environment contract failed"
+    node "$repo/fixtures/web-tree/managed-contract.mjs" "$out/preview" | tee "$out/managed-contract.txt" || die "managed collection contract failed"
     node "$repo/fixtures/web-tree/editor-contract.mjs" "$out/preview" | tee "$out/editor-contract.txt" || die "editor contract failed"
     node "$repo/fixtures/web-tree/semantics-contract.mjs" "$out/preview" | tee "$out/semantics-contract.txt" || die "composite semantics contract failed"
     node "$repo/fixtures/web-tree/assets-contract.mjs" "$out/preview" | tee "$out/assets-contract.txt" || die "asset contract failed"
@@ -227,5 +230,13 @@ if [[ "$mode" == --vein-tree && ${WEB_PREVIEW_SEMANTICS:-0} == 1 ]]; then
     for lane in semantics semantics-gpu; do
         mkdir "$out/$lane"
         node "$repo/fixtures/web-tree/browser.mjs" "$out/preview" "$chrome" "$out/$lane" "$lane" > "$out/$lane.json" || die "$lane proof failed"
+    done
+fi
+
+if [[ "$mode" == --vein-tree && ${WEB_PREVIEW_MANAGED:-0} == 1 ]]; then
+    for lane in managed managed-gpu; do
+        mkdir -p "$out/$lane"
+        node "$repo/fixtures/web-tree/browser.mjs" "$out/preview" "$chrome" "$out/$lane" "$lane" > "$out/$lane.json" || die "$lane proof failed"
+        cat "$out/$lane.json"
     done
 fi
