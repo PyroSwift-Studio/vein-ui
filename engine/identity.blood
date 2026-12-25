@@ -56,6 +56,7 @@ pub enum NodeKind {
     Column
     Stack
     Scroll
+    VirtualList { at: ui.ListAt }
     Portal { spec: OverlaySpec }
     /// Select compact/wide children from a definite named ancestor content width.
     Responsive { container: str, min_width: f32 }
@@ -264,6 +265,11 @@ priv fn draw_node_nav(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mu
             draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
             assert v.grid_plan(plan.clone())
+        }
+        .VirtualList { at } => {
+            let g = v.open_list(n.key, box, at)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
+            v.end(move g)
         }
         .Scroll => {
             let g = v.open_scroll(n.key, box)
@@ -550,7 +556,7 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
             if r.min > r.max || r.value < r.min || r.value > r.max || r.step == 0u64 || r.max > 1000000000u64 { fail KeyError.Invalid }
         } else if sem.range is .Some(_) { fail KeyError.Invalid }
     }
-    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack || n.kind is .Scroll || n.kind is .Portal { .. } || n.kind is .Responsive { .. } || n.kind is .Grid { .. }
+    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack || n.kind is .Scroll || n.kind is .Portal { .. } || n.kind is .Responsive { .. } || n.kind is .Grid { .. } || n.kind is .VirtualList { .. }
     if !container && n.children.len() != 0u64 { fail KeyError.Invalid }
     // These Blood leaves expose size and Style only: reject unused box settings
     // instead of silently promising to apply them. #50 will extend this seam.
@@ -568,6 +574,22 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
             if value != ui.field_single_line(value) { fail KeyError.Invalid }
         }
         _ => ()
+    }
+    if n.kind is .VirtualList { at } {
+        if at.count > MAX_LIST_RECORDS || at.first > at.end || at.end > at.count
+            || at.end - at.first > 1024u64 || !std.f32.is_finite(at.top) || at.top > 0.0
+            || at.top < -4096.0 || n.flow is .Some(_) || n.container_name is .Some(_)
+            || !(box.w is .Fixed) || !(box.h is .Fixed) || box.gap != 0.0 || box.pad.specified {
+            fail KeyError.Invalid
+        }
+        if at.count == 0u64 {
+            if at.anchor != 0u64 || at.sticky is .Some(_) { fail KeyError.Invalid }
+        } else if at.anchor < at.first || at.anchor >= at.end { fail KeyError.Invalid }
+        let count = at.end - at.first
+        if at.sticky is .Some(st) {
+            if st.row >= at.count || st.row > at.anchor || !std.f32.is_finite(st.y)
+                || st.y > 0.0 || st.y < -4096.0 || n.children.len() != count + 1u64 { fail KeyError.Invalid }
+        } else if n.children.len() != count { fail KeyError.Invalid }
     }
     if n.kind is .Grid { plan } {
         if !plan.valid(n.children.len()) || plan.capacity() > MAX_NODES - budget.tracks { fail KeyError.Invalid }
@@ -696,6 +718,13 @@ pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree
 }
 
 pub fn Tree.revision(t: Tree) -> u64 { t.model.rev }
+/// Is the current logical route/semantic revision the confirmed one?
+pub fn Tree.display_current(t: Tree) -> bool { t.scene.overlay_semantics_current() }
+pub fn Tree.collection_current(t: Tree, window: u64, revision: Option<u64>) -> bool {
+    t.window == window && revision == .Some(t.model.rev) && t.display_current()
+}
+pub fn Tree.scroll_offset(t: Tree, id: ui.Id) -> f32 { t.scene.scroll_of(id) }
+
 pub fn Tree.rect_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.scene.rect_of(id) }
 pub fn Tree.label(t: Tree, id: ui.Id) -> str { t.scene.a11y.speak(id) }
 /// Logical semantic relation in the generated frame, not a host screen-reader receipt.

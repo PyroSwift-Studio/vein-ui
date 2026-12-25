@@ -53,3 +53,7 @@ The responsive and planned-grid primitive tracer is documented in
 [responsive containers and planned grids](docs/responsive-grid.md).
 `scripts/responsive-grid.sh` runs the public logical-engine gate and existing
 flow/overlay/layout/identity regression fixtures against the same pinned source.
+
+The [keyed collection contract](docs/keyed-collections.md) binds Blood's
+existing variable-height list and sticky geometry to exact retained frame
+receipts, with a bounded synthetic collection gate.

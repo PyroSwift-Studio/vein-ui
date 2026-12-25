@@ -1,0 +1,245 @@
+namespace vein_keyed_collection
+
+fn records(n: u64) -> Vec<vein_ui_engine.ListRecord> {
+    let out: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..n {
+        out.push(vein_ui_engine.ListRecord { key: i + 1u64, label: "row_${i}", detail: "item", estimate: 16.0 + (i % 3u64).to_f32() * 8.0, header: i % 100u64 == 0u64 })
+    }
+    out
+}
+
+test "100000 keyed records realize only viewport overscan and one sticky header" {
+    let l = vein_ui_engine.KeyedList.open(records(100000u64), 200.0, 300.0, 100.0)?
+    assert l.count() == 100000u64
+    assert l.realized_count() <= 40u64
+    let _ = l.scroll_delta(120000.0)
+    assert l.realized_count() <= 40u64
+}
+
+test "key and within-row survive sorting, measurements above, and removal" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    let _ = l.scroll_delta(125.0)
+    let .Some((key, within)) = l.anchor() else { assert false; return }
+    // Heights 16,24,32,16,24,32: offset 125 is row 6 key, 13pt into it.
+    assert key == 6u64 && within == ui.engine.units(13.0)
+    assert l.select(key)
+    let reordered = records(10000u64)
+    let first = reordered[0].clone()
+    reordered[0] = reordered[5].clone()
+    reordered[5] = first
+    l.replace(move reordered)?
+    assert l.anchor() == .Some((key, within))
+    assert l.selection() == .Some(key)
+    // New layout invalidates measured heights; original within-row anchor stays.
+    l.change_layout(180.0, 160.0, 1u64)?
+    assert l.anchor() == .Some((key, within))
+    let reduced = records(9999u64)
+    // Remove this key by replacing the matching stable record with a fresh key.
+    reduced[5] = vein_ui_engine.ListRecord { key: 20000u64, label: "replacement", detail: "-", estimate: 32.0 }
+    l.replace(move reduced)?
+    assert l.anchor() == .Some((1u64, 0))
+    assert l.selection() is .None
+}
+
+fn confirm(mut t: vein_ui_engine.Tree, fence: u64) {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec) && t.confirm_present(rec, .Displayed)
+}
+
+test "sticky header and body share widths and bounded scene nodes" {
+    let l = vein_ui_engine.KeyedList.open(records(100000u64), 240.0, 200.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let _ = l.scroll_delta(160.0)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(head) = t.rect_of(vein_ui_engine.list_sticky_id(1u64)) else { assert false; return }
+    assert head.y == 0.0 && head.w == 240.0
+    let .Some((key, _)) = l.anchor() else { assert false; return }
+    let .Some(a) = t.rect_of(vein_ui_engine.list_row_id(key).child("detail")) else { assert false; return }
+    let .Some(b) = t.rect_of(vein_ui_engine.list_sticky_id(1u64).child("detail")) else { assert false; return }
+    assert a.x == b.x && a.w == b.w
+    assert shell.hits < 100u64
+    assert t.control(vein_ui_engine.list_action_id(99999u64)) is .None
+}
+
+test "offscreen request realizes then waits exact receipt and cannot replay" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(old) = t.control(vein_ui_engine.list_action_id(2u64)) else { assert false; return }
+    assert l.request(5555u64, .Activate)
+    assert !l.complete_request(mut t)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    assert !l.complete_request(mut t)
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(rec) && t.confirm_present(rec, .Dropped)
+    assert !l.complete_request(mut t)
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    // If a drop cannot reissue a stamp, a fresh explicit commit does.
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 3u64)
+    assert l.complete_request(mut t)
+    assert t.take_action() == .Some(5555u64)
+    assert l.selection() == .Some(5555u64)
+    assert !l.complete_request(mut t)
+    t.dispatch(old)
+    assert t.take_action() is .None
+    assert l.request(5556u64, .Focus)
+    l.cancel_request()
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 4u64)
+    assert !l.complete_request(mut t)
+}
+
+test "measurement follows realized scene only and keeps key anchor across epoch" {
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..10000u64 {
+        data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "abcdefgh abcdefgh abcdefgh", detail: "value", estimate: 20.0 })
+    }
+    let l = vein_ui_engine.KeyedList.open(move data, 160.0, 160.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 160.0, 160.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let _ = l.scroll_delta(103.0)
+    let anchor = l.anchor()
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    assert l.measure(t) == 0u64
+    confirm(mut t, 1u64)
+    let n = l.measure(t)
+    assert n > 0u64 && n <= 14u64
+    assert l.anchor() == anchor
+    l.change_layout(80.0, 160.0, 1u64)?
+    assert l.anchor() == anchor
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 2u64)
+    assert l.measure(t) > 0u64
+    assert l.anchor() == anchor
+}
+
+test "a new unavailable request cancels a pending action and another tree cannot authorize it" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let other = vein_ui_engine.Tree.open(128, 240.0, 200.0)
+    defer vein_ui_engine.Tree.close(move other)
+    let shell = ui.FakeShell {}
+    assert l.request(5555u64, .Activate)
+    assert !l.request(99999999u64, .Activate)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    assert !l.complete_request(mut t)
+    assert t.take_action() is .None
+    assert l.request(5556u64, .Focus)
+    other.commit_nodes(other.revision(), [l.node()], mut shell, ui.OutlineText {})?
+    confirm(mut other, 1u64)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 2u64)
+    assert !l.complete_request(mut other)
+    assert l.complete_request(mut t)
+    assert t.focused() == vein_ui_engine.list_action_id(5556u64)
+    assert t.take_action() is .None
+}
+
+test "nested list scroll returns only unconsumed residual to the ancestor" {
+    let l = vein_ui_engine.KeyedList.open(records(10u64), 220.0, 100.0, 20.0)?
+    let t = vein_ui_engine.Tree.open(128, 220.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    // 10 estimated rows = 232pt, viewport 100. Move 120 then request 32:
+    // child can consume 12 and must forward exactly 20 to the outer scroller.
+    assert l.scroll_delta(120.0) == 0.0
+    let remaining = l.scroll_delta(32.0)
+    assert remaining == 20.0
+    t.commit_nodes(0u64, [vein_ui_engine.Node { key: "outer", kind: .Scroll, layout: ui.Box.fixed(220.0, 100.0),
+        children: [l.node(), vein_ui_engine.Node { key: "tail", kind: .Rect, layout: ui.Box.fixed(220.0, 160.0) }]
+    }], mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    t.input(.Wheel { x: 20.0, y: 40.0, dy: remaining })
+    assert t.scroll_offset(vein_ui_engine.group_id("outer")) == 20.0
+    assert l.scroll_delta(15.0) == 15.0
+}
+
+test "anchor key clamps within measured row instead of jumping to another record" {
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..100u64 {
+        data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "x", detail: "y", estimate: 100.0 })
+    }
+    let l = vein_ui_engine.KeyedList.open(move data, 200.0, 100.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(64, 200.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let _ = l.scroll_delta(99.0)
+    assert l.anchor() == .Some((1u64, ui.engine.units(99.0)))
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(row) = t.rect_of(vein_ui_engine.list_row_id(1u64)) else { assert false; return }
+    assert row.h < 99.0
+    assert l.measure(t) > 0u64
+    assert l.anchor() == .Some((1u64, ui.engine.units(row.h) - 1))
+}
+
+test "keyboard next skips section header and realizes offscreen option" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 100.0, 10.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    assert l.request_step(100u64, true)
+    assert !l.complete_request(mut t)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    assert l.complete_request(mut t)
+    assert t.focused() == vein_ui_engine.list_action_id(102u64)
+    assert t.take_action() is .None
+}
+
+test "duplicate replacement rejects without changing selection or scroll; bottom request stays bounded" {
+    let l = vein_ui_engine.KeyedList.open(records(100000u64), 240.0, 200.0, 40.0)?
+    assert l.request(99999u64, .Activate) && l.realized_count() <= 40u64
+    assert l.select(99999u64)
+    let before = l.anchor()
+    let invalid = records(4u64)
+    invalid[1] = invalid[2].clone()
+    let rejected = try { l.replace(move invalid)?; false } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert rejected && l.count() == 100000u64 && l.anchor() == before && l.selection() == .Some(99999u64)
+}
+
+test "composed consumer can realize a virtual action alongside ordinary scene content" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    assert l.request(5555u64, .Activate)
+    l.commit_with(mut t, [vein_ui_engine.Node { key: "ordinary", kind: .Button { label: "Other", action: 77u64 }, layout: ui.Box.fixed(240.0, 40.0) }], [], mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    assert t.control(vein_ui_engine.group_id("ordinary")) is .Some(_)
+    assert l.complete_request(mut t)
+    assert t.take_action() == .Some(5555u64)
+}
+
+test "embedded collection binds full ordinary parent path and exact receipts" {
+    let l = vein_ui_engine.KeyedList.open(records(10000u64), 200.0, 180.0, 30.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    assert l.request(5555u64, .Focus)
+    l.commit_under(mut t, [vein_ui_engine.Node { key: "dashboard", kind: .Column, children: [
+        vein_ui_engine.Node { key: "header", kind: .Button { label: "Inspect", action: 1u64 }, layout: ui.Box.fixed(200.0, 32.0) },
+        vein_ui_engine.Node { key: "pane", kind: .Column }
+    ] }], ["dashboard","pane"], mut shell, ui.OutlineText {})?
+    assert !l.complete_request(mut t)
+    confirm(mut t, 1u64)
+    assert l.mounted_id() == vein_ui_engine.group_id("dashboard").child("pane").child("keyed-list")
+    assert l.complete_request(mut t) && t.focused() == l.mounted_action(5555u64)
+    assert l.measure(t) > 0u64
+    let rev = t.revision()
+    let bad = try { l.commit_under(mut t, [vein_ui_engine.Node { key: "other", kind: .Column }], ["absent"], mut shell, ui.OutlineText {})?; false }
+        catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert bad && t.revision() == rev
+}
