@@ -1,0 +1,420 @@
+namespace vein_geometry_input
+
+fn native_nodes(order_swapped: bool, include_c: bool, title: str) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let b = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 102u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let c = vein_ui_engine.Node {
+        key: "row_c"
+        kind: .Button { label: "Gamma", action: 103u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let d = vein_ui_engine.Node {
+        key: "row_d"
+        kind: .Button { label: "Delta", action: 104u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let e = vein_ui_engine.Node {
+        key: "row_e"
+        kind: .Button { label: "Epsilon", action: 105u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let f = vein_ui_engine.Node {
+        key: "row_f"
+        kind: .Button { label: "Zeta", action: 106u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let items: Vec<vein_ui_engine.Node> = if order_swapped {
+        if include_c {
+            [move b, move a, move c, move d, move e, move f]
+        } else {
+            [move b, move a, move d, move e, move f]
+        }
+    } else {
+        if include_c {
+            [move a, move b, move c, move d, move e, move f]
+        } else {
+            [move a, move b, move d, move e, move f]
+        }
+    }
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Text { label: title.clone() }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "clipped_badge"
+            kind: .Stack
+            layout: ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 28.0 } }
+            paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.from_rgb(0x224488u32, 1.0)), radius: 8.0, clip_children: true }
+            children: [
+                vein_ui_engine.Node {
+                    key: "badge_btn"
+                    kind: .Button { label: "Badge", action: 100u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 24.0)
+                },
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "scroller"
+            kind: .Scroll
+            layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 110.0 }, gap: 4.0 }
+            children: move items
+        },
+    ]
+}
+
+fn commit_native(mut s: vein_host_mac.MacSession, rev: u64, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(rev, move nodes)?
+        true
+    } catch { _ => false }
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+fn pump_until_promoted(
+    mut s: vein_host_mac.MacSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _tick: u64 in 0u64..180u64 {
+        let out = s.poll_receipts()
+        if out is .Promoted { receipt } { return .Some(receipt) }
+        if out is .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime { return .None }
+        let n = s.poll_events(16u64, mut ev)
+        for i: u64 in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+        }
+    }
+    .None
+}
+
+fn drain_one_posted_displayed(
+    mut s: vein_host_mac.MacSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if !s.post_event(kind, mods, a, b) { return .None }
+    for _t: u64 in 0u64..16u64 {
+        let n = s.poll_events(8u64, mut ev)
+        for i: u64 in 0u64..n {
+            let e = ev[i]
+            if e.kind == kind && s.route_host_event_displayed(e) is .Some(res) {
+                return .Some(res)
+            }
+            let _ = s.route_host_event_displayed(e)
+        }
+    }
+    .None
+}
+
+priv fn run_native_geometry_input() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_mac.MacSession.open(
+        340.0, 240.0, "Vein Mac Geometry & Input Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 2u8 }
+    let code = 0u8
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let h_id = vein_ui_engine.group_id("header")
+    let badge_btn_id = vein_ui_engine.node_id("clipped_badge", "badge_btn")
+    let sc_id = vein_ui_engine.group_id("scroller")
+    let a_id = vein_ui_engine.node_id("scroller", "row_a")
+    let b_id = vein_ui_engine.node_id("scroller", "row_b")
+    let c_id = vein_ui_engine.node_id("scroller", "row_c")
+    let d_id = vein_ui_engine.node_id("scroller", "row_d")
+    let missing_id = vein_ui_engine.group_id("does_not_exist")
+
+    // Check explicit capabilities and pre-present rejections before any receipt.
+    let caps = s.input_capabilities()
+    if !caps.left_button || !caps.right_button || !caps.middle_button { code = 3u8 }
+    if !caps.vertical_scroll || !caps.horizontal_scroll || caps.horizontal_scroll_container { code = 4u8 }
+    if !caps.mac_host_supported || caps.windows_host_supported || caps.linux_host_supported { code = 5u8 }
+
+    if code == 0u8 && s.presented_geometry(h_id) != .Err(.NotPresented) { code = 6u8 }
+    if code == 0u8 && s.presented_pixel_rect(h_id) != .Err(.NotPresented) { code = 7u8 }
+    if code == 0u8 && s.presented_clip(h_id) != .Err(.NotPresented) { code = 8u8 }
+
+    if code == 0u8 {
+        if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, 40 * 16, 40 * 16) is .Some(pre_routed) {
+            if pre_routed != (.Rejected { reason: .Unconfirmed }) { code = 9u8 }
+        } else { code = 10u8 }
+    }
+
+    // Warm-up until NSWindow transitions to visible presentation (.Promoted).
+    for _map: u64 in 0u64..8u64 {
+        if code != 0u8 { break }
+        if !commit_native(mut s, s.revision(), native_nodes(false, true, "GI Warmup")) { code = 11u8; break }
+        if !s.step_and_present() { code = 12u8; break }
+        let promoted_warm = false
+        for _w: u64 in 0u64..120u64 {
+            let out = s.poll_receipts()
+            if out is .Dropped { .. } | .RejectedZeroTime { break }
+            if out is .Promoted { .. } {
+                promoted_warm = true
+                break
+            }
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n {
+                if !s.route_host_event(ev[i]) { code = 13u8 }
+            }
+        }
+        for _d: u64 in 0u64..3u64 {
+            let n_after = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n_after {
+                let _ = s.route_host_event(ev[i])
+            }
+        }
+        if code != 0u8 || promoted_warm { break }
+    }
+
+    // Stage 1: Initial live presented geometry + pixel rects + rounded clip + stale epoch rejection.
+    let t1 = 0u64
+    let ser1 = 0u64
+    let stamp1 = ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    let gh1_w: f32 = 0.0
+    let px1_w: i64 = 0i64
+    if code == 0u8 {
+        let _ = s.sync_backing()
+        if !commit_native(mut s, s.revision(), native_nodes(false, true, "GI Live 1")) { code = 14u8 }
+        if !s.step_and_present() { code = 15u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r1) {
+            if r1.presented_ns() is .Some(ns) { t1 = ns } else { code = 16u8 }
+            ser1 = r1.submit_serial
+            stamp1 = s.presented_stamp()
+            if t1 == 0u64 { code = 17u8 }
+            if s.presented_geometry(h_id) is .Ok(gh) {
+                gh1_w = gh.rect.w
+                px1_w = gh.pixel_rect.right - gh.pixel_rect.left
+                if !(gh.rect.w > 200.0 && px1_w > 0i64 && gh.stamp == stamp1) { code = 18u8 }
+            } else { code = 19u8 }
+            if s.presented_clip(badge_btn_id) is .Ok(bc) {
+                if !bc.has_clip || !(bc.radii[0u64] >= 7.9) { code = 20u8 }
+            } else { code = 21u8 }
+            if s.presented_geometry(missing_id) != .Err(.NotMounted) { code = 22u8 }
+            let stale_stamp = ui.authority.Stamp { window: stamp1.window, rev: stamp1.rev - 1u64 }
+            if s.route_normalized(stale_stamp, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) {
+                code = 23u8
+            }
+        } else { code = 24u8 }
+    }
+    if code == 0u8 {
+        log_line("PRESENTED_1 serial=$ser1 presented_ns=$t1 header_w=$gh1_w pixel_w=$px1_w")
+    }
+
+    // Stage 2: Resize + backing sync -> Frame 1 geometry preserved before receipt, widened after receipt.
+    let t2 = 0u64
+    let ser2 = 0u64
+    let stamp2 = stamp1
+    let gh2_w: f32 = 0.0
+    let px2_w: i64 = 0i64
+    if code == 0u8 {
+        s.set_logical_size(520u32, 340u32)
+        for _d: u64 in 0u64..4u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        let _ = s.sync_backing()
+        if !commit_native(mut s, s.revision(), native_nodes(false, true, "GI Live 2")) { code = 25u8 }
+        if s.presented_geometry(h_id) is .Ok(pre_gh) {
+            if pre_gh.rect.w != gh1_w || pre_gh.stamp != stamp1 { code = 26u8 }
+        } else { code = 27u8 }
+        if !s.step_and_present() { code = 28u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r2) {
+            if r2.presented_ns() is .Some(ns) { t2 = ns } else { code = 29u8 }
+            ser2 = r2.submit_serial
+            stamp2 = s.presented_stamp()
+            if t2 <= t1 || ser2 <= ser1 || stamp2.rev <= stamp1.rev { code = 30u8 }
+            if s.presented_geometry(h_id) is .Ok(gh2) {
+                gh2_w = gh2.rect.w
+                px2_w = gh2.pixel_rect.right - gh2.pixel_rect.left
+                if !(gh2.rect.w > gh1_w + 100.0 && px2_w > px1_w) { code = 31u8 }
+            } else { code = 32u8 }
+        } else { code = 33u8 }
+    }
+    if code == 0u8 {
+        log_line("RESIZED_2 serial=$ser2 presented_ns=$t2 header_w=$gh2_w pixel_w=$px2_w")
+    }
+
+    // Stage 3: Native EV_SCROLL (vertical + horizontal dx/dy) routed against displayed scene -> receipt updates geometry.
+    let t3 = 0u64
+    let ser3 = 0u64
+    let stamp3 = stamp2
+    let ga_pre_y: f32 = 0.0
+    let ga3_y: f32 = 0.0
+    let scroll3_off: f32 = 0.0
+    if code == 0u8 {
+        if s.presented_geometry(sc_id) is .Ok(gsc) && s.presented_geometry(a_id) is .Ok(ga_pre) {
+            ga_pre_y = ga_pre.rect.y
+            let mx: i32 = ((gsc.rect.x + gsc.rect.w * 0.5) * 16.0).to_i32()
+            let my: i32 = ((gsc.rect.y + gsc.rect.h * 0.5) * 16.0).to_i32()
+            if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_MOVE, 0u32, mx, my) is .None { code = 34u8 }
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_SCROLL, 0u32, -(20 * 16), -(48 * 16)) is .Some(scr) {
+                    if scr is .Delivered { outcome } {
+                        if outcome.target != .Some(sc_id) || outcome.scroll_dx < 19.0 || outcome.scroll_dy < 47.0 { code = 35u8 }
+                    } else { code = 37u8 }
+                } else { code = 38u8 }
+            }
+            if code == 0u8 {
+                if !s.step_and_present() { code = 39u8 }
+                if pump_until_promoted(mut s, mut ev) is .Some(r3) {
+                    if r3.presented_ns() is .Some(ns) { t3 = ns } else { code = 40u8 }
+                    ser3 = r3.submit_serial
+                    stamp3 = s.presented_stamp()
+                    if ser3 <= ser2 || t3 <= t2 { code = 41u8 }
+                    if s.presented_geometry(sc_id) is .Ok(gsc3) {
+                        scroll3_off = gsc3.scroll_offset
+                        if !(scroll3_off > 40.0) { code = 42u8 }
+                    } else { code = 43u8 }
+                    if s.presented_geometry(a_id) is .Ok(ga3) {
+                        ga3_y = ga3.rect.y
+                        if !(ga3.rect.y < ga_pre_y && ga3.ancestor_scroll_y > 40.0) { code = 44u8 }
+                    } else { code = 45u8 }
+                } else { code = 46u8 }
+            }
+        } else { code = 47u8 }
+    }
+    if code == 0u8 {
+        log_line("SCROLLED_3 serial=$ser3 presented_ns=$t3 scroll_y=$scroll3_off row_a_y=$ga3_y")
+    }
+
+    // Stage 4: Clipped check on scrolled-out row_a + Right/Middle pointer buttons on visible row_d + capture + EV_BLUR cancel + Tab/Enter.
+    if code == 0u8 {
+        if s.presented_geometry(a_id) is .Ok(ga_clip) && s.presented_geometry(d_id) is .Ok(gd) {
+            if !ga_clip.clip.clipped_out { code = 48u8 }
+            let ax: i32 = ((ga_clip.rect.x + ga_clip.rect.w * 0.5) * 16.0).to_i32()
+            let ay: i32 = ((ga_clip.rect.y + ga_clip.rect.h * 0.5) * 16.0).to_i32()
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, ax, ay) is .Some(clip_res) {
+                    if clip_res != (.Rejected { reason: .Clipped }) { code = 48u8 }
+                } else { code = 48u8 }
+            }
+            let bx: i32 = ((gd.rect.x + gd.rect.w * 0.5) * 16.0).to_i32()
+            let by: i32 = ((gd.rect.y + gd.rect.h * 0.5) * 16.0).to_i32()
+            let right_mods: u32 = 1u32 << ui.engine.BUTTON_SHIFT
+            let mid_mods: u32 = 2u32 << ui.engine.BUTTON_SHIFT
+
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, right_mods, bx, by) is .Some(rd) {
+                    if rd is .Delivered { outcome } {
+                        if outcome.target != .Some(d_id) || outcome.button != .Some(.Right) { code = 50u8 }
+                    } else { code = 52u8 }
+                } else { code = 53u8 }
+            }
+
+            if code == 0u8 {
+                if s.capture_owner() is .Some(cap) {
+                    if cap.id != d_id || cap.button != .Right || cap.stamp != stamp3 { code = 54u8 }
+                } else { code = 55u8 }
+            }
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_UP, right_mods, bx + 4000, by + 4000) is .Some(ru) {
+                    if ru is .Delivered { outcome } {
+                        if outcome.target != .Some(d_id) || outcome.button != .Some(.Right) || !outcome.capture_released { code = 56u8 }
+                    } else { code = 58u8 }
+                } else { code = 59u8 }
+            }
+            if code == 0u8 && s.capture_owner() is .Some(_) { code = 60u8 }
+
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, mid_mods, bx, by) is .Some(md) {
+                    if md is .Delivered { outcome } {
+                        if outcome.target != .Some(d_id) || outcome.button != .Some(.Middle) { code = 61u8 }
+                    } else { code = 63u8 }
+                } else { code = 64u8 }
+            }
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_BLUR, 0u32, 0, 0) is .Some(bl) {
+                    if bl is .Delivered { outcome } {
+                        if !outcome.capture_cancelled { code = 65u8 }
+                    } else { code = 65u8 }
+                } else { code = 66u8 }
+            }
+            if code == 0u8 && s.capture_owner() is .Some(_) { code = 67u8 }
+
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_KEY, 0u32, ui.engine.HOST_KEY_TAB, 0) is .Some(kt) {
+                    if kt is .Delivered { outcome } {
+                        if !outcome.key_handled { code = 68u8 }
+                    } else { code = 69u8 }
+                } else { code = 70u8 }
+            }
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_KEY, 0u32, ui.engine.HOST_KEY_ENTER, 0) is .Some(ke) {
+                    if ke is .Delivered { outcome } {
+                        if !outcome.key_handled { code = 71u8 }
+                    } else { code = 72u8 }
+                } else { code = 73u8 }
+            }
+        } else { code = 49u8 }
+    }
+    if code == 0u8 {
+        log_line("POINTER_KEY_4 serial=$ser3 stamp_rev=${stamp3.rev}")
+    }
+
+    // Stage 5: Reorder row_b before row_a + remove row_c while row_c holds capture -> CaptureRevoked + Stale.
+    let t5 = 0u64
+    let ser5 = 0u64
+    let rb5_y: f32 = 0.0
+    let ra5_y: f32 = 0.0
+    if code == 0u8 {
+        if s.presented_geometry(c_id) is .Ok(gc) {
+            let cx = gc.rect.x + gc.rect.w * 0.5
+            let cy = gc.rect.y + gc.rect.h * 0.5
+            let down_c = s.route_normalized(stamp3, .PointerDown { x: cx, y: cy, button: .Left })
+            if !(down_c is .Delivered { .. }) { code = 80u8 }
+            if code == 0u8 && s.capture_owner() is .None { code = 81u8 }
+            if code == 0u8 && !commit_native(mut s, s.revision(), native_nodes(true, false, "GI Live 5")) { code = 82u8 }
+            // Before submit+receipt, row_c still lives at stamp3.
+            if code == 0u8 && s.presented_geometry(c_id) is .Err(_) { code = 83u8 }
+            if code == 0u8 && !s.step_and_present() { code = 84u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(r5) {
+                    if r5.presented_ns() is .Some(ns) { t5 = ns } else { code = 85u8 }
+                    ser5 = r5.submit_serial
+                    let stamp5 = s.presented_stamp()
+                    if ser5 <= ser3 || t5 <= t3 { code = 86u8 }
+                    if s.presented_geometry(c_id) != .Err(.Stale) { code = 87u8 }
+                    if s.capture_owner() is .Some(_) { code = 88u8 }
+                    if s.route_normalized(stamp5, .PointerMove { x: cx, y: cy }) != (.Rejected { reason: .CaptureRevoked }) {
+                        code = 89u8
+                    }
+                    if s.presented_geometry(b_id) is .Ok(gb5) && s.presented_geometry(a_id) is .Ok(ga5) {
+                        rb5_y = gb5.rect.y
+                        ra5_y = ga5.rect.y
+                        if !(gb5.rect.y < ga5.rect.y) { code = 90u8 }
+                    } else { code = 91u8 }
+                } else { code = 92u8 }
+            }
+        } else { code = 79u8 }
+    }
+
+    if code == 0u8 {
+        log_line("REORDERED_5 serial=$ser5 presented_ns=$t5 row_b_y=$rb5_y row_a_y=$ra5_y")
+        log_line("GEOMETRY_INPUT_NATIVE_OK")
+    } else {
+        let st = s.stats()
+        std.sys.Stdio.eprintln("GEOMETRY_INPUT_NATIVE_FAIL code=$code armed=${st.armed} promoted=${st.promoted} dropped=${st.dropped} unknown=${st.unknown} zero=${st.rejected_zero_time} stale=${st.rejected_stale}")
+    }
+    vein_host_mac.MacSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacReceiptHost, std.sys.SystemStdio } { run_native_geometry_input() }
+}
