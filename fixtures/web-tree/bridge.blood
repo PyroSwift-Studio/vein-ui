@@ -12,6 +12,7 @@ priv linear struct WebState {
     serial: u64 = 0u64
     parity: bool = false
     routing: bool = false
+    editing: bool = false
     portal: bool = false
     modal: u32 = 0u32
     retired: bool = false
@@ -100,11 +101,34 @@ priv fn routing_nodes(s: WebState) -> Vec<Node> {
     move roots
 }
 
+// A separate fixture height opts into the native-editor witness. The model in
+// Tree owns the committed value; rebuilds never take text from browser DOM.
+priv fn editor_nodes(s: WebState) -> Vec<Node> {
+    let children: Vec<Node> = [
+        route_button("toggle", if s.retired { "Restore field" } else { "Retire field" }, 60u64, 240.0, 32.0),
+        route_button("change", "Replace field", 61u64, 240.0, 32.0),
+        route_button("dialog", "Open editor modal", 62u64, 240.0, 32.0)
+    ]
+    if !s.retired {
+        let value = if !s.flipped {
+            match s.tree.value_of(node_id("edit","name")) { .Some(value) => move value, .None => "A👩‍💻中אב" }
+        } else { "external" }
+        children.push(Node { key: "name", kind: .Field { label: "Name", value: move value }, layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug } })
+    }
+    let roots: Vec<Node> = [Node { key: "edit", kind: .Column, children: move children }]
+    if s.modal != 0u32 {
+        roots.push(Node { key: "editor_dialog", kind: .Portal { spec: OverlaySpec {
+            anchor: node_id("edit","dialog"), modal: true, dismiss_action: 63u64
+        } }, layout: ui.Box.fixed(160.0, 80.0), children: [route_button("close","Close editor modal",63u64,160.0,34.0)] })
+    }
+    move roots
+}
+
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
         let nodes: Vec<Node> = if s.asset.gen == 0u64 {
-            if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
+            if s.editing { editor_nodes(s) } else if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
         } else if s.asset.current is .Some(_) {
             [Node { key: "asset", kind: .Raster { slot: 1u32 }, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0) }]
         } else {
@@ -119,7 +143,7 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 }
+    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
@@ -230,6 +254,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             if s.actions == std.u64.MAX { s.poisoned = true; return 0u32 }
             s.actions += 1u64
             if action == 45u64 { s.portal = false }
+        } else if s.editing {
+            match action {
+                60u64 => { s.retired = !s.retired },
+                61u64 => { s.flipped = true },
+                62u64 => { s.modal = 1u32 },
+                63u64 => { s.modal = 0u32 },
+                _ => { changed = false }
+            }
         } else if s.routing {
             match action {
                 44u64 => { s.portal = !s.portal },
@@ -243,6 +275,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             }
         } else { changed = false }
         if changed && !s.rebuild() { s.poisoned = true; return 0u32 }
+        if s.editing { s.flipped = false }
     }
     accept_asset(mut s.asset, epoch)
     prepare_asset(mut s.asset, epoch, now)
@@ -251,7 +284,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         if !s.rebuild() { return 0u32 }
     }
     let _ = s.tree.step_frame(mut s.projector.shell, ui.OutlineText {})
-    let h = s.projector.project(s.tree.scene, false)
+    let h = s.projector.project(s.tree.scene, s.editing)
     if h.quads > 4096u32 || h.runs > 4096u32 || h.clips > 4096u32 || h.controls > 4096u32 ||
        h.text_bytes > 1048576u32 || h.name_bytes > 1048576u32 ||
        h.tris > 4096u32 || h.icons > 4096u32 || h.glyphs > 4096u32 || h.strokes > 4096u32 || h.images > 4096u32 || h.surfaces > 4096u32 {
@@ -285,7 +318,91 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
 }
 
 @export("edit_surface")
-pub fn edit_surface(handle: u64, epoch: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool { false }
+pub fn edit_surface(handle: u64, epoch: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8], basis_window: u64, basis_rev: u64) -> bool {
+    if data.len() > MAX_PLANE { return false }
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) ||
+       s.composed != .Some(ui.authority.Stamp { window: basis_window, rev: basis_rev }) { return false }
+    let target = ui.Id { bits: id }
+    let .Some(pick) = s.tree.control(target) else { return false }
+    let .Some(route) = s.tree.field_route(target) else { return false }
+    if s.composed != .Some(pick.stamp) || route.target != pick.target || route.text_rev != basis { return false }
+    let .Some(value) = s.tree.value_of(target) else { return false }
+    let a = anchor.to_u64()
+    let c = caret.to_u64()
+    if a > value.len || c > value.len || !value.is_char_boundary(a) || !value.is_char_boundary(c) { return false }
+    // The editor translates native UTF-16 to byte offsets. Reject split
+    // clusters rather than shifting a caller's destructive edit silently.
+    let at = 0u64
+    let a_ok = a == 0u64
+    let c_ok = c == 0u64
+    while at < value.len && (!a_ok || !c_ok) {
+        at = std.text.next_grapheme(value, at)
+        if at == a { a_ok = true }
+        if at == c { c_ok = true }
+    }
+    if !a_ok || !c_ok { return false }
+    let op: ui.FieldOperation = match command {
+        0u32 => .Select, 1u32 => .Type, 2u32 => .Paste, 3u32 => .Backspace,
+        4u32 => .ForwardDelete, 5u32 => .Cut, 6u32 => .Undo, 7u32 => .Redo, 8u32 => .Commit,
+        _ => return false
+    }
+    let selected = if a > c { a-c } else { c-a }
+    if op is .Type | .Paste | .Commit {
+        if value.len - selected + data.len() > MAX_PLANE { return false }
+    } else if data.len() != 0u64 { return false }
+    for byte in data { if byte == 0u8 || byte == 10u8 || byte == 13u8 { return false } }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    let now = std.num.max<u64>(time_ns, std.num.max<u64>(s.tree.scene.now_ns, s.asset.clock.now_ns()))
+    s.poisoned = true
+    let ok = s.tree.edit_field(pick, ui.FieldChange { operation: op, text: move text, time_ns: now,
+        selection: ui.FieldSelection { anchor: a, caret: c }, basis: .Some(basis) })
+    s.poisoned = false
+    ok
+}
+
+// Web-only checked role witness prevents a malformed 64-byte native control
+// record from manufacturing an editable DOM owner. No native ABI expansion.
+@export("web_control_role")
+pub fn web_control_role(handle: u64, epoch: u64, index: u32, id: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || epoch != s.epoch || index.to_u64() >= s.projector.controls.len() { return 0u32 }
+    let control = s.projector.controls[index.to_u64()]
+    if control.id != id { return 0u32 }
+    control.role.to_u32()
+}
+
+
+// Same declared field typography and presented style used by retained text.
+// The host never guesses a second font scale or changes the admitted rect.
+@export("web_field_metric")
+pub fn web_field_metric(handle: u64, epoch: u64, index: u32, id: u64, metric: u32) -> f32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return -1.0 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || index.to_u64() >= s.projector.controls.len() { return -1.0 }
+    let control = s.projector.controls[index.to_u64()]
+    if control.id != id || control.role != ui.engine.Role.TextField.raw() { return -1.0 }
+    for field in s.tree.scene.slab.v.fields {
+        if field.id.bits != id { continue }
+        let i = field.node.to_u64()
+        let frame = s.tree.scene.slab
+        if i >= frame.v.decl.font.len() || i >= frame.shown.style.len() || i >= frame.shown.presented.len() { return -1.0 }
+        let at = frame.shown.presented[i]
+        let inner = ui.engine.button_text_rect(at, frame.shown.style[i].pad)
+        return match metric {
+            0u32 => frame.v.decl.font[i].effective_pt(),
+            1u32 => inner.x - at.x,
+            2u32 => inner.y - at.y,
+            3u32 => at.x + at.w - inner.x - inner.w,
+            4u32 => at.y + at.h - inner.y - inner.h,
+            5u32 => ui.FontMetrics.fallback(frame.v.decl.font[i].effective_scale()).line_h(),
+            _ => -1.0
+        }
+    }
+    -1.0
+}
 
 @export("read_surface_text")
 pub fn read_surface_text(handle: u64, epoch: u64, mut out: [u8]) -> u32 {

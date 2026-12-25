@@ -1,0 +1,16 @@
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: preedit does not mutate Tree {"edits":[[2,1]],"events":[["compositionstart",null,null,"",false],["compositionupdate",null,null,"にほ",false],["beforeinput","insertCompositionText",true,"にほ",false],["input","insertCompositionText",true,"にほ",false]]}
+    at checkEditor (file:///private/tmp/vein-web68/fixtures/web-tree/browser-editor.mjs:55:10)
+    at async file:///private/tmp/vein-web68/fixtures/web-tree/browser.mjs:61:5 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.23.2

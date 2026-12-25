@@ -1,0 +1,301 @@
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -1,7 +1,7 @@
+ import {
+   ABI_VERSION, HEADER_WORDS, HEADER_BYTES, MAX_EDIT_BYTES,
+   FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL, SURFACE_VISIBLE, SURFACE_OVERLAY, CTRL_OVERLAY,
+-  HEADER, STRIDE, A11Y, A11Y_FLAG, ROLE, FACE, SURFACE, RUN, QUAD, QUAD_OVERLAY, QUAD_OVERLAY_BAND_MASK, QUAD_CLIP_INDEX, RUN_OVERLAY, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
++  HEADER, STRIDE, A11Y, A11Y_FLAG, ROLE, FACE, SURFACE, RUN, QUAD, QUAD_OVERLAY, QUAD_OVERLAY_BAND_MASK, QUAD_CLIP_INDEX, QUAD_FIELD_MARK, RUN_OVERLAY, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
+ } from './abi.js'
+ import { readRuns } from './render.js'
+ import { formatTrap } from './trap.js'
+@@ -220,8 +220,10 @@
+     },
+     get dead() { return dead },
+     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
++      if (id!==lastFocus || !composedWindow || !composedRev || !Number.isInteger(command) || command<0 || command>8 ||
++          [anchor,caret].some(n=>!Number.isInteger(n)||n<0||n>MAX_EDIT_BYTES) || typeof data!=='string') return false
+       const payload = encoder.encode(data)
+-      if (payload.length > MAX_EDIT_BYTES) return false
++      if (payload.length > MAX_EDIT_BYTES || decoder.decode(payload)!==data) return false
+       const nowNs = msToNs(now)
+       const basisRev = toBasisU64(basis, id === lastFocus ? lastFocusRev : 0n)
+       return guard(() => {
+@@ -229,7 +231,7 @@
+         if (payload.length > 0) new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+         return !!e.edit_surface(
+           handle, epoch, id, nowNs, basisRev, command, anchor, caret,
+-          planes.input.ptr, payload.length,
++          planes.input.ptr, payload.length, composedWindow, composedRev,
+         )
+       })
+     },
+@@ -349,12 +351,24 @@
+         for (let i=0; i<controls.length; i++) {
+           const c=controls[i], d=new DataView(buffer,planes.controls.ptr+i*STRIDE.control,STRIDE.control)
+           if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0 ||
+-              c.role !== ROLE.button || (c.flags & ~(A11Y_FLAG.disabled|CTRL_OVERLAY)) ||
++              ![ROLE.button,ROLE.textField].includes(c.role) || e.web_control_role(handle,epoch,i,c.id)!==c.role ||
++              (c.flags & ~(A11Y_FLAG.disabled|CTRL_OVERLAY|(c.role===ROLE.textField?A11Y_FLAG.readOnly:0))) ||
+               c.posInSet !== 0 || c.setSize !== 0 ||
+               d.getUint16(A11Y.reserved,true) !== 0 || d.getUint32(A11Y.pad,true) !== 0)
+             throw Error('Invalid control plane')
++          if (c.role===ROLE.textField) {
++            c.metrics=Array.from({length:6},(_,j)=>e.web_field_metric(handle,epoch,i,c.id,j))
++            if (!c.metrics.every(Number.isFinite) || c.metrics[0]<=0 || c.metrics[5]<=0 || c.metrics.slice(1,5).some(v=>v<0))
++              throw Error('Invalid field metrics')
++          }
+           seen.add(c.id)
+         }
++        const focusField=controls.find(c=>c.id===focus && c.role===ROLE.textField)
++        if (focusField) {
++          const bytes=encoder.encode(focusField.value)
++          if (!focusRev || anchor>bytes.length || caret>bytes.length) throw Error("Invalid field selection")
++          decoder.decode(bytes.subarray(0,anchor));decoder.decode(bytes.subarray(0,caret))
++        }
+         const finiteRect = (d,offset) => {
+           const v = Array.from({length:4},(_,i)=>d.getFloat32(offset+i*4,true))
+           return v.every(Number.isFinite) && v[2] >= 0 && v[3] >= 0
+@@ -375,7 +389,7 @@
+           const d=new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad)
+           const flags=d.getUint32(QUAD.flags,true)
+           const indexed=!!(flags&QUAD_CLIP_INDEX)
+-          const allowed=QUAD_CLIP_INDEX|QUAD_OVERLAY|QUAD_OVERLAY_BAND_MASK|(indexed?0xffff0000:0)
++          const allowed=QUAD_CLIP_INDEX|QUAD_OVERLAY|QUAD_OVERLAY_BAND_MASK|QUAD_FIELD_MARK|(indexed?0xffff0000:0)
+           const allPacked=Array.from({length:20},(_,j)=>halfBits(d,QUAD.radii+j*2))
+           if (!finiteRect(d,QUAD.rect) || !finiteRect(d,QUAD.clip) || d.getUint32(QUAD.kind,true)!==0 ||
+               (flags&~allowed) || (indexed && (flags>>>16)>=nc) ||
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -54,7 +54,7 @@
+   :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+   :is(#access, #access-overlay) button { margin: 0; background: none; border: 0; padding: 0; color: transparent; border-radius: 6px; }
+   :is(#access, #access-overlay) button:focus-visible { outline: 1.5px solid #dee2e7; outline-offset: -5px; border-radius: 12px; }
+-  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; margin: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent; border: 0; padding: 0 10px; font: 13px system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px; min-width: 0; box-sizing: border-box; outline: none; }
++  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; margin: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent; border: 0; padding: 0; font: 13px/1.25 system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px; min-width: 0; box-sizing: border-box; outline: none; }
+   :is(#access, #access-overlay):not(.blood-focus) input:focus-visible,
+   :is(#access, #access-overlay).no-shapes input:focus-visible { outline: 1.5px solid #dee2e7; outline-offset: 2px; }
+   @media (forced-colors: none) {
+@@ -266,6 +266,7 @@
+       mix(Number(c.id & 0xffffffffn)); mix(Number((c.id >> 32n) & 0xffffffffn))
+       mix(c.role); mix(c.flags); mix(c.posInSet || 0); mix(c.setSize || 0)
+       mixF32(c.rect[0]); mixF32(c.rect[1]); mixF32(c.rect[2]); mixF32(c.rect[3])
++      if(c.metrics) for(const value of c.metrics) mixF32(value)
+       mixStr(c.name); mixStr(c.value)
+     }
+   }
+@@ -311,8 +312,13 @@
+   const host = c.overlay ? accessOverlay : access
+   const surface = access.parentNode
+   if (!n || !host || !surface || n.parentNode !== host || !n.isConnected ||
+-      n.tagName !== 'BUTTON' || n.dataset.id !== c.id.toString(16).padStart(16,'0') ||
+-      n.ariaLabel !== c.name || n.disabled !== !!(c.flags&A11Y_FLAG.disabled)) return false
++      n.tagName !== (c.role===ROLE.textField?'INPUT':'BUTTON') || n.dataset.id !== c.id.toString(16).padStart(16,'0') ||
++      n.ariaLabel !== c.name || n.disabled !== !!(c.flags&A11Y_FLAG.disabled) ||
++      (c.role===ROLE.textField && n.readOnly!==!!(c.flags&A11Y_FLAG.readOnly))) return false
++  if (c.role===ROLE.textField) {
++    const ink=getComputedStyle(n)
++    if (![ink.fontSize,ink.paddingLeft,ink.paddingTop,ink.paddingRight,ink.paddingBottom,ink.lineHeight].every((v,i)=>Math.abs(parseFloat(v)-c.metrics[i])<=.01)) return false
++  }
+   const {rect:bounds,width,height}=measureViewport(surface), rect=n.getBoundingClientRect()
+   if (!(width>0 && height>0)) return false
+   const sx=width/bounds.width, sy=height/bounds.height
+@@ -479,7 +485,10 @@
+         b,
+         id,
+         (cid, op, anchor, caret, text, basis) => {
+-          if (destroyed || nodes.get(id) !== b) return
++          const c = projected.get(id)
++          if (destroyed || syncing || nodes.get(id) !== b || !c || !canRoute() ||
++              document.activeElement!==b || lastFocus!==id || !matchesControl(c,b,access,accessOverlay) ||
++              b.readOnly || b.disabled || (modalOpen && !c.overlay)) return false
+           return commit(cid, op, anchor, caret, text, basis)
+         },
+         () => {
+@@ -556,7 +565,10 @@
+     }
+     const wasPointer = !!(getPointerMode && getPointerMode())
+     if (isTextTarget(e.target)) {
+-      if (e.target.isComposing?.()) return
++      if (e.target.isComposing?.()) {
++        if (e.key==='Escape') { e.preventDefault(); e.target.cancelComposition?.() }
++        return
++      }
+       if (e.key === 'Escape' && isEditableTarget(e.target) && inAccess(e.target)) {
+         e.preventDefault()
+         setClass('pointer-focus', false)
+@@ -566,7 +578,8 @@
+       }
+       if (e.key === 'Tab') {
+         setClass('pointer-focus', false)
+-        if (wasPointer) send(ev.key, 0, 0)
++        if (modalOpen) { e.preventDefault(); if (!e.repeat) send(ev.key, modifiers(e), 9) }
++        else if (wasPointer) send(ev.key, 0, 0)
+       }
+       return
+     }
+@@ -635,7 +648,13 @@
+           if (b.readOnly !== readOnly) b.readOnly = readOnly
+         }
+         if (b.ariaLabel !== c.name) b.ariaLabel = c.name
+-        if (input) b.syncEditor(c, frame)
++        if (input) {
++          const [font,left,top,right,bottom,line]=c.metrics
++          b.style.fontSize=`${font}px`
++          b.style.lineHeight=`${line}px`
++          b.style.padding=`${top}px ${right}px ${bottom}px ${left}px`
++          b.dir = "auto"; b.syncEditor(c, frame)
++        }
+         const isPlainButton = !input && c.role !== ROLE.switch
+         if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
+         else b.removeAttribute('aria-pressed')
+@@ -679,26 +698,9 @@
+       }
+       for (const [id, b] of nodes) {
+         if (live.has(id)) continue
+-        if (isInputElement(b) && frame.focus === id && frame.focusValue === null) {
+-          if (!b.readOnly) b.readOnly = true
+-          b.cancelComposition?.(false)
+-        }
+-        const composing = !!b.isComposing?.()
+-        if (isEditableTarget(b) && (composing || (document.activeElement === b && frame.focus === id))) {
+-          pendingMoves.delete(id)
+-          if (!parked.has(id)) {
+-            parked.add(id)
+-            parkNode(b)
+-          }
+-          if (frame.focus === id && frame.focusValue !== undefined && frame.focusValue !== null) {
+-            if (b.readOnly) b.readOnly = false
+-            b.syncEditor({ value: frame.focusValue }, frame)
+-          }
+-          continue
+-        }
+-        if (parked.has(id) && !composing && frame.focus === id && !inAccess(document.activeElement)) {
+-          clearedParkedFocus = true
+-        }
++        // A disappeared editor must not retain a composition or a hidden
++        // DOM target. The next frame can create a fresh owner only.
++        if (isInputElement(b)) { b.readOnly = true; b.cancelComposition?.(false) }
+         dropNode(id, b)
+       }
+       const activeStillComposing = !!(activeWasInAccess && active.isComposing?.())
+@@ -796,7 +798,9 @@
+     if (clearedParkedFocus && !destroyed && !syncing) action(focus, 0n)
+     else if (restoredFocusId !== 0n && !destroyed && !syncing) action(focus, restoredFocusId)
+   }
++  sync.cancelEditors = () => { for (const b of nodes.values()) b.cancelComposition?.(false) }
+   sync.destroy = () => {
++    sync.cancelEditors()
+     destroyed = true
+     restoreModalAttrs()
+     lastSyncOwned = false
+@@ -921,7 +925,8 @@
+             expected.some(c=>!c.overlay))) throw Error('Modal projection exposes a background route')
+         for (let i=0; i<expected.length; i++) {
+           const c=expected[i], n=committed[i]
+-          if (c.role!==ROLE.button || !matchesControl(c,n,access,accessOverlay))
++          if (!matchesControl(c,n,access,accessOverlay) ||
++              (c.role===ROLE.textField && !n.isComposing?.() && n.value!==c.value))
+             throw Error('Semantic commit differs from exact frame')
+         }
+       } finally { composing = false }
+@@ -1093,6 +1098,7 @@
+       const envChanged = nextEnv !== envKey
+       const now = performance.now()
+       if (envChanged) {
++        sync?.cancelEditors?.()
+         clearSchedule()
+         releasePointer()
+         ui.setEnvironment(nextS, font, flags, now)
+@@ -1132,7 +1138,8 @@
+       const changed = nextW !== width || nextH !== height || nextS !== scale ||
+         canvases.some(c => c.width !== pxW || c.height !== pxH)
+       if (!changed && !envChanged) return
+-      // EV_RESIZE cancels the retained capture before preparing new geometry.
++      // EV_RESIZE cancels capture and any old geometry-bound preedit.
++      sync?.cancelEditors?.()
+       releasePointer()
+       width = nextW; height = nextH; scale = nextS
+       for (const canvas of canvases) {
+--- a/pkg/ui/web/js/editor.js
++++ b/pkg/ui/web/js/editor.js
+@@ -7,7 +7,13 @@
+ const segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+   ? new Intl.Segmenter('und', { granularity: 'grapheme' })
+   : null
+-const bytesTo = (s, n) => encode.encode(s.slice(0, n)).length
++const bytesTo = (s, n) => {
++  let boundary = 0
++  if (n >= s.length) return encode.encode(s).length
++  if (segmenter) { for(const part of segmenter.segment(s)){if(part.index>n)break;boundary=part.index} }
++  else { for(const scalar of s){if(boundary+scalar.length>n)break;boundary+=scalar.length} }
++  return encode.encode(s.slice(0,boundary)).length
++}
+ const unitsTo = (s, n) => decode.decode(encode.encode(s).subarray(0, n)).length
+ 
+ function graphemes(s) {
+@@ -54,7 +60,12 @@
+     const a = bytesTo(current, b.selectionStart), z = bytesTo(current, b.selectionEnd)
+     return b.selectionDirection === 'backward' ? [z, a] : [a, z]
+   }
+-  const edit = (op, text = '') => commit(id, op, ...range(), text, rev)
++  const submit = (op, a, c, text) => {
++    const ok = commit(id, op, a, c, text, rev)
++    if (!ok) { if (pendingSync) flushPending(false); else if (b.value!==current) b.value=current }
++    return ok
++  }
++  const edit = (op, text = '') => submit(op, ...range(), text)
+   const isCompInput = e => !!e && (e.isComposing === true ||
+     e.inputType === 'insertCompositionText' || e.inputType === 'deleteCompositionText' ||
+     e.inputType === 'insertFromComposition' || e.inputType === 'deleteByComposition')
+@@ -81,7 +92,7 @@
+   const select = () => {
+     if (b.readOnly || composing || reparenting || document.activeElement !== b || current !== b.value) return
+     const [a, z] = range()
+-    if (a !== anchor || z !== caret) commit(id, EDIT_OP.select, a, z, '', rev)
++    if (a !== anchor || z !== caret) submit(EDIT_OP.select, a, z, '')
+   }
+   b.onselect = b.onselectionchange = select
+   b.onkeydown = e => {
+@@ -131,34 +142,33 @@
+     }
+     const [startByte, endByte, replacement] = diffGraphemes(current, b.value)
+     const op = replacement.length === 0 ? EDIT_OP.cut : (fromComposition ? EDIT_OP.commit : EDIT_OP.paste)
+-    pendingSync = null
+-    commit(id, op, startByte, endByte, replacement, rev)
++    submit(op, startByte, endByte, replacement)
+   }
+   const finishComposition = () => {
+     if (composing) return
+     try { reconcile(true) } finally { onCompositionSettled?.() }
+   }
+   b.oninput = e => {
+-    if (reparenting) return
++    if (reparenting || e?.isComposing) return
+     if (canceledComposition && !b.readOnly && e && e.isComposing === false && !isCompInput(e)) {
+       canceledComposition = false
+     }
+     reconcile(false)
+   }
+-  b.oncompositionstart = () => {
++  b.addEventListener('compositionstart', () => {
+     if (b.readOnly) return
+     canceledComposition = false
+     composing = true
+-  }
+-  b.oncompositionend = () => {
++  })
++  b.addEventListener('compositionend', () => {
+     composing = false
+     if (reparenting) queueMicrotask(finishComposition)
+     else finishComposition()
+-  }
++  })
+   b.onblur = () => {
+     if (reparenting) return
+-    canceledComposition = false
+     if (!composing) return
++    canceledComposition = true
+     composing = false
+     if (pendingSync) flushPending(false)
+     else if (b.value !== current) b.value = current

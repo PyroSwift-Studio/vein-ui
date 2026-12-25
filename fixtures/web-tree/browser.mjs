@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {runRouting} from './browser-routing.mjs'
 import {checkEnvironment} from './browser-environment.mjs'
 import {checkAssetHost} from './browser-asset-host.mjs'
+import {checkEditor} from './browser-editor.mjs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { open, readFile, mkdtemp } from 'node:fs/promises'
@@ -10,8 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const [dir, chrome, evidence, lane = "legacy"] = process.argv.slice(2)
 const parity = ["canvas","gpu","fallback"].includes(lane)
-assert.ok(["legacy","canvas","gpu","fallback","routing","routing-gpu","environment","environment-gpu","asset-host","asset-host-gpu"].includes(lane))
-const files = new Set(['index.html','parity.html','routing.html','asset-host.html','fixture.gif','abi.js','editor.js','host.js','render.js','surface.wasm','trap.js','ui.wgsl','view.txt','window.js'])
+assert.ok(["legacy","canvas","gpu","fallback","routing","routing-gpu","environment","environment-gpu","asset-host","asset-host-gpu","editor","editor-gpu"].includes(lane))
+const files = new Set(['index.html','parity.html','routing.html','editor.html','asset-host.html','fixture.gif','abi.js','editor.js','host.js','render.js','surface.wasm','trap.js','ui.wgsl','view.txt','window.js'])
 const mime = { '.js': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.wgsl': 'text/plain', '.txt': 'text/plain', '.gif':'image/gif' }
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname
@@ -30,7 +31,7 @@ async function until(fn, label, timeout = 15000) {
   throw Error('Timed out: ' + label)
 }
 try {
-  child = spawn(chrome, ['--headless=new', ...((lane === 'gpu'||lane==='fallback'||lane==='routing-gpu'||lane==='environment-gpu'||lane==='asset-host-gpu') ? ['--enable-unsafe-webgpu'] : ['--disable-gpu']),'--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--disable-extensions','--metrics-recording-only','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--no-proxy-server','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=900,700','about:blank'], { stdio: ['ignore', log.fd, log.fd] })
+  child = spawn(chrome, ['--headless=new', ...((lane === 'gpu'||lane==='fallback'||lane==='routing-gpu'||lane==='environment-gpu'||lane==='asset-host-gpu'||lane==='editor-gpu') ? ['--enable-unsafe-webgpu'] : ['--disable-gpu']),'--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--disable-extensions','--metrics-recording-only','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--no-proxy-server','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=900,700','about:blank'], { stdio: ['ignore', log.fd, log.fd] })
   const port = await until(async () => +(await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chrome launch')
   const list = (await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).filter(t => t.type === 'page')
   assert.equal(list.length, 1)
@@ -56,7 +57,9 @@ try {
     assert.ok(!r.exceptionDetails, JSON.stringify(r.exceptionDetails))
     return r.result.value
   }
-  if (["asset-host","asset-host-gpu"].includes(lane)) {
+  if (["editor","editor-gpu"].includes(lane)) {
+    await checkEditor({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
+  } else if (["asset-host","asset-host-gpu"].includes(lane)) {
     await checkAssetHost({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
   } else if (["environment","environment-gpu"].includes(lane)) {
     await checkEnvironment({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,dir,target:list[0].id})
