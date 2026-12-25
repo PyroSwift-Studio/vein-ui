@@ -1,0 +1,1656 @@
+namespace vein_framework_exam_linux
+
+priv const DEJAVU_SANS_PATH: str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+fn board_id() -> ui.Id { vein_ui_engine.group_id("board") }
+fn refresh_id() -> ui.Id { board_id().child("toolbar").child("refresh") }
+fn navigation_id() -> ui.Id { board_id().child("navigation") }
+fn compact_id() -> ui.Id { navigation_id().child("compact") }
+fn sidebar_id() -> ui.Id { navigation_id().child("sidebar") }
+fn cards_id() -> ui.Id { board_id().child("cards") }
+fn scroller_id() -> ui.Id { board_id().child("scroller") }
+fn trigger_id() -> ui.Id { scroller_id().child("body").child("trigger") }
+fn menu_id() -> ui.Id { vein_ui_engine.overlay_id("menu") }
+fn modal_id() -> ui.Id { vein_ui_engine.overlay_id("modal") }
+fn nested_id() -> ui.Id { vein_ui_engine.overlay_id("nested") }
+
+priv struct PendingExamFrame {
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    window_id: u64
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+}
+
+priv struct ExamA11ySync {
+    last_stamp: ui.authority.Stamp
+    last_snapshot: Option<vein_ui_engine.SemanticSnapshot> = .None
+    sync_count: u64 = 0u64
+}
+
+priv linear struct LinuxExamHost {
+    window: ui.Window
+    tree: vein_ui_engine.Tree
+    pool: vein_ui_engine.ResourcePool
+    lifecycle: vein_ui_engine.SurfaceLifecycle
+    host_handle: u64
+    window_id: u64
+    device_gen: u64
+    layer_gen: u64
+    surface_kind: u32
+    adapter_type: u32
+    vendor_id: u32
+    device_id: u32
+    adapter_name: str
+    device_lost: bool
+    logical_w: f32
+    logical_h: f32
+    pointer_x: f32 = -1.0
+    pointer_y: f32 = -1.0
+    pending: Option<PendingExamFrame> = .None
+    last_finalized_serial: u64 = 0u64
+    cmd_submits: u64 = 0u64
+    promoted_count: u64 = 0u64
+    dropped_count: u64 = 0u64
+    last_presented_ns: u64 = 0u64
+}
+
+priv fn query_linux_identity(handle: u64) -> Option<ui.LinuxHostIdentity> needs { ui.LinuxHost } {
+    if handle == 0u64 { return .None }
+    let id_buf: [ui.LinuxHostIdentity; 1] = [ui.LinuxHostIdentity.default()]
+    if ui.LinuxHost.identity(handle, mut id_buf) != 1u64 { return .None }
+    if id_buf[0u64].host_handle != handle { return .None }
+    .Some(id_buf[0u64])
+}
+
+priv fn query_linux_adapter_name(handle: u64) -> str needs { ui.LinuxHost } {
+    if handle == 0u64 { return "" }
+    let buf: [u8; 128] = [0u8; 128]
+    let n = ui.LinuxHost.adapter_name(handle, mut buf)
+    if n == 0u64 { return "" }
+    let clamped = if n > 128u64 { 128u64 } else { n }
+    std.text.from_utf8_lossy(buf[0u64..clamped])
+}
+
+priv fn is_software_lavapipe(adapter_type: u32, vendor_id: u32, name: str) -> bool {
+    adapter_type == ui.LINUX_ADAPTER_CPU
+        || vendor_id == 0x10005u32
+        || name.contains("llvmpipe")
+        || name.contains("lavapipe")
+}
+
+priv fn backend_str(surface_kind: u32) -> str {
+    if surface_kind == ui.LINUX_SURFACE_WAYLAND { "Wayland" }
+    else if surface_kind == ui.LINUX_SURFACE_XCB { "X11" }
+    else { "Headless" }
+}
+
+priv fn LinuxExamHost.open(
+    w: f32,
+    h: f32,
+    title: str,
+    mode: ui.SurfaceMode,
+) -> Option<LinuxExamHost> needs { ui.WindowHost, ui.LinuxHost } {
+    let window = ui.Window.open(w, h, title, ui.tokens.Theme.Dark, mode)
+    if !window.is_open() { return .None }
+    let handle = window.host_handle()
+    let .Some(ident) = query_linux_identity(handle) else {
+        window.close()
+        return .None
+    }
+    if ident.device_gen == 0u64 || ident.device_lost != 0u32 {
+        window.close()
+        return .None
+    }
+    let aname = query_linux_adapter_name(handle)
+    let tree = vein_ui_engine.Tree.open(128u64, w, h)
+    tree.set_input_capabilities(vein_ui_engine.InputCapabilities {
+        mac_host_supported: false
+        windows_host_supported: false
+        linux_host_supported: true
+    })
+    let window_id = tree.window_id()
+    let pool = vein_ui_engine.ResourcePool.new(8u64, 4u64, 16u64, ident.device_gen, ident.layer_gen)
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(window_id, handle, ident.device_gen, ident.layer_gen)
+    .Some(LinuxExamHost {
+        window: move window
+        tree: move tree
+        pool: move pool
+        lifecycle: move lifecycle
+        host_handle: handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        surface_kind: ident.surface_kind
+        adapter_type: ident.adapter_type
+        vendor_id: ident.vendor_id
+        device_id: ident.device_id
+        adapter_name: move aname
+        device_lost: ident.device_lost != 0u32
+        logical_w: w
+        logical_h: h
+    })
+}
+
+priv fn LinuxExamHost.reclaim_retired(mut s: LinuxExamHost) -> u64 needs { ui.WindowHost } {
+    let n: u64 = 0u64
+    while s.pool.reclaim_one() is .Some(dead) {
+        if s.window.is_open() { s.window.release_image(ui.ImageId { raw: dead.slot }) }
+        n += 1u64
+    }
+    n
+}
+
+priv fn LinuxExamHost.close(move s: LinuxExamHost) -> (u64, u64) needs { ui.WindowHost } {
+    let LinuxExamHost { window, tree, pool, .. } = move s
+    let dead = pool.invalidate_for_recovery(0u64, 0u64, true)
+    for d in dead {
+        if window.is_open() { window.release_image(ui.ImageId { raw: d.slot }) }
+    }
+    while pool.reclaim_one() is .Some(d2) {
+        if window.is_open() { window.release_image(ui.ImageId { raw: d2.slot }) }
+    }
+    let st = pool.stats()
+    let leaked = st.active_count + st.retired_pending_count
+    if window.is_open() { window.close() }
+    vein_ui_engine.Tree.close(move tree)
+    (leaked, 0u64)
+}
+
+priv fn LinuxExamHost.retire_pending_dropped(mut s: LinuxExamHost) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+priv fn LinuxExamHost.sync_identity(mut s: LinuxExamHost) needs { ui.LinuxHost } {
+    let .Some(ident) = query_linux_identity(s.host_handle) else {
+        s.device_gen = 0u64
+        s.layer_gen = 0u64
+        s.device_lost = true
+        s.retire_pending_dropped()
+        return
+    }
+    s.surface_kind = ident.surface_kind
+    s.device_lost = ident.device_lost != 0u32
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_dropped()
+    }
+}
+
+priv fn LinuxExamHost.sync_backing(mut s: LinuxExamHost) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if !s.window.is_open() { return false }
+    s.sync_identity()
+    let disp_scale: f32 = match s.window.window_display() {
+        .Some(dm) => if std.f32.is_finite(dm.scale) && dm.scale >= 0.25 && dm.scale <= 8.0 { dm.scale } else { 1.0 }
+        .None => 1.0
+    }
+    let ui_sc = s.window.ui_scale()
+    let eff_ui = if std.f32.is_finite(ui_sc) && ui_sc >= 0.25 && ui_sc <= 4.0 { ui_sc } else { 1.0 }
+    let psz = s.window.pixel_size()
+    let scale = if s.logical_w > 0.0 && psz.w > 0u32 {
+        let inferred = psz.w.to_f32() / s.logical_w
+        if std.f32.is_finite(inferred) && inferred >= 0.25 && inferred <= 8.0 { inferred } else { disp_scale * eff_ui }
+    } else {
+        let comb = disp_scale * eff_ui
+        if std.f32.is_finite(comb) && comb >= 0.25 && comb <= 8.0 { comb } else { 1.0 }
+    }
+    if psz.w > 0u32 && psz.h > 0u32 && s.logical_w > 0.0 && s.logical_h > 0.0 {
+        let bg = vein_ui_engine.BackingGeometry {
+            logical_width: s.logical_w
+            logical_height: s.logical_h
+            pixel_width: psz.w
+            pixel_height: psz.h
+        }
+        if s.tree.backing_request() is .Some(req) {
+            return s.tree.observe_backing(req, bg, scale)
+        }
+        let env = vein_ui_engine.Environment {
+            backing_scale: scale
+            backing: .Some(bg)
+            ..s.tree.environment()
+        }
+        if env.valid() {
+            return s.tree.set_environment(env)
+        }
+    }
+    false
+}
+
+priv fn LinuxExamHost.adopt(
+    move s: LinuxExamHost,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Option<LinuxExamHost> needs { ui.WindowHost, ui.LinuxHost } {
+    let LinuxExamHost {
+        window, tree, pool, lifecycle, host_handle: _, window_id,
+        device_gen: _, layer_gen: _, surface_kind: _, adapter_type: _,
+        vendor_id: _, device_id: _, adapter_name: _, device_lost: _,
+        pending, last_finalized_serial,
+        cmd_submits, promoted_count, dropped_count, last_presented_ns,
+        logical_w, logical_h, pointer_x, pointer_y,
+    } = move s
+    if pending is .Some(p) {
+        let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+        let _ = tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > last_finalized_serial { last_finalized_serial = p.submit_serial }
+    }
+    lifecycle.begin_recreate()
+    let detached = window.detach()
+    let adopted = ui.Window.adopt(detached, theme, mode)
+    if !adopted.is_open() {
+        let _ = pool.invalidate_for_recovery(0u64, 0u64, true)
+        vein_ui_engine.Tree.close(move tree)
+        return .None
+    }
+    let handle = adopted.host_handle()
+    let .Some(ident) = query_linux_identity(handle) else {
+        adopted.close()
+        vein_ui_engine.Tree.close(move tree)
+        return .None
+    }
+    let aname = query_linux_adapter_name(handle)
+    tree.prepare_surface_recovery()
+    let dead = pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, false)
+    for d in dead { adopted.release_image(ui.ImageId { raw: d.slot }) }
+    let _ = lifecycle.complete_recreate(handle, ident.device_gen, ident.layer_gen)
+    .Some(LinuxExamHost {
+        window: move adopted
+        tree: move tree
+        pool: move pool
+        lifecycle: move lifecycle
+        host_handle: handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        surface_kind: ident.surface_kind
+        adapter_type: ident.adapter_type
+        vendor_id: ident.vendor_id
+        device_id: ident.device_id
+        adapter_name: move aname
+        device_lost: ident.device_lost != 0u32
+        logical_w
+        logical_h
+        pointer_x
+        pointer_y
+        pending: .None
+        last_finalized_serial
+        cmd_submits
+        promoted_count
+        dropped_count
+        last_presented_ns
+    })
+}
+
+priv fn clear_staged_window_a11y(mut win: ui.Window) {
+    win.a11y_nodes.clear()
+    win.a11y_removed.clear()
+    win.a11y_bytes.clear()
+    win.a11y_focus_changed = false
+    win.a11y_dirty = false
+}
+
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > 4294967295u64 { 4294967295u32 } else { v.to_u32() }
+}
+
+priv fn push_utf8_bytes(mut dst: Vec<u8>, s: str) -> (u32, u32) {
+    if s.len == 0u64 { return (0u32, 0u32) }
+    let at = dst.len()
+    if at > 4294967295u64 || s.len > 4294967295u64 - at { return (0u32, 0u32) }
+    let raw = std.bytes.of_str(s)
+    for b in raw.view_of() { dst.push(b) }
+    (at.to_u32(), s.len.to_u32())
+}
+
+priv fn comp_role_code(c: Option<ui.CompositeSem>) -> u16 {
+    let .Some(sem) = c else { return ui.LINUX_A11Y_COMP_NONE }
+    match sem.role {
+        .ListBox => ui.LINUX_A11Y_COMP_LIST_BOX
+        .Option => ui.LINUX_A11Y_COMP_OPTION
+        .TabList => ui.LINUX_A11Y_COMP_TAB_LIST
+        .Tab => ui.LINUX_A11Y_COMP_TAB
+        .TabPanel => ui.LINUX_A11Y_COMP_TAB_PANEL
+        .Range => ui.LINUX_A11Y_COMP_RANGE
+        .Checkbox => ui.LINUX_A11Y_COMP_CHECKBOX
+        .Radio => ui.LINUX_A11Y_COMP_RADIO
+        .Alert => ui.LINUX_A11Y_COMP_ALERT
+        .TextEntry => ui.LINUX_A11Y_COMP_TEXT_ENTRY
+    }
+}
+
+priv fn comp_check_code(chk: ui.CheckState) -> u16 {
+    match chk {
+        .Unset => ui.LINUX_A11Y_CHECK_UNSET
+        .Off => ui.LINUX_A11Y_CHECK_OFF
+        .On => ui.LINUX_A11Y_CHECK_ON
+        .Mixed => ui.LINUX_A11Y_CHECK_MIXED
+    }
+}
+
+priv fn format_range_value(r: ui.RangeSem) -> str {
+    let out = ""
+    out.push_u64(r.value)
+    out.push("|")
+    out.push_u64(r.min)
+    out.push("|")
+    out.push_u64(r.max)
+    out.push("|")
+    out.push_u64(r.step)
+    out
+}
+
+priv fn node_flags_byte(st: vein_ui_engine.SemanticState) -> u8 {
+    let f: u8 = 0u8
+    if st.checked == .On { f |= ui.CHECKED }
+    if st.expanded { f |= ui.EXPANDED }
+    if st.selected { f |= ui.SELECTED }
+    if st.disabled { f |= ui.DISABLED }
+    if st.selectable { f |= ui.SELECTABLE }
+    if st.read_only { f |= ui.READ_ONLY }
+    f
+}
+
+priv fn clone_sem_snapshot(s: vein_ui_engine.SemanticSnapshot) -> vein_ui_engine.SemanticSnapshot {
+    let nodes: Vec<vein_ui_engine.SemanticNode> = []
+    let index = std.Map.new<u64, u64>()
+    for n in s.nodes {
+        let at = nodes.len()
+        index.insert(n.id.bits, at)
+        nodes.push(vein_ui_engine.SemanticNode {
+            id: n.id
+            parent: n.parent
+            role: n.role
+            base_role: n.base_role
+            label: n.label.clone()
+            value: n.value.clone()
+            spoken: n.spoken.clone()
+            state: n.state
+            rect: n.rect
+            visible_rect: n.visible_rect
+            pixel_rect: n.pixel_rect
+            clip: n.clip
+            pos_in_set: n.pos_in_set
+            set_size: n.set_size
+            owner: n.owner
+            composite: n.composite
+            label_ref: n.label_ref
+            description_ref: n.description_ref
+            error_ref: n.error_ref
+            controls_ref: n.controls_ref
+            active_ref: n.active_ref
+        })
+    }
+    vein_ui_engine.SemanticSnapshot {
+        window: s.window
+        stamp: s.stamp
+        receipt: s.receipt
+        focus: s.focus
+        modal_active: s.modal_active
+        environment: s.environment
+        nodes: move nodes
+        index: move index
+    }
+}
+
+priv fn LinuxExamHost.sync_confirmed_a11y(s: LinuxExamHost, mut sync: ExamA11ySync) -> bool needs { ui.WindowHost } {
+    if !s.window.is_open() || s.host_handle == 0u64 { return false }
+    if !s.window.has_cap(ui.CAP_A11Y) { return false }
+    let .Ok(snap) = s.tree.semantic_snapshot() else { return false }
+
+    let removed: Vec<u64> = []
+    let focus_changed = true
+    if sync.last_snapshot is .Some(prev) {
+        let diff = vein_ui_engine.semantic_diff(prev, snap)
+        if diff.is_empty() && sync.last_stamp == snap.stamp {
+            return true
+        }
+        for rid in diff.removed { removed.push(rid.bits) }
+        focus_changed = diff.focus_changed || sync.last_stamp.rev == 0u64
+    }
+
+    let nodes: Vec<ui.engine.A11yNode> = Vec.with_capacity<ui.engine.A11yNode>(snap.nodes.len())
+    let bytes: Vec<u8> = []
+    for n in snap.nodes {
+        let (lat, llen) = push_utf8_bytes(mut bytes, n.label)
+        let val_str = if n.role == .Range && n.state.range is .Some(r) {
+            format_range_value(r)
+        } else if (n.role == .Checkbox || n.role == .Switch) && n.state.checked == .Mixed && n.value.len == 0u64 {
+            "mixed"
+        } else {
+            n.value.clone()
+        }
+        let (vat, vlen) = push_utf8_bytes(mut bytes, val_str)
+        let reserved = comp_role_code(n.composite) | (comp_check_code(n.state.checked) << 8u16)
+        nodes.push(ui.engine.A11yNode {
+            id: n.id.bits
+            parent: n.parent.bits
+            x: n.rect.x
+            y: n.rect.y
+            w: n.rect.w
+            h: n.rect.h
+            label_at: lat
+            label_len: llen
+            value_at: vat
+            value_len: vlen
+            pos_in_set: clamp_u32(n.pos_in_set)
+            set_size: clamp_u32(n.set_size)
+            role: n.base_role.raw()
+            flags: node_flags_byte(n.state)
+            reserved
+            pad: 0u32
+        })
+    }
+
+    let ok = ui.WindowHost.a11y_update(
+        s.host_handle,
+        nodes.view_of(),
+        removed.view_of(),
+        bytes.view_of(),
+        snap.focus.bits,
+        ui.engine.shell_flag(focus_changed),
+    ) == 1u64
+    if ok {
+        sync.last_stamp = snap.stamp
+        sync.last_snapshot = .Some(clone_sem_snapshot(snap))
+        sync.sync_count += 1u64
+    }
+    ok
+}
+
+priv fn LinuxExamHost.commit_exam(
+    mut s: LinuxExamHost,
+    mut l: vein_ui_engine.KeyedList,
+    level: u64,
+    range_val: u64,
+    field_val: str,
+    second: bool,
+) -> bool needs { ui.WindowHost } {
+    let ft = vein_host_linux.LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+    let before = vein_ui_engine.exam_before(false, 0u64)
+    let after = vein_ui_engine.exam_portals(level, range_val, field_val, 0u64, second)
+    try {
+        l.commit_with(mut s.tree, move before, move after, mut s.window, ft)?
+        clear_staged_window_a11y(mut s.window)
+        true
+    } catch { _ => false }
+}
+
+priv fn LinuxExamHost.commit_exam_nodes_only(
+    mut s: LinuxExamHost,
+    level: u64,
+    range_val: u64,
+    field_val: str,
+    second: bool,
+) -> bool needs { ui.WindowHost } {
+    let ft = vein_host_linux.LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+    let nodes = vein_ui_engine.exam_before(false, 0u64)
+    let portals = vein_ui_engine.exam_portals(level, range_val, field_val, 0u64, second)
+    for p in move portals { nodes.push(move p) }
+    try {
+        s.tree.commit_nodes(s.tree.revision(), move nodes, mut s.window, ft)?
+        clear_staged_window_a11y(mut s.window)
+        true
+    } catch { _ => false }
+}
+
+priv fn LinuxExamHost.step_and_present_freetype(mut s: LinuxExamHost) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if !s.window.is_open() { return false }
+    s.sync_identity()
+    if s.device_lost { return false }
+    let ft = vein_host_linux.LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+    let kind = s.tree.step_frame(mut s.window, ft)
+    clear_staged_window_a11y(mut s.window)
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 { return false }
+    let serial = ui.LinuxHost.receipt_arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 { return false }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingExamFrame {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    let empty: [u8; 0] = []
+    let _ = s.window.flush(empty, kind, s.tree.wants_frame_now())
+    s.cmd_submits += 1u64
+    true
+}
+
+priv fn LinuxExamHost.poll_receipt(mut s: LinuxExamHost) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
+    let empty_rec = ui.LinuxReceiptRecord.default()
+    let buf: [ui.LinuxReceiptRecord; 64] = [empty_rec; 64]
+    let n = ui.LinuxHost.receipt_poll(s.host_handle, mut buf)
+    let result: u8 = 0u8
+    for i in 0u64..n {
+        let rec = buf[i]
+        if rec.host_handle != s.host_handle || rec.window_id != s.window_id { continue }
+        let .Some(ident) = query_linux_identity(s.host_handle) else { return 3u8 }
+        if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+            let had_pending = s.pending is .Some(_)
+            s.device_gen = ident.device_gen
+            s.layer_gen = ident.layer_gen
+            s.retire_pending_dropped()
+            if had_pending {
+                s.dropped_count += 1u64
+                if result == 0u8 { result = 2u8 }
+            }
+        }
+        if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen || ident.device_lost != 0u32 { continue }
+        if rec.submit_serial == 0u64 || rec.submit_serial <= s.last_finalized_serial { continue }
+        let .Some(p) = s.pending else { continue }
+        if rec.submit_serial != p.submit_serial || rec.stamp_rev != p.stamp.rev
+            || rec.device_gen != p.device_gen || rec.layer_gen != p.layer_gen {
+            continue
+        }
+        if rec.status == ui.LINUX_RECEIPT_PENDING { continue }
+        s.pending = .None
+        s.last_finalized_serial = rec.submit_serial
+        if rec.status == ui.LINUX_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 {
+            let fr = vein_ui_engine.FrameReceipt {
+                host_handle: rec.host_handle
+                device_gen: rec.device_gen
+                layer_gen: rec.layer_gen
+                stamp: p.stamp
+                submit_serial: rec.submit_serial
+                status: .Confirmed { presented_ns: rec.presented_ns }
+            }
+            if s.tree.confirm_with_receipt(fr) {
+                s.last_presented_ns = rec.presented_ns
+                s.promoted_count += 1u64
+                let _ = s.pool.settle_receipt(fr)
+                let _ = s.reclaim_retired()
+                s.lifecycle.note_confirmed(fr)
+                result = 1u8
+            } else {
+                result = 3u8
+            }
+        } else {
+            let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+            let _ = s.tree.confirm_present(sub, .Dropped)
+            let fr_drop = vein_ui_engine.FrameReceipt {
+                host_handle: rec.host_handle
+                device_gen: rec.device_gen
+                layer_gen: rec.layer_gen
+                stamp: p.stamp
+                submit_serial: rec.submit_serial
+                status: .Dropped
+            }
+            let _ = s.pool.settle_receipt(fr_drop)
+            let _ = s.reclaim_retired()
+            s.dropped_count += 1u64
+            if result == 0u8 { result = 2u8 }
+        }
+    }
+    result
+}
+
+priv fn pump_until_promoted(
+    mut s: LinuxExamHost,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<u64> needs { ui.WindowHost, ui.LinuxHost } {
+    for _tick in 0u64..180u64 {
+        let r = s.poll_receipt()
+        if r == 1u8 { return .Some(s.last_presented_ns) }
+        if r == 2u8 || r == 3u8 { return .None }
+        let n = s.window.poll(8u64, mut ev)
+        for i in 0u64..n {
+            if ev[i].kind == ui.engine.EV_QUIT { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE {
+                s.logical_w = ev[i].a.to_f32() / 16.0
+                s.logical_h = ev[i].b.to_f32() / 16.0
+                s.sync_identity()
+            }
+        }
+    }
+    .None
+}
+
+priv fn post_and_route_a11y(
+    mut s: LinuxExamHost,
+    mut ev: [ui.engine.HostEvent; 32],
+    act: u32,
+    id: ui.Id,
+) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> needs { ui.WindowHost, ui.LinuxHost } {
+    let lo = (id.bits & 0xFFFFFFFFu64).to_u32().to_i32()
+    let hi = (id.bits >> 32u64).to_u32().to_i32()
+    if !s.window.post_event(ui.engine.EV_A11Y_ACTION, act, lo, hi) { return .None }
+    let kind: Option<vein_ui_engine.SemanticActionKind> = if act == vein_host_linux.LINUX_A11Y_ACT_PRESS {
+        .Some(.Press)
+    } else if act == vein_host_linux.LINUX_A11Y_ACT_FOCUS {
+        .Some(.Focus)
+    } else if act == vein_host_linux.LINUX_A11Y_ACT_VOICE {
+        .Some(.Voice)
+    } else if act == vein_host_linux.LINUX_A11Y_ACT_INCREMENT {
+        .Some(.Increment)
+    } else if act == vein_host_linux.LINUX_A11Y_ACT_DECREMENT {
+        .Some(.Decrement)
+    } else {
+        .None
+    }
+    let .Some(sk) = kind else { return .Some(.Err(.UnsupportedAction)) }
+    for _t in 0u64..16u64 {
+        let n = s.window.poll(8u64, mut ev)
+        for i in 0u64..n {
+            if ev[i].kind == ui.engine.EV_A11Y_ACTION {
+                let tid = ui.engine.a11y_event_id(ev[i])
+                return .Some(s.tree.invoke_semantic_action(s.tree.presented_stamp(), tid, .None, sk))
+            }
+        }
+    }
+    .None
+}
+
+priv fn update_peaks(
+    s: LinuxExamHost,
+    l: vein_ui_engine.KeyedList,
+    mut peak_rows: u64,
+    mut peak_hits: u64,
+    mut peak_quads: u64,
+    mut peak_runs: u64,
+) {
+    peak_rows = std.num.max<u64>(peak_rows, l.realized_count())
+    peak_hits = std.num.max<u64>(peak_hits, s.tree.presented_node_count())
+    peak_quads = std.num.max<u64>(peak_quads, s.window.core.fb.quads.len())
+    peak_runs = std.num.max<u64>(peak_runs, s.window.core.fb.runs.len())
+}
+
+priv fn percentile_u64(sorted: Vec<u64>, pct: u64) -> u64 {
+    let n = sorted.len()
+    if n == 0u64 { return 0u64 }
+    let idx = (n * pct + 99u64) / 100u64
+    let at = if idx == 0u64 { 0u64 } else if idx > n { n - 1u64 } else { idx - 1u64 }
+    sorted[at]
+}
+
+priv fn log_out(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+priv fn surface_mode_for_lane(lane: str) -> ui.SurfaceMode {
+    if lane == "headless" { ui.SurfaceMode.Headless {} } else { ui.SurfaceMode.Standard {} }
+}
+
+priv fn run_native_exam(lane: str) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio, std.sys.Env } fails { vein_ui_engine.KeyError } {
+    if !vein_host_linux.native_composite_supported() || vein_ui_engine.native_composite_supported() {
+        return 1u8
+    }
+
+    let t_start = std.perf.now_ns()
+    let b_start = std.perf.heap_bytes()
+    let l = vein_ui_engine.KeyedList.open(vein_ui_engine.exam_records(true), 280.0, 160.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
+
+    let mode = surface_mode_for_lane(lane)
+    let .Some(s) = LinuxExamHost.open(900.0, 640.0, "Vein #56 Framework Exam (Linux Native)", mode) else {
+        return 2u8
+    }
+
+    if !is_software_lavapipe(s.adapter_type, s.vendor_id, s.adapter_name) {
+        let _ = LinuxExamHost.close(move s)
+        return 2u8
+    }
+    let bstr = backend_str(s.surface_kind)
+    log_out("ADAPTER_INFO lane=$lane backend=$bstr classification=SoftwareLavapipe adapter_type=${s.adapter_type} vendor_id=${s.vendor_id} name=${s.adapter_name} vulkan_hardware=BLOCKED")
+
+    let a11y_live = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") is .Some(_)
+    let a11y_sync = ExamA11ySync {
+        last_stamp: ui.authority.Stamp { window: s.window_id, rev: 0u64 }
+    }
+    let code: u8 = 0u8
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let peak_rows: u64 = 0u64
+    let peak_hits: u64 = 0u64
+    let peak_quads: u64 = 0u64
+    let peak_runs: u64 = 0u64
+    let input_latencies: Vec<u64> = []
+
+    if !s.window.font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8) { code = 3u8 }
+    let _ = s.sync_backing()
+
+    // Stage 1: Cold-start baseline present on 900x640 Linux wgpu-native surface.
+    let pt_prev: u64 = 0u64
+    let cold_ns: u64 = 0u64
+    for _map in 0u64..10u64 {
+        if code != 0u8 { break }
+        if !s.commit_exam(mut l, 0u64, 8u64, "", false) { code = 4u8; break }
+        if !s.step_and_present_freetype() { code = 5u8; break }
+        let ok_warm = false
+        for _w in 0u64..180u64 {
+            let r = s.poll_receipt()
+            if r == 2u8 { break }
+            if r == 1u8 { ok_warm = true; pt_prev = s.last_presented_ns; break }
+            if r == 3u8 { code = 6u8; break }
+            let n = s.window.poll(8u64, mut ev)
+            for i in 0u64..n {
+                if ev[i].kind == ui.engine.EV_QUIT { code = 7u8 }
+            }
+        }
+        if code != 0u8 || ok_warm { break }
+    }
+    if code == 0u8 && (!s.tree.has_presented() || pt_prev == 0u64) { code = 8u8 }
+    cold_ns = std.perf.now_ns() - t_start
+
+    if code == 0u8 {
+        update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+        let wide_ok = s.tree.control(compact_id()) is .None && s.tree.control(sidebar_id()) is .Some(_)
+        let g_a = s.tree.presented_geometry(cards_id().child("count"))
+        let g_b = s.tree.presented_geometry(cards_id().child("selected"))
+        let g_c = s.tree.presented_geometry(cards_id().child("latency"))
+        if !wide_ok { code = 9u8 }
+        if code == 0u8 {
+            match (g_a, g_b, g_c) {
+                (.Ok(ga), .Ok(gb), .Ok(gc)) => {
+                    if ga.rect.w != 100.0 || gb.rect.w != 260.0 || gc.rect.w != 520.0 { code = 10u8 }
+                }
+                _ => { code = 10u8 }
+            }
+        }
+        if code == 0u8 {
+            let sync_ok = s.sync_confirmed_a11y(mut a11y_sync)
+            if a11y_live && !sync_ok { code = 11u8 }
+            if !a11y_live && sync_ok { code = 11u8 }
+        }
+        if code == 0u8 {
+            log_out("COLD_1 cold_ns=$cold_ns presented_ns=$pt_prev count=${l.count()} realized=${l.realized_count()} wide=1 card_a_w=100 card_b_w=260 card_c_w=520")
+        }
+    }
+
+    // Stage 2: Negative controls (unconfirmed/foreign/dropped/stale receipts + cyclic constraint).
+    let stamp1 = s.tree.presented_stamp()
+    if code == 0u8 {
+        if !s.commit_exam(mut l, 1u64, 8u64, "", false) { code = 20u8 }
+        if s.tree.prepared_stamp() is .Some(prep_stamp) {
+            let unconf_geo = s.tree.presented_geometry(menu_id()) == .Err(.NotPresented)
+            let unconf_route = s.tree.route_input(prep_stamp, .PointerMove { x: 20.0, y: 20.0 }).reason() == .Some(.Unconfirmed)
+            let _ = l.request(55555u64, .Activate)
+            let unconf_list = !l.complete_request(mut s.tree)
+
+            let foreign_sub = ui.authority.Submission {
+                stamp: ui.authority.Stamp { window: prep_stamp.window + 1u64, rev: prep_stamp.rev }
+                device_gen: s.device_gen
+                fence: 9999u64
+            }
+            let foreign_rej = !s.tree.submit_present(foreign_sub)
+
+            let drop_sub = ui.authority.Submission { stamp: prep_stamp, device_gen: s.device_gen, fence: 9998u64 }
+            let drop_rej = s.tree.submit_present(drop_sub)
+                && s.tree.confirm_present(drop_sub, .Dropped)
+                && (s.tree.presented_stamp() == stamp1)
+                && !l.complete_request(mut s.tree)
+
+            l.cancel_request()
+
+            let rev_before = s.tree.revision()
+            let stamp_before = s.tree.prepared_stamp()
+            let pres_before = s.tree.presented_stamp()
+            let ctrl_before = s.tree.control(refresh_id())
+            let ft_cyc = vein_host_linux.LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+            let cyclic_rej = try {
+                l.commit_with(mut s.tree, vein_ui_engine.exam_before(true, 0u64), [], mut s.window, ft_cyc)?
+                false
+            } catch {
+                vein_ui_engine.KeyError.Invalid => true
+                _ => false
+            }
+            clear_staged_window_a11y(mut s.window)
+            let preserved = (s.tree.revision() == rev_before)
+                && (s.tree.prepared_stamp() == stamp_before)
+                && (s.tree.presented_stamp() == pres_before)
+                && (s.tree.control(refresh_id()) == ctrl_before)
+
+            if !s.commit_exam(mut l, 0u64, 8u64, "", false) { code = 22u8 }
+            if code == 0u8 && !s.step_and_present_freetype() { code = 23u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt2) {
+                    if pt2 <= pt_prev { code = 24u8 }
+                    pt_prev = pt2
+                } else { code = 25u8 }
+            }
+            let stale_rej = s.tree.route_input(stamp1, .PointerMove { x: 10.0, y: 10.0 }).reason() == .Some(.StaleEpoch)
+
+            if code == 0u8 && !(unconf_geo && unconf_route && unconf_list && foreign_rej && drop_rej && cyclic_rej && preserved && stale_rej) {
+                code = 26u8
+            }
+            if code == 0u8 {
+                log_out("NEGATIVES_2 unconfirmed_rejected=1 foreign_rejected=1 dropped_rejected=1 cyclic_rejected=1 stale_rejected=1 presented_ns=$pt_prev")
+            }
+        } else { code = 21u8 }
+    }
+
+    // Stage 3: Responsive resize across 500pt breakpoint (420x640 -> 900x640) + BackingRequest.
+    let retired_rejected = false
+    if code == 0u8 {
+        if s.tree.control(sidebar_id()) is .Some(old_sidebar_pick) {
+            let t_in0 = std.perf.now_ns()
+            s.window.set_logical_size(420u32, 640u32)
+            s.logical_w = 420.0
+            s.logical_h = 640.0
+            for _d in 0u64..4u64 { let _ = s.window.poll(8u64, mut ev) }
+            s.tree.input(.Resize { width: 420.0, height: 640.0 })
+            let _ = s.sync_backing()
+            if !s.commit_exam(mut l, 0u64, 8u64, "", false) { code = 31u8 }
+            if code == 0u8 && !s.step_and_present_freetype() { code = 32u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_c) {
+                    input_latencies.push(std.perf.now_ns() - t_in0)
+                    if pt_c <= pt_prev { code = 33u8 }
+                    pt_prev = pt_c
+                } else { code = 34u8 }
+            }
+            if code == 0u8 {
+                if s.tree.control(compact_id()) is .None || s.tree.control(sidebar_id()) is .Some(_) { code = 35u8 }
+                s.tree.dispatch(old_sidebar_pick)
+                retired_rejected = s.tree.take_action() is .None
+                if !retired_rejected { code = 36u8 }
+            }
+            if code == 0u8 {
+                let t_in1 = std.perf.now_ns()
+                s.window.set_logical_size(900u32, 640u32)
+                s.logical_w = 900.0
+                s.logical_h = 640.0
+                for _d in 0u64..4u64 { let _ = s.window.poll(8u64, mut ev) }
+                s.tree.input(.Resize { width: 900.0, height: 640.0 })
+                let _ = s.sync_backing()
+                if !s.commit_exam(mut l, 0u64, 8u64, "", false) { code = 37u8 }
+                if code == 0u8 && !s.step_and_present_freetype() { code = 38u8 }
+                if code == 0u8 {
+                    if pump_until_promoted(mut s, mut ev) is .Some(pt_w) {
+                        input_latencies.push(std.perf.now_ns() - t_in1)
+                        if pt_w <= pt_prev { code = 39u8 }
+                        pt_prev = pt_w
+                        update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+                    } else { code = 39u8 }
+                }
+                if code == 0u8 && (s.tree.control(sidebar_id()) is .None || s.tree.control(compact_id()) is .Some(_)) {
+                    code = 39u8
+                }
+            }
+            if code == 0u8 {
+                log_out("RESPONSIVE_3 width_compact=420 width_wide=900 retired_rejected=1 presented_ns=$pt_prev")
+            }
+        } else { code = 30u8 }
+    }
+
+    // Stage 4: 100k variable-height KeyedList request, bounded realization, measurement, offscreen absence.
+    if code == 0u8 {
+        let t_in2 = std.perf.now_ns()
+        if !l.request(55555u64, .Activate) { code = 40u8 }
+        if code == 0u8 && !s.commit_exam(mut l, 0u64, 8u64, "", false) { code = 41u8 }
+        if code == 0u8 && !s.step_and_present_freetype() { code = 42u8 }
+        if code == 0u8 {
+            if pump_until_promoted(mut s, mut ev) is .Some(pt_l) {
+                input_latencies.push(std.perf.now_ns() - t_in2)
+                if pt_l <= pt_prev { code = 43u8 }
+                pt_prev = pt_l
+                update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+            } else { code = 44u8 }
+        }
+        if code == 0u8 {
+            if !l.complete_request(mut s.tree) || s.tree.take_action() != .Some(55555u64) || l.selection() != .Some(55555u64) {
+                code = 45u8
+            }
+            if code == 0u8 && (!s.commit_exam(mut l, 0u64, 8u64, "", false) || !s.step_and_present_freetype()) {
+                code = 45u8
+            }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_l2) {
+                    if pt_l2 <= pt_prev { code = 45u8 }
+                    pt_prev = pt_l2
+                    update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+                } else { code = 45u8 }
+            }
+            let measured = l.measure(s.tree)
+            let offscreen_absent = s.tree.presented_geometry(vein_ui_engine.list_action_id(99999u64)) == .Err(.NotMounted)
+            if code == 0u8 && (measured == 0u64 || measured > 32u64 || l.realized_count() > 32u64 || !offscreen_absent) {
+                code = 46u8
+            }
+            if code == 0u8 {
+                log_out("LIST_4 count=${l.count()} realized=${l.realized_count()} measured=$measured selected=55555 offscreen_absent=1 presented_ns=$pt_prev")
+            }
+        }
+    }
+
+    // Stage 5: Nested anchored popup, scroller tracking, modal isolation, keyboard navigation & focus restore.
+    if code == 0u8 {
+        if s.tree.presented_geometry(trigger_id()) is .Ok(tr_g) {
+            let stamp_p = s.tree.presented_stamp()
+            let cx = tr_g.rect.x + tr_g.rect.w / 2.0
+            let cy = tr_g.rect.y + tr_g.rect.h / 2.0
+            let t_in3 = std.perf.now_ns()
+            if !s.tree.route_input(stamp_p, .PointerDown { x: cx, y: cy, button: .Left }).is_delivered() { code = 51u8 }
+            if !s.tree.route_input(stamp_p, .PointerUp { x: cx, y: cy, button: .Left }).is_delivered() { code = 51u8 }
+            if s.tree.take_action() != .Some(10u64) { code = 51u8 }
+            s.tree.input(.Focus { id: trigger_id() })
+            if code == 0u8 && !s.commit_exam(mut l, 1u64, 8u64, "", false) { code = 52u8 }
+            if code == 0u8 && !s.step_and_present_freetype() { code = 53u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_m) {
+                    input_latencies.push(std.perf.now_ns() - t_in3)
+                    if pt_m <= pt_prev { code = 54u8 }
+                    pt_prev = pt_m
+                } else { code = 54u8 }
+            }
+            if code == 0u8 {
+                match (s.tree.presented_geometry(trigger_id()), s.tree.presented_geometry(menu_id())) {
+                    (.Ok(tr1), .Ok(pop1)) => {
+                        if pop1.rect.y != tr1.rect.y + tr1.rect.h + 4.0 { code = 55u8 }
+                        if code == 0u8 {
+                            let t_in4 = std.perf.now_ns()
+                            let stamp_s = s.tree.presented_stamp()
+                            let _ = s.tree.route_input(stamp_s, .Scroll { x: 50.0, y: tr1.rect.y, dy: 30.0 })
+                            if !s.step_and_present_freetype() { code = 56u8 }
+                            if code == 0u8 {
+                                if pump_until_promoted(mut s, mut ev) is .Some(pt_s) {
+                                    input_latencies.push(std.perf.now_ns() - t_in4)
+                                    if pt_s <= pt_prev { code = 56u8 }
+                                    pt_prev = pt_s
+                                } else { code = 56u8 }
+                            }
+                            if code == 0u8 {
+                                match (s.tree.presented_geometry(trigger_id()), s.tree.presented_geometry(menu_id())) {
+                                    (.Ok(tr2), .Ok(pop2)) => {
+                                        if tr2.rect.y != tr1.rect.y - 30.0 || pop2.rect.y != pop1.rect.y - 30.0 {
+                                            code = 56u8
+                                        }
+                                    }
+                                    _ => { code = 56u8 }
+                                }
+                            }
+                        }
+                    }
+                    _ => { code = 55u8 }
+                }
+            }
+
+            if code == 0u8 {
+                if s.tree.presented_geometry(menu_id().child("detail")) is .Ok(det_g) {
+                    let dx = det_g.rect.x + det_g.rect.w / 2.0
+                    let dy = det_g.rect.y + det_g.rect.h / 2.0
+                    let stamp_d = s.tree.presented_stamp()
+                    let _ = s.tree.route_input(stamp_d, .PointerDown { x: dx, y: dy, button: .Left })
+                    let _ = s.tree.route_input(stamp_d, .PointerUp { x: dx, y: dy, button: .Left })
+                    if s.tree.take_action() != .Some(11u64) { code = 57u8 }
+                } else { code = 57u8 }
+            }
+            if code == 0u8 && !s.commit_exam(mut l, 2u64, 8u64, "", false) { code = 58u8 }
+            if code == 0u8 && !s.step_and_present_freetype() { code = 58u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_mod) {
+                    if pt_mod <= pt_prev { code = 58u8 }
+                    pt_prev = pt_mod
+                    update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+                } else { code = 58u8 }
+            }
+            if code == 0u8 {
+                let modal_isolated = s.tree.control(refresh_id()) is .None
+                    && s.tree.invoke_semantic_action(s.tree.presented_stamp(), refresh_id(), .None, .Press) == .Err(.Occluded)
+                if !modal_isolated { code = 58u8 }
+            }
+
+            if code == 0u8 {
+                s.tree.input(.Focus { id: modal_id().child("more") })
+                if !s.commit_exam(mut l, 3u64, 8u64, "", false) { code = 59u8 }
+                if code == 0u8 && !s.step_and_present_freetype() { code = 59u8 }
+                if code == 0u8 {
+                    if pump_until_promoted(mut s, mut ev) is .Some(pt_n3) {
+                        if pt_n3 <= pt_prev { code = 59u8 }
+                        pt_prev = pt_n3
+                        update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+                    } else { code = 59u8 }
+                }
+            }
+            if code == 0u8 {
+                let first = nested_id().child("choices").child("a")
+                let second = nested_id().child("choices").child("b")
+                let stamp_n = s.tree.presented_stamp()
+                s.tree.input(.Focus { id: first })
+                let _ = s.tree.route_input(stamp_n, .Key { key: .Down })
+                if s.tree.focused() != second { code = 59u8 }
+                let _ = s.tree.route_input(stamp_n, .Key { key: .Enter })
+                if s.tree.take_semantic_action() != .Some(vein_ui_engine.SemanticAction.Select { id: second, action: 16u64 }) {
+                    code = 59u8
+                }
+                let _ = s.tree.route_input(stamp_n, .Key { key: .Escape })
+                if s.tree.take_action() != .Some(92u64) { code = 59u8 }
+            }
+            if code == 0u8 {
+                log_out("PORTALS_5 popup_tracked=1 modal_isolated=1 nested_choice=16 focus_restored=1 presented_ns=$pt_prev")
+            }
+        } else { code = 50u8 }
+    }
+
+    // Stage 6: Modal level 2 -> IME preedit + Escape priority, FreeType + compositor clipboard, Range EV_A11Y_ACTION, a11y_announce, stale semantic rejection.
+    if code == 0u8 {
+        if !s.commit_exam(mut l, 2u64, 8u64, "", true) { code = 60u8 }
+        if code == 0u8 && !s.step_and_present_freetype() { code = 60u8 }
+        if code == 0u8 {
+            if pump_until_promoted(mut s, mut ev) is .Some(pt_m2) {
+                if pt_m2 <= pt_prev { code = 60u8 }
+                pt_prev = pt_m2
+            } else { code = 60u8 }
+        }
+    }
+    if code == 0u8 {
+        let field = modal_id().child("field")
+        let range = modal_id().child("range")
+        let stamp_ime = s.tree.presented_stamp()
+        if s.tree.focused() != modal_id().child("more") { code = 61u8 }
+        s.tree.input(.Focus { id: field })
+        let rev_before_ime = s.tree.revision()
+        if !(s.tree.apply_preedit(stamp_ime, "你好", 3u32, 6u32) is .Delivered { .. }) { code = 62u8 }
+        if !s.tree.is_composing() { code = 62u8 }
+        if !(s.tree.route_text_key(stamp_ime, .Escape, ui.Mods {}) is .Delivered { .. }) { code = 62u8 }
+        if s.tree.is_composing() || !(s.tree.take_action() is .None) || s.tree.revision() != rev_before_ime {
+            code = 62u8
+        }
+
+        let clip_ok = false
+        if code == 0u8 {
+            if s.surface_kind == ui.LINUX_SURFACE_HEADLESS {
+                // Headless surface has no Wayland/X11 compositor clipboard; fail closed.
+                clip_ok = !s.window.clipboard_write("query") && (s.window.clipboard_read() is .None)
+            } else {
+                clip_ok = s.window.clipboard_write("query") && s.window.clipboard_read() == .Some("query")
+            }
+            if !clip_ok { code = 63u8 }
+        }
+        let stale_edit_rejected = false
+        if code == 0u8 {
+            match (s.tree.control(field), s.tree.field_route(field)) {
+                (.Some(edit_pick), .Some(edit_route)) => {
+                    let t_in5 = std.perf.now_ns()
+                    if !s.tree.edit_field(edit_pick, ui.FieldChange {
+                        operation: .Paste
+                        selection: ui.FieldSelection {}
+                        text: "query"
+                        basis: .Some(edit_route.text_rev)
+                    }) { code = 63u8 }
+                    if s.tree.value_of(field) != .Some("query") { code = 63u8 }
+                    if code == 0u8 && !s.step_and_present_freetype() { code = 64u8 }
+                    if code == 0u8 {
+                        if pump_until_promoted(mut s, mut ev) is .Some(pt_f) {
+                            input_latencies.push(std.perf.now_ns() - t_in5)
+                            if pt_f <= pt_prev { code = 64u8 }
+                            pt_prev = pt_f
+                        } else { code = 64u8 }
+                    }
+                    stale_edit_rejected = !s.tree.edit_field(edit_pick, ui.FieldChange {
+                        operation: .Paste
+                        selection: ui.FieldSelection {}
+                        text: "stale"
+                        basis: .Some(edit_route.text_rev)
+                    })
+                    if code == 0u8 && !stale_edit_rejected { code = 64u8 }
+                    if code == 0u8 {
+                        if s.tree.presented_ime_cursor_rect() is .Ok(cand) {
+                            let cur = ui.ImeCursor.at(cand.rect, cand.sel_start_utf16, cand.sel_end_utf16)
+                            if !cand.active || !s.window.set_ime_cursor(cur) { code = 65u8 }
+                        } else { code = 65u8 }
+                        if !(s.tree.check_text_coherence(field) is .Ok(_)) { code = 65u8 }
+                    }
+                }
+                _ => { code = 63u8 }
+            }
+        }
+
+        let stale_sem_rejected = false
+        let ann_ok = false
+        if code == 0u8 {
+            let sync_ok6 = s.sync_confirmed_a11y(mut a11y_sync)
+            if a11y_live && !sync_ok6 { code = 66u8 }
+            if !a11y_live && sync_ok6 { code = 66u8 }
+            if code == 0u8 {
+                if post_and_route_a11y(mut s, mut ev, vein_host_linux.LINUX_A11Y_ACT_INCREMENT, range) is .Some(r_res) {
+                    if !(r_res is .Ok(ro) && ro.semantic_action == .Some(vein_ui_engine.SemanticAction.SetRange { id: range, action: 12u64, value: 10u64 })) {
+                        code = 67u8
+                    }
+                } else { code = 67u8 }
+            }
+            if code == 0u8 {
+                ann_ok = s.window.a11y_announce("Threshold updated to 10", true)
+                if a11y_live && !ann_ok { code = 68u8 }
+                if !a11y_live && ann_ok { code = 68u8 }
+            }
+            stale_sem_rejected = s.tree.invoke_semantic_action(stamp1, range, .None, .Increment) == .Err(.Stale)
+            if !stale_sem_rejected { code = 68u8 }
+        }
+
+        if code == 0u8 {
+            let _ = s.tree.route_input(s.tree.presented_stamp(), .Key { key: .Escape })
+            if s.tree.take_action() != .Some(91u64) { code = 69u8 }
+            if code == 0u8 && !s.commit_exam(mut l, 1u64, 10u64, "", true) { code = 69u8 }
+            if code == 0u8 && !s.step_and_present_freetype() { code = 69u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_d1) {
+                    if pt_d1 <= pt_prev { code = 69u8 }
+                    pt_prev = pt_d1
+                } else { code = 69u8 }
+            }
+            if code == 0u8 {
+                let _ = s.tree.route_input(s.tree.presented_stamp(), .Key { key: .Escape })
+                if s.tree.take_action() != .Some(90u64) { code = 69u8 }
+                if code == 0u8 && !s.commit_exam(mut l, 0u64, 10u64, "", true) { code = 69u8 }
+                if code == 0u8 && !s.step_and_present_freetype() { code = 69u8 }
+                if code == 0u8 {
+                    if pump_until_promoted(mut s, mut ev) is .Some(pt_d0) {
+                        if pt_d0 <= pt_prev { code = 69u8 }
+                        pt_prev = pt_d0
+                    } else { code = 69u8 }
+                }
+                if code == 0u8 && (s.tree.focused() != trigger_id() || s.tree.control(refresh_id()) is .None) {
+                    code = 69u8
+                }
+            }
+        }
+        if code == 0u8 {
+            let cval: u64 = if s.surface_kind == ui.LINUX_SURFACE_HEADLESS { 0u64 } else { 1u64 }
+            let aval: u64 = if ann_ok { 1u64 } else { 0u64 }
+            log_out("IME_A11Y_6 preedit_cancelled=1 clipboard_ok=$cval pasted_ok=1 coherence_ok=1 stale_edit_rejected=1 range_val=10 stale_sem_rejected=1 announced=$aval a11y_syncs=${a11y_sync.sync_count} presented_ns=$pt_prev")
+        }
+    }
+
+    // Stage 7: Theme/contrast palette-only (0 layout), RTL + 1.25x scale + font_scale 1.5, suspend/resume, Window.adopt recovery & Vulkan lease reclaim.
+    if code == 0u8 {
+        let px = Vec.with_capacity<u8>(32u64 * 32u64 * 4u64)
+        for _i in 0u64..(32u64 * 32u64) {
+            px.push(59u8); px.push(130u8); px.push(246u8); px.push(255u8)
+        }
+        let img = s.window.upload_image(px.view_of(), 32u64, 32u64)
+        if img.is_none() { code = 70u8 }
+        let lease_ok = match s.pool.acquire(img.raw, .Image, 32u32, 32u32) {
+            .Ok(ls) => s.pool.retire(ls) is .Ok(())
+            .Err(_) => false
+        }
+        if !lease_ok { code = 70u8 }
+
+        let native_scale = s.tree.environment().backing_scale
+        let native_pw = if s.tree.environment().backing is .Some(nb) { nb.pixel_width } else { 0u32 }
+        let native_ph = if s.tree.environment().backing is .Some(nb) { nb.pixel_height } else { 0u32 }
+        if s.tree.control(refresh_id()) is .Some(old_refresh_pick) {
+            if !s.tree.set_environment(vein_ui_engine.Environment { theme: .Light, contrast: .High, ..s.tree.environment() }) {
+                code = 71u8
+            }
+            let ft_pal = vein_host_linux.LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+            let pal_kind = s.tree.step_frame(mut s.window, ft_pal)
+            clear_staged_window_a11y(mut s.window)
+            let pal_work = s.tree.frame_work()
+            if !(pal_kind is .Paint) || pal_work.builds != 0u64 || pal_work.layouts != 0u64 || pal_work.probes != 0u64 {
+                code = 71u8
+            }
+            if code == 0u8 {
+                if s.tree.prepared_stamp() is .Some(stamp_pal) {
+                    let ser_pal = ui.LinuxHost.receipt_arm(s.host_handle, stamp_pal.window, stamp_pal.rev)
+                    let sub_pal = ui.authority.Submission { stamp: stamp_pal, device_gen: s.device_gen, fence: ser_pal }
+                    if ser_pal == 0u64 || !s.tree.submit_present(sub_pal) { code = 71u8 }
+                    if code == 0u8 {
+                        s.pending = .Some(PendingExamFrame {
+                            host_handle: s.host_handle, device_gen: s.device_gen, layer_gen: s.layer_gen,
+                            window_id: stamp_pal.window, stamp: stamp_pal, submit_serial: ser_pal,
+                        })
+                        let empty: [u8; 0] = []
+                        let _ = s.window.flush(empty, pal_kind, s.tree.wants_frame_now())
+                        s.cmd_submits += 1u64
+                        if pump_until_promoted(mut s, mut ev) is .Some(pt_p) {
+                            if pt_p <= pt_prev { code = 71u8 }
+                            pt_prev = pt_p
+                        } else { code = 71u8 }
+                    }
+                } else { code = 71u8 }
+            }
+
+            if code == 0u8 {
+                let anchor_before = l.anchor()
+                let bg_125 = vein_ui_engine.BackingGeometry {
+                    logical_width: 900.0
+                    logical_height: 640.0
+                    pixel_width: 1125u32
+                    pixel_height: 800u32
+                }
+                if !s.tree.set_environment(vein_ui_engine.Environment {
+                    backing_scale: 1.25
+                    direction: .Rtl
+                    theme: .Light
+                    contrast: .High
+                    font_scale: 1.5
+                    backing: .Some(bg_125)
+                    ..s.tree.environment()
+                }) { code = 72u8 }
+                if code == 0u8 && !s.step_and_present_freetype() { code = 72u8 }
+                if code == 0u8 {
+                    if pump_until_promoted(mut s, mut ev) is .Some(pt_r) {
+                        if pt_r <= pt_prev { code = 72u8 }
+                        pt_prev = pt_r
+                    } else { code = 72u8 }
+                }
+                if code == 0u8 {
+                    match (
+                        s.tree.presented_pixel_rect(cards_id().child("count")),
+                        s.tree.presented_pixel_rect(cards_id().child("selected")),
+                        s.tree.presented_pixel_rect(cards_id().child("latency")),
+                    ) {
+                        (.Ok(pa), .Ok(pb), .Ok(pc)) => {
+                            if !(pc.left == 0 && pa.right == 1125 && pc.right < pb.left && pb.right < pa.left) { code = 73u8 }
+                        }
+                        _ => { code = 73u8 }
+                    }
+                    s.tree.dispatch(old_refresh_pick)
+                    if !(s.tree.take_action() is .None) { code = 73u8 }
+                    if !try { l.change_layout(280.0, 160.0, 1u64)?; true } catch { _ => false } { code = 73u8 }
+                    if l.anchor() != anchor_before { code = 73u8 }
+                    if code == 0u8 && (!s.commit_exam(mut l, 0u64, 10u64, "", true) || !s.step_and_present_freetype()) { code = 73u8 }
+                    if code == 0u8 {
+                        if pump_until_promoted(mut s, mut ev) is .Some(pt_r2) {
+                            if pt_r2 <= pt_prev { code = 73u8 }
+                            pt_prev = pt_r2
+                        } else { code = 73u8 }
+                    }
+                    if code == 0u8 && l.measure(s.tree) > 32u64 { code = 73u8 }
+                }
+            }
+        } else { code = 71u8 }
+
+        if code == 0u8 {
+            let sub0 = s.cmd_submits
+            s.window.set_visible(false)
+            if !s.tree.set_environment(vein_ui_engine.Environment { visible: false, motion: .Full, ..s.tree.environment() }) {
+                code = 74u8
+            }
+            if s.tree.wants_frame_now() || s.step_and_present_freetype() || s.cmd_submits != sub0 {
+                code = 74u8
+            }
+            s.window.set_visible(true)
+            for _p in 0u64..4u64 {
+                let n_p = s.window.poll(12u64, mut ev)
+                for i in 0u64..n_p {
+                    if ev[i].kind == ui.engine.EV_RESIZE {
+                        s.logical_w = ev[i].a.to_f32() / 16.0
+                        s.logical_h = ev[i].b.to_f32() / 16.0
+                    }
+                }
+            }
+            let _ = s.sync_backing()
+            if !s.tree.set_environment(vein_ui_engine.Environment { visible: true, motion: .Reduced, direction: .Ltr, ..s.tree.environment() }) {
+                code = 74u8
+            }
+            let lgen_pre = s.layer_gen
+            if code == 0u8 && !s.step_and_present_freetype() {
+                code = 74u8
+            }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_res) {
+                    if pt_res <= pt_prev { code = 74u8 }
+                    pt_prev = pt_res
+                } else if s.layer_gen != lgen_pre {
+                    // X11 retires the swapchain on unmap; the first post-map present reconfigures
+                    // the swapchain (bumping layer_gen and retiring that frame as Dropped). Retry once
+                    // against the newly configured swapchain generation.
+                    let _ = s.sync_backing()
+                    if !s.commit_exam(mut l, 0u64, 10u64, "", true) || !s.step_and_present_freetype() {
+                        code = 74u8
+                    } else if pump_until_promoted(mut s, mut ev) is .Some(pt_res2) {
+                        if pt_res2 <= pt_prev { code = 74u8 }
+                        pt_prev = pt_res2
+                    } else {
+                        code = 74u8
+                    }
+                } else {
+                    code = 74u8
+                }
+            }
+        }
+
+        let rev_pre_adopt = s.tree.revision()
+        let .Some(s2) = LinuxExamHost.adopt(move s, ui.tokens.Theme.Dark, mode) else {
+            return 75u8
+        }
+        s = move s2
+        if code == 0u8 {
+            for _p in 0u64..4u64 {
+                let n_p = s.window.poll(12u64, mut ev)
+                for i in 0u64..n_p {
+                    if ev[i].kind == ui.engine.EV_RESIZE {
+                        s.logical_w = ev[i].a.to_f32() / 16.0
+                        s.logical_h = ev[i].b.to_f32() / 16.0
+                    }
+                }
+            }
+            let _ = s.sync_backing()
+            if !s.commit_exam(mut l, 0u64, 10u64, "", true) || !s.step_and_present_freetype() { code = 76u8 }
+            if code == 0u8 {
+                if pump_until_promoted(mut s, mut ev) is .Some(pt_ad) {
+                    if pt_ad <= pt_prev { code = 76u8 }
+                    pt_prev = pt_ad
+                    update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+                } else { code = 76u8 }
+            }
+            if code == 0u8 && (s.tree.revision() < rev_pre_adopt || l.selection() != .Some(55555u64)) {
+                code = 77u8
+            }
+            if code == 0u8 {
+                let sync_ok7 = s.sync_confirmed_a11y(mut a11y_sync)
+                if a11y_live && !sync_ok7 { code = 77u8 }
+                if !a11y_live && sync_ok7 { code = 77u8 }
+            }
+        }
+        let pst = s.pool.stats()
+        let leaked_now = pst.active_count + pst.retired_pending_count
+        if code == 0u8 && leaked_now != 0u64 { code = 78u8 }
+        if code == 0u8 {
+            log_out("ENV_RECOVER_7 palette_zero_layout=1 rtl_mirrored=1 scale_125_px=1125 native_scale=$native_scale native_px=${native_pw}x${native_ph} suspended_zero_submits=1 adopted_preserved=1 leaked_leases=$leaked_now presented_ns=$pt_prev")
+        }
+    }
+
+    // Stage 8: Settle KeyedList epoch & verify 60 idle ticks emit 0 new submits or presents.
+    if code == 0u8 {
+        if !try { l.change_layout(280.0, 160.0, 2u64)?; true } catch { _ => false } { code = 80u8 }
+        for _pass in 0u64..3u64 {
+            if !l.needs_commit() { break }
+            if !s.commit_exam(mut l, 0u64, 10u64, "", true) || !s.step_and_present_freetype() { code = 80u8; break }
+            if pump_until_promoted(mut s, mut ev) is .Some(pt_s2) {
+                if pt_s2 <= pt_prev { code = 80u8; break }
+                pt_prev = pt_s2
+                let _ = l.measure(s.tree)
+                update_peaks(s, l, mut peak_rows, mut peak_hits, mut peak_quads, mut peak_runs)
+            } else { code = 80u8; break }
+        }
+        if code == 0u8 && l.needs_commit() { code = 81u8 }
+        if code == 0u8 {
+            let _ = s.window.poll(8u64, mut ev)
+            let sub0 = s.cmd_submits
+            let enc0 = s.window.core.presented
+            for _tick in 0u64..60u64 {
+                if s.tree.wants_frame_now() || s.step_and_present_freetype() { code = 82u8; break }
+                let _ = s.poll_receipt()
+            }
+            let d_sub = s.cmd_submits - sub0
+            let d_enc = s.window.core.presented - enc0
+            if code == 0u8 && (d_sub != 0u64 || d_enc != 0u64) { code = 83u8 }
+            if code == 0u8 {
+                log_out("IDLE_8 idle_ticks=60 idle_submits_delta=$d_sub idle_encodes_delta=$d_enc")
+            }
+        }
+    }
+
+    if code == 0u8 {
+        input_latencies.sort()
+        let in_p50 = percentile_u64(input_latencies, 50u64)
+        let in_p95 = percentile_u64(input_latencies, 95u64)
+        let in_max = if input_latencies.len() > 0u64 { input_latencies[input_latencies.len() - 1u64] } else { 0u64 }
+        let heap_delta = std.perf.heap_bytes() - b_start
+        log_out("METRICS input_trials=${input_latencies.len()} input_p50_ns=$in_p50 input_p95_ns=$in_p95 input_max_ns=$in_max peak_realized=$peak_rows peak_hits=$peak_hits peak_quads=$peak_quads peak_runs=$peak_runs heap_bytes=$heap_delta")
+        log_out("FRAMEWORK_EXAM_LINUX_OK")
+    } else {
+        std.sys.Stdio.eprintln("FRAMEWORK_EXAM_LINUX_FAIL code=$code submits=${s.cmd_submits} promoted=${s.promoted_count} dropped=${s.dropped_count}")
+    }
+
+    let (lk_l, _) = LinuxExamHost.close(move s)
+    if code == 0u8 && lk_l != 0u64 { return 90u8 }
+    code
+}
+
+priv fn route_ime_event_on_exam(mut s: LinuxExamHost, ev: ui.engine.HostEvent) needs { ui.WindowHost, ui.LinuxHost } {
+    let stamp = s.tree.presented_stamp()
+    if ev.kind == ui.engine.EV_PREEDIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        if ev.mods == 0u32 || text.len == 0u64 {
+            let _ = s.tree.apply_preedit(stamp, "", 0u32, 0u32)
+        } else {
+            let cs = if ev.a < 0 { 0u32 } else { ev.a.to_u32() }
+            let ce = if ev.b < 0 { 0u32 } else { ev.b.to_u32() }
+            let _ = s.tree.apply_preedit(stamp, text, cs, ce)
+        }
+        return
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        let composed = (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
+        let _ = s.tree.apply_commit(stamp, text, composed)
+        return
+    }
+    if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
+        let key = ui.engine.mac_key(ev.a)
+        let mods = ui.engine.mac_mods(ev.mods)
+        if key is .Escape {
+            let _ = s.tree.route_text_key(stamp, .Escape, mods)
+        }
+    }
+}
+
+priv fn pump_ime_cycle_exam(
+    mut s: LinuxExamHost,
+    mut ev: [ui.engine.HostEvent; 32],
+    rounds: u64,
+    mut preedit_hits: u64,
+    mut commit_hits: u64,
+) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    for _r in 0u64..rounds {
+        let n = s.window.poll(15u64, mut ev)
+        for i in 0u64..n {
+            let e = ev[i]
+            if e.kind == ui.engine.EV_QUIT { return false }
+            if e.kind == ui.engine.EV_PREEDIT { preedit_hits += 1u64 }
+            if e.kind == ui.engine.EV_COMMIT { commit_hits += 1u64 }
+            route_ime_event_on_exam(mut s, e)
+        }
+    }
+    true
+}
+
+priv fn run_exam_ime_fcitx5(lane: str) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = LinuxExamHost.open(
+        900.0, 640.0, "Vein #56 Framework Exam (Linux Fcitx5)", surface_mode_for_lane(lane),
+    ) else { return 110u8 }
+    let _ = s.window.font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8)
+    let _ = s.sync_backing()
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    if !s.window.has_cap(ui.CAP_IME) {
+        let _ = LinuxExamHost.close(move s)
+        return 111u8
+    }
+    if !s.commit_exam_nodes_only(2u64, 8u64, "", false) || !s.step_and_present_freetype() || pump_until_promoted(mut s, mut ev) is .None {
+        let _ = LinuxExamHost.close(move s)
+        return 112u8
+    }
+    let entry = modal_id().child("field")
+    s.tree.input(.Focus { id: entry })
+    if !s.step_and_present_freetype() || pump_until_promoted(mut s, mut ev) is .None {
+        let _ = LinuxExamHost.close(move s)
+        return 113u8
+    }
+    let cur_ok = match s.tree.ime_cursor_rect() {
+        .Some(c) => s.window.set_ime_cursor(ui.ImeCursor.at(c.rect, c.sel_start_utf16, c.sel_end_utf16))
+        .None => false
+    }
+    let cur_buf: [ui.ImeCursor; 1] = [ui.ImeCursor.inactive()]
+    if !cur_ok || ui.LinuxHost.ime_cursor_read(s.host_handle, mut cur_buf) != 1u64 || cur_buf[0u64].active != 1u32 {
+        let _ = LinuxExamHost.close(move s)
+        return 114u8
+    }
+    if !s.window.clipboard_write("VeinPaste_中文_😀") || s.window.clipboard_read() != .Some("VeinPaste_中文_😀") {
+        let _ = LinuxExamHost.close(move s)
+        return 115u8
+    }
+    if ui.LinuxHost.ime_daemon_kind(s.host_handle) != ui.LINUX_IME_FCITX5.to_u64() {
+        let _ = LinuxExamHost.close(move s)
+        return 116u8
+    }
+
+    let pre_hits: u64 = 0u64
+    let com_hits: u64 = 0u64
+    // QuickPhrase composition + Escape cancel.
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0060u32, 49u32, 1u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0060u32, 49u32, 1u32, 1u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0061u32, 38u32, 0u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0061u32, 38u32, 0u32, 1u32)
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 5u64, mut pre_hits, mut com_hits)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0xFF1Bu32, 9u32, 0u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0xFF1Bu32, 9u32, 0u32, 1u32)
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 4u64, mut pre_hits, mut com_hits)
+
+    // Unicode mode commit "⽇" (U+2F47) directly into #56 modal.field.
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0055u32, 30u32, 14u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0055u32, 30u32, 14u32, 1u32)
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 3u64, mut pre_hits, mut com_hits)
+    let keys: [u32; 5] = [0x0036u32, 0x0035u32, 0x0065u32, 0x0035u32, 0xFF0Du32]
+    let kcs: [u32; 5] = [15u32, 14u32, 26u32, 14u32, 36u32]
+    for idx in 0u64..5u64 {
+        let _ = ui.LinuxHost.ime_process_key(s.host_handle, keys[idx], kcs[idx], 0u32, 0u32)
+        let _ = ui.LinuxHost.ime_process_key(s.host_handle, keys[idx], kcs[idx], 0u32, 1u32)
+        let _ = pump_ime_cycle_exam(mut s, mut ev, 3u64, mut pre_hits, mut com_hits)
+    }
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 6u64, mut pre_hits, mut com_hits)
+
+    let val = s.tree.value_of(entry) ?? ""
+    log_out("FCITX5_EXAM_OK backend=${backend_str(s.surface_kind)} preedit=$pre_hits commit=$com_hits cursor_active=${cur_buf[0u64].active} clip_ok=1 value=$val")
+    let _ = LinuxExamHost.close(move s)
+    if pre_hits > 0u64 && com_hits > 0u64 && val == "⽇" { 0u8 } else { 117u8 }
+}
+
+priv fn run_exam_ime_ibus(lane: str) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = LinuxExamHost.open(
+        900.0, 640.0, "Vein #56 Framework Exam (Linux IBus)", surface_mode_for_lane(lane),
+    ) else { return 120u8 }
+    let _ = s.window.font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8)
+    let _ = s.sync_backing()
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    if !s.commit_exam_nodes_only(2u64, 8u64, "", false) || !s.step_and_present_freetype() || pump_until_promoted(mut s, mut ev) is .None {
+        let _ = LinuxExamHost.close(move s)
+        return 121u8
+    }
+    let entry = modal_id().child("field")
+    s.tree.input(.Focus { id: entry })
+    if !s.step_and_present_freetype() || pump_until_promoted(mut s, mut ev) is .None {
+        let _ = LinuxExamHost.close(move s)
+        return 122u8
+    }
+    if s.tree.ime_cursor_rect() is .Some(c) {
+        let _ = s.window.set_ime_cursor(ui.ImeCursor.at(c.rect, c.sel_start_utf16, c.sel_end_utf16))
+    }
+    if ui.LinuxHost.ime_daemon_kind(s.host_handle) != ui.LINUX_IME_IBUS.to_u64() {
+        let _ = LinuxExamHost.close(move s)
+        return 123u8
+    }
+    let eng_raw = std.bytes.of_str("xkb:us:intl:eng")
+    let eng_ok = ui.LinuxHost.ime_set_engine(s.host_handle, eng_raw.view_of()) == 1u64
+    let pre_hits: u64 = 0u64
+    let com_hits: u64 = 0u64
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0xFE51u32, 48u32, 0u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0xFE51u32, 48u32, 0u32, 1u32)
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 5u64, mut pre_hits, mut com_hits)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0061u32, 38u32, 0u32, 0u32)
+    let _ = ui.LinuxHost.ime_process_key(s.host_handle, 0x0061u32, 38u32, 0u32, 1u32)
+    let _ = pump_ime_cycle_exam(mut s, mut ev, 8u64, mut pre_hits, mut com_hits)
+
+    let val = s.tree.value_of(entry) ?? ""
+    log_out("IBUS_EXAM_OK backend=${backend_str(s.surface_kind)} eng_ok=$eng_ok preedit=$pre_hits commit=$com_hits value=$val")
+    let _ = LinuxExamHost.close(move s)
+    if eng_ok && pre_hits > 0u64 && com_hits > 0u64 && val == "á" { 0u8 } else { 124u8 }
+}
+
+priv fn run_exam_atspi_server(lane: str) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = LinuxExamHost.open(
+        900.0, 640.0, "Vein #56 Framework Exam (Linux ATSPI)", surface_mode_for_lane(lane),
+    ) else { return 130u8 }
+    if !s.window.has_cap(ui.CAP_A11Y) {
+        let _ = LinuxExamHost.close(move s)
+        return 131u8
+    }
+    let _ = s.window.font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8)
+    let _ = s.sync_backing()
+    let a11y_sync = ExamA11ySync {
+        last_stamp: ui.authority.Stamp { window: s.window_id, rev: 0u64 }
+    }
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let level: u64 = 3u64
+    let range_val: u64 = 8u64
+
+    if !s.commit_exam_nodes_only(level, range_val, "query", true)
+        || !s.step_and_present_freetype()
+        || pump_until_promoted(mut s, mut ev) is .None {
+        let _ = LinuxExamHost.close(move s)
+        return 132u8
+    }
+    let synced = s.sync_confirmed_a11y(mut a11y_sync)
+    let _ = s.window.a11y_announce("Vein #56 Framework Exam ready", true)
+    let bus_st = ui.LinuxHost.a11y_bus_status(s.host_handle)
+    log_out("ATSPI_EXAM_READY bus_status=$bus_st synced=$synced backend=${backend_str(s.surface_kind)}")
+
+    let range_id = modal_id().child("range")
+    let second_id = nested_id().child("choices").child("b")
+    for _tick in 0u64..400u64 {
+        let n = s.window.poll(25u64, mut ev)
+        for i in 0u64..n {
+            let e = ev[i]
+            if e.kind == ui.engine.EV_QUIT {
+                let _ = LinuxExamHost.close(move s)
+                return 0u8
+            }
+            if e.kind == ui.engine.EV_A11Y_ACTION {
+                let tid = ui.engine.a11y_event_id(e)
+                let sk: Option<vein_ui_engine.SemanticActionKind> = if e.mods == vein_host_linux.LINUX_A11Y_ACT_PRESS {
+                    .Some(.Press)
+                } else if e.mods == vein_host_linux.LINUX_A11Y_ACT_FOCUS {
+                    .Some(.Focus)
+                } else if e.mods == vein_host_linux.LINUX_A11Y_ACT_INCREMENT {
+                    .Some(.Increment)
+                } else if e.mods == vein_host_linux.LINUX_A11Y_ACT_DECREMENT {
+                    .Some(.Decrement)
+                } else {
+                    .None
+                }
+                if sk is .Some(kind) {
+                    if s.tree.invoke_semantic_action(s.tree.presented_stamp(), tid, .None, kind) is .Ok(_) {
+                        if tid == range_id && kind == .Increment {
+                            range_val = if range_val + 3u64 <= 10u64 { range_val + 3u64 } else { 10u64 }
+                        } else if tid == second_id && kind == .Press {
+                            level = 0u64
+                        }
+                        if s.commit_exam_nodes_only(level, range_val, "query", true)
+                            && s.step_and_present_freetype()
+                            && !(pump_until_promoted(mut s, mut ev) is .None) {
+                            let _ = s.sync_confirmed_a11y(mut a11y_sync)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = LinuxExamHost.close(move s)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let mode = std.sys.Env.var("VEIN_EXAM_MODE") ?? "exam"
+        let lane = std.sys.Env.var("VEIN_LINUX_EXAM_LANE") ?? "headless"
+        if mode == "exam" {
+            try { run_native_exam(lane)? } catch { _ => 1u8 }
+        } else if mode == "ime_fcitx5" {
+            run_exam_ime_fcitx5(lane)
+        } else if mode == "ime_ibus" {
+            run_exam_ime_ibus(lane)
+        } else if mode == "atspi_server" {
+            run_exam_atspi_server(lane)
+        } else {
+            99u8
+        }
+    }
+}
