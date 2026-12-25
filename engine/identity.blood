@@ -414,6 +414,13 @@ pub fn Tree.label(t: Tree, id: ui.Id) -> str { t.scene.a11y.speak(id) }
 pub fn Tree.logical_semantic_parent(t: Tree, id: ui.Id) -> Option<ui.Id> {
     if t.scene.a11y.node(id) is .Some(sem) { .Some(sem.parent) } else { .None }
 }
+/// The semantic tree is generated from the same Shown as route preparation.
+/// Until that exact generated frame is confirmed, its parent geometry is not
+/// exposed as displayed. Native accessibility delivery remains a separate gate.
+pub fn Tree.displayed_semantic_parent(t: Tree, id: ui.Id) -> Option<ui.Id> {
+    if !t.scene.overlay_semantics_current() { return .None }
+    t.logical_semantic_parent(id)
+}
 pub fn Tree.control(t: Tree, id: ui.Id) -> Option<ui.authority.Pick> { t.scene.control(id) }
 pub fn Tree.prepared_stamp(t: Tree) -> Option<ui.authority.Stamp> { t.scene.prepared_stamp() }
 pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> bool { t.scene.submit_present(receipt) }

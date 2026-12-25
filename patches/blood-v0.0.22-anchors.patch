@@ -235,7 +235,7 @@
                              node = ix
                              overlay = u < shown.style.len() && shown.style[u].overlay
                              if !is_owned && r.backdrops.len() > 0
-@@ -908,3 +939,25 @@
+@@ -908,3 +939,31 @@
          cursor = idx
      }
  }
@@ -260,6 +260,12 @@
 +pub fn Scene.overlay_outside_pending<Msg>(w: Scene<Msg>, x: f32, y: f32) -> bool {
 +    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return false }
 +    w.routing.displayed.dismissals.on_pointer_down(ui.tokens.Pt64.from_f32(x).raw, ui.tokens.Pt64.from_f32(y).raw) is .Some(_)
++}
++
++
++// True only when the most recently generated route revision is the confirmed one.
++pub fn Scene.overlay_semantics_current<Msg>(w: Scene<Msg>) -> bool {
++    w.routing.revision == w.latch.routes().stamp.rev
 +}
 --- a/pkg/ui/slab/memo_layout.blood
 +++ b/pkg/ui/slab/memo_layout.blood
