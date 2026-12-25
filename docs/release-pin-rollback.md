@@ -32,7 +32,7 @@ Upstream Blood `pkg/ui` extensions are **never** applied in place to the pinned 
    - `patches/blood-v0.0.22-environment.patch` (`3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd`)
    - `patches/blood-v0.0.22-wheel-residual.patch` (`afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566`)
 6. `scripts/stage-mac-receipts.sh` -> `patches/blood-v0.0.22-mac-receipts.patch` (`417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc`)
-7. `scripts/stage-mac-input.sh` -> `patches/blood-v0.0.22-mac-input.patch` (`debe70f13afd40b0320bf520f0c090135a05f20e7421153433532fcd7124b477`)
+7. `scripts/stage-mac-input.sh` -> `patches/blood-v0.0.22-mac-input.patch` (`42367c10d3125921bea28b092baacd18b1f91b5c1482ae5a923e75f58eba5e4d`)
 8. `scripts/stage-mac-a11y.sh` -> `patches/blood-v0.0.22-mac-a11y.patch` (`0e11b4141a59f2705c033a7d4c8731086e01ad26f20c66c1d9116c4d9c380295`) *(required when building Mac accessibility fixtures)*
 
 ---
