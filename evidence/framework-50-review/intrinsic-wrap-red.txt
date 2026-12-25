@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_constraint_flow.intrinsic minimum and extended max text widths wrap their actual contents (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_constraint_flow:vein_constraint_flow.intrinsic minimum and extended max text widths wrap their actual contents#cd3e6a08136a (fixtures/constraint-flow/flow_tests.blood:366)
+
+  rerun: blood test 'vein_constraint_flow.intrinsic minimum and extended max text widths wrap their actual contents' --engine native
+listed=0 picked=19 executed=19 passed=18 failed=1 skipped=0 refused=0
