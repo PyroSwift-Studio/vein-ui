@@ -1,0 +1,286 @@
+namespace vein_text_ime
+
+fn native_nodes(title: str, value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "editor"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 8.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "input"
+                    kind: .Field { label: "Compose or paste", value: value.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: 36.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "apply"
+                    kind: .Button { label: "Apply", action: 201u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 30.0)
+                },
+            ]
+        }
+    ]
+}
+
+fn commit_native(mut s: vein_host_mac.MacSession, rev: u64, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(rev, move nodes)?
+        true
+    } catch { _ => false }
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+fn pump_until_promoted(
+    mut s: vein_host_mac.MacSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _tick: u64 in 0u64..180u64 {
+        let out = s.poll_receipts()
+        if out is .Promoted { receipt } { return .Some(receipt) }
+        if out is .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime { return .None }
+        let n = s.poll_events(16u64, mut ev)
+        for i: u64 in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+        }
+    }
+    .None
+}
+
+priv fn run_native_text_ime() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_mac.MacSession.open(
+        460.0, 260.0, "Vein Mac Text & IME Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 2u8 }
+    let code = 0u8
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let title_id = vein_ui_engine.node_id("editor", "title")
+    let field_id = vein_ui_engine.node_id("editor", "input")
+
+    // Pin deterministic system font & verify CoreText measurement + field glyph offsets.
+    if !s.register_font(ui.FACE_USER, "/System/Library/Fonts/HelveticaNeue.ttc", 0u8) { code = 3u8 }
+    let w_i = s.measure_text("iiii", 13.0, ui.FACE_USER, "")
+    let w_w = s.measure_text("WWWW", 13.0, ui.FACE_USER, "")
+    let w_cjk = s.measure_text("中文", 13.0, ui.FACE_REGULAR, "")
+    let w_rtl = s.measure_text("שלום", 13.0, ui.FACE_REGULAR, "")
+    if code == 0u8 && !(w_i > 0.0 && w_w > w_i * 2.0 && w_cjk > 0.0 && w_rtl > 0.0) { code = 4u8 }
+    if code == 0u8 {
+        let (b_mix, x_mix) = s.measure_field_offsets("A中文😀", 13.0, ui.FACE_REGULAR)
+        if b_mix.len() != 5u64 || x_mix.len() != 5u64 || !(x_mix[4u64] > x_mix[1u64]) { code = 5u8 }
+    }
+
+    // Warm-up until NSWindow maps and presents.
+    for _map: u64 in 0u64..8u64 {
+        if code != 0u8 { break }
+        if !commit_native(mut s, s.revision(), native_nodes("Text IME Warmup", "")) { code = 6u8; break }
+        if !s.step_and_present_coretext() { code = 7u8; break }
+        let promoted_warm = false
+        for _w: u64 in 0u64..120u64 {
+            let out = s.poll_receipts()
+            if out is .Dropped { .. } | .RejectedZeroTime { break }
+            if out is .Promoted { .. } { promoted_warm = true; break }
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n {
+                if !s.route_host_event(ev[i]) { code = 8u8 }
+            }
+        }
+        for _d: u64 in 0u64..3u64 {
+            let n_after = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n_after { let _ = s.route_host_event(ev[i]) }
+        }
+        if code != 0u8 || promoted_warm { break }
+    }
+
+    // Stage 1: Initial live CoreText frame receipt.
+    let t1 = 0u64
+    let ser1 = 0u64
+    let stamp1 = ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    if code == 0u8 {
+        let _ = s.sync_backing()
+        if !commit_native(mut s, s.revision(), native_nodes("Text IME Live 1", "")) { code = 10u8 }
+        if !s.step_and_present_coretext() { code = 11u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r1) {
+            if r1.presented_ns() is .Some(ns) { t1 = ns } else { code = 12u8 }
+            ser1 = r1.submit_serial
+            stamp1 = s.presented_stamp()
+            if s.presented_geometry(title_id) is .Err(_) { code = 13u8 }
+            if s.presented_geometry(field_id) is .Err(_) { code = 14u8 }
+        } else { code = 15u8 }
+    }
+    if code == 0u8 {
+        log_line("PRESENTED_1 serial=$ser1 presented_ns=$t1 w_i=$w_i w_w=$w_w")
+    }
+
+    // Stage 2: Focus field -> Window.set_ime_cursor + ImeCandidateRect active.
+    let t2 = 0u64
+    let ser2 = 0u64
+    let stamp2 = stamp1
+    let cand1_x: f32 = 0.0
+    if code == 0u8 {
+        s.input(.Focus { id: field_id })
+        if !s.step_and_present_coretext() { code = 20u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r2) {
+            if r2.presented_ns() is .Some(ns) { t2 = ns } else { code = 21u8 }
+            ser2 = r2.submit_serial
+            stamp2 = s.presented_stamp()
+            if ser2 <= ser1 || t2 <= t1 { code = 22u8 }
+            if s.presented_ime_cursor_rect() is .Ok(c1) {
+                cand1_x = c1.rect.x
+                if !c1.active || c1.composing || c1.field != field_id { code = 23u8 }
+            } else { code = 24u8 }
+            if !s.sync_ime_cursor() { code = 25u8 }
+        } else { code = 26u8 }
+    }
+    if code == 0u8 {
+        log_line("CANDIDATE_1 serial=$ser2 presented_ns=$t2 cand_x=$cand1_x")
+    }
+
+    // Stage 3: Native NSPasteboard write/read + Cmd+V paste via paste_from_clipboard.
+    let t3 = 0u64
+    let ser3 = 0u64
+    let stamp3 = stamp2
+    let cand2_x: f32 = 0.0
+    if code == 0u8 {
+        let clip_payload = "Hi 中文 "
+        if !s.clipboard_write(clip_payload) { code = 30u8 }
+        if code == 0u8 && s.clipboard_read() != .Some(clip_payload.clone()) { code = 31u8 }
+        if code == 0u8 && !s.paste_from_clipboard() { code = 32u8 }
+        if code == 0u8 && s.value_of(field_id) != .Some(clip_payload.clone()) { code = 33u8 }
+        if code == 0u8 {
+            if !s.step_and_present_coretext() { code = 34u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r3) {
+                if r3.presented_ns() is .Some(ns) { t3 = ns } else { code = 35u8 }
+                ser3 = r3.submit_serial
+                stamp3 = s.presented_stamp()
+                if ser3 <= ser2 || t3 <= t2 { code = 36u8 }
+                if s.presented_ime_cursor_rect() is .Ok(c2) {
+                    cand2_x = c2.rect.x
+                    if !(cand2_x > cand1_x) { code = 37u8 }
+                } else { code = 38u8 }
+                if !(s.check_text_coherence(field_id) is .Ok(_)) { code = 39u8 }
+            } else { code = 40u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("PASTED_2 serial=$ser3 presented_ns=$t3 cand_x=$cand2_x")
+    }
+
+    // Stage 4: Preedit ("你好") shifts candidate rect without mutating committed value or revision.
+    let t4 = 0u64
+    let ser4 = 0u64
+    let stamp4 = stamp3
+    let cand3_x: f32 = 0.0
+    let rev_before_pre = s.revision()
+    if code == 0u8 {
+        if !(s.apply_preedit(stamp3, "你好", 3u32, 6u32) is .Delivered { .. }) { code = 41u8 }
+        if code == 0u8 && (!s.is_composing() || s.preedit_text() != "你好") { code = 42u8 }
+        if code == 0u8 && (s.value_of(field_id) != .Some("Hi 中文 ") || s.revision() != rev_before_pre) { code = 43u8 }
+        if code == 0u8 {
+            if !s.step_and_present_coretext() { code = 44u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r4) {
+                if r4.presented_ns() is .Some(ns) { t4 = ns } else { code = 45u8 }
+                ser4 = r4.submit_serial
+                stamp4 = s.presented_stamp()
+                if ser4 <= ser3 || t4 <= t3 { code = 46u8 }
+                if s.presented_ime_cursor_rect() is .Ok(c3) {
+                    cand3_x = c3.rect.x
+                    if !c3.composing || !(cand3_x > cand2_x) { code = 47u8 }
+                } else { code = 48u8 }
+                if !(s.check_text_coherence(field_id) is .Ok(coh3) && coh3.has_preedit_paint) { code = 49u8 }
+            } else { code = 50u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("PREEDIT_3 serial=$ser4 presented_ns=$t4 rev=${s.revision()} cand_x=$cand3_x")
+    }
+
+    // Stage 5: Escape cancels preedit cleanly without mutating committed value or advancing revision.
+    let t5 = 0u64
+    let ser5 = 0u64
+    let stamp5 = stamp4
+    if code == 0u8 {
+        if !(s.route_text_key(stamp4, .Escape, ui.Mods {}) is .Delivered { .. }) { code = 51u8 }
+        if code == 0u8 && (s.is_composing() || s.value_of(field_id) != .Some("Hi 中文 ") || s.revision() != rev_before_pre) {
+            code = 52u8
+        }
+        if code == 0u8 {
+            if !s.step_and_present_coretext() { code = 53u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r5) {
+                if r5.presented_ns() is .Some(ns) { t5 = ns } else { code = 54u8 }
+                ser5 = r5.submit_serial
+                stamp5 = s.presented_stamp()
+                if ser5 <= ser4 || t5 <= t4 { code = 55u8 }
+            } else { code = 56u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("CANCEL_4 serial=$ser5 presented_ns=$t5 rev=${s.revision()}")
+    }
+
+    // Stage 6: Composed IME commit ("世界") updates committed value + advances revision.
+    let t6 = 0u64
+    let ser6 = 0u64
+    let stamp6 = stamp5
+    if code == 0u8 {
+        if !(s.apply_preedit(stamp5, "shijie", 6u32, 6u32) is .Delivered { .. }) { code = 60u8 }
+        if code == 0u8 && !(s.apply_commit(stamp5, "世界", true) is .Delivered { .. }) { code = 61u8 }
+        if code == 0u8 && (s.is_composing() || s.value_of(field_id) != .Some("Hi 中文 世界") || s.revision() <= rev_before_pre) {
+            code = 62u8
+        }
+        if code == 0u8 {
+            if !s.step_and_present_coretext() { code = 63u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r6) {
+                if r6.presented_ns() is .Some(ns) { t6 = ns } else { code = 64u8 }
+                ser6 = r6.submit_serial
+                stamp6 = s.presented_stamp()
+                if ser6 <= ser5 || t6 <= t5 { code = 65u8 }
+                if !(s.check_text_coherence(field_id) is .Ok(coh6) && !coh6.has_preedit_paint) { code = 66u8 }
+            } else { code = 67u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("COMMIT_5 serial=$ser6 presented_ns=$t6 rev=${s.revision()}")
+    }
+
+    // Stage 7: Undo & Redo preserve composed commit boundary.
+    let t7 = 0u64
+    let ser7 = 0u64
+    if code == 0u8 {
+        if !s.undo_field(stamp6, field_id) { code = 70u8 }
+        if code == 0u8 && s.value_of(field_id) != .Some("Hi 中文 ") { code = 71u8 }
+        if code == 0u8 {
+            if !s.step_and_present_coretext() { code = 72u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r7) {
+                if r7.presented_ns() is .Some(ns) { t7 = ns } else { code = 73u8 }
+                ser7 = r7.submit_serial
+                let stamp7 = s.presented_stamp()
+                if ser7 <= ser6 || t7 <= t6 { code = 74u8 }
+                if !s.redo_field(stamp7, field_id) { code = 75u8 }
+                if code == 0u8 && s.value_of(field_id) != .Some("Hi 中文 世界") { code = 76u8 }
+            } else { code = 77u8 }
+        }
+    }
+
+    if code == 0u8 {
+        log_line("UNDO_REDO_6 serial=$ser7 presented_ns=$t7")
+        log_line("TEXT_IME_NATIVE_OK")
+    } else {
+        let st = s.stats()
+        std.sys.Stdio.eprintln("TEXT_IME_NATIVE_FAIL code=$code armed=${st.armed} promoted=${st.promoted} dropped=${st.dropped} unknown=${st.unknown}")
+    }
+    vein_host_mac.MacSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacReceiptHost, std.sys.SystemStdio } { run_native_text_ime() }
+}

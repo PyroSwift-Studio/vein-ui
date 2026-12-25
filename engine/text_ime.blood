@@ -1,0 +1,627 @@
+namespace vein_ui_engine
+
+/// Confirmed IME candidate window anchor matching `Tree.presented_stamp()` and
+/// `Shown.ime_cursor`, used by native host input methods (`NSTextInputClient.firstRectForCharacterRange:`).
+@derive(Copy, Eq)
+pub struct ImeCandidateRect {
+    field: ui.Id
+    stamp: ui.authority.Stamp
+    rect: ui.Rect
+    pixel_rect: PixelRect
+    sel_start_utf16: u32
+    sel_end_utf16: u32
+    active: bool
+    composing: bool
+}
+
+/// Portable selection, revision, and composition snapshot for a mounted `Field` node.
+/// Committed `anchor` and `caret` are UTF-8 byte offsets snapped to extended grapheme boundaries.
+@derive(Copy, Eq)
+pub struct TextSelectionInfo {
+    field: ui.Id
+    focused: bool
+    anchor: u64
+    caret: u64
+    text_rev: u64
+    utf16_anchor: u32
+    utf16_caret: u32
+    composing: bool
+    preedit_len: u32
+    preedit_cursor_start: u32
+    preedit_cursor_end: u32
+    committed_len: u64
+}
+
+/// Single-frame coherence verification across presented geometry, candidate rect,
+/// selection state, and paint sidecars (`field_paints`, `field_slides`, `field_text`).
+@derive(Copy, Eq)
+pub struct TextCoherenceReport {
+    field: ui.Id
+    stamp: ui.authority.Stamp
+    field_rect: ui.Rect
+    visible_rect: ui.Rect
+    candidate: ImeCandidateRect
+    selection: TextSelectionInfo
+    paint_marks: u64
+    has_preedit_paint: bool
+    has_slide: bool
+    slide_dx: f32
+}
+
+/// Clamps `at` to `text` and snaps to an extended grapheme cluster boundary via `ui.doc.boundary`.
+@budget(max_heap_allocs: 0)
+pub fn grapheme_snap(text: str, at: u64, edge: ui.doc.Edge) -> u64 {
+    ui.doc.boundary(text, at, edge)
+}
+
+/// Steps a caret or word/line cursor through `text` using the shared `ui.edit_step` kernel.
+pub fn grapheme_step(text: str, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    ui.edit_step(bytes.view_of(), 0u64, text.len, from, right, unit)
+}
+
+/// Counts UAX #29 extended grapheme clusters in `text`.
+@budget(max_heap_allocs: 0)
+pub fn grapheme_count(text: str) -> u64 {
+    let count: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos < text.len {
+        let next = text.next_grapheme(pos)
+        pos = if next > pos { next } else { pos + 1u64 }
+        count += 1u64
+    }
+    count
+}
+
+/// Converts a UTF-8 byte offset in `text` to UTF-16 code units (for AppKit `NSRange`).
+pub fn utf16_offset(text: str, byte_off: u64) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    ui.edit_utf16(bytes.view_of(), 0u64, text.len, byte_off)
+}
+
+/// Returns `true` when `text` contains any strong RTL or Arabic-number bidi character (`R`, `AL`, `AN`).
+pub fn contains_rtl(text: str) -> bool {
+    let bytes = std.bytes.of_str(text)
+    let view = bytes.view_of()
+    let pos: u64 = 0u64
+    while pos < view.len {
+        let (cp, step) = ui.utf8_scalar(view, pos, view.len)
+        let cls = ui.bidi_class(cp)
+        if cls == ui.tokens.BIDI_R || cls == ui.tokens.BIDI_AL || cls == ui.tokens.BIDI_AN {
+            return true
+        }
+        pos += if step > 0u64 { step } else { 1u64 }
+    }
+    false
+}
+
+/// Normalizes text to single-line field conventions (`ui.field_single_line`).
+pub fn normalize_single_line(text: str) -> str {
+    ui.field_single_line(text)
+}
+
+/// Applies a grapheme-aligned single-line replacement to a `ui.doc.Document` without
+/// bypassing `Document.apply` revision checks.
+pub fn doc_apply_grapheme(
+    mut doc: ui.doc.Document,
+    base_rev: u64,
+    anchor: u64,
+    caret: u64,
+    text: str,
+) -> Option<ui.doc.EditDelta> {
+    let clean = ui.field_single_line(text)
+    let lo0 = if anchor < caret { anchor } else { caret }
+    let hi0 = if anchor < caret { caret } else { anchor }
+    let a = ui.doc.boundary(doc.to_str(), lo0, .Before)
+    let b = if hi0 == lo0 { a } else { ui.doc.boundary(doc.to_str(), hi0, .After) }
+    let sel = if anchor <= caret {
+        ui.doc.Selection { anchor: a, caret: b }
+    } else {
+        ui.doc.Selection { anchor: b, caret: a }
+    }
+    doc.apply(base_rev, .Replace { selection: sel, text: move clean })
+}
+
+pub fn doc_undo(mut doc: ui.doc.Document, base_rev: u64) -> Option<ui.doc.EditDelta> {
+    doc.apply(base_rev, .Undo)
+}
+
+pub fn doc_redo(mut doc: ui.doc.Document, base_rev: u64) -> Option<ui.doc.EditDelta> {
+    doc.apply(base_rev, .Redo)
+}
+
+priv fn node_is_field(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> bool {
+    for n in nodes {
+        let id = parent_for(n, parent).child(n.key)
+        if id == target {
+            return n.kind is .Field { .. }
+        }
+        let cp = child_parent(n, id)
+        if node_is_field(n.children, cp, target) { return true }
+        if node_is_field(n.wide_children, cp, target) { return true }
+    }
+    false
+}
+
+priv fn find_field_binding(t: Tree, id: ui.Id) -> Option<ui.engine.FieldBinding> {
+    for f in t.scene.slab.v.fields {
+        if f.id == id { return .Some(f) }
+    }
+    .None
+}
+
+priv fn check_displayed_epoch(t: Tree, expected_stamp: ui.authority.Stamp) -> Option<RouteRejectReason> {
+    if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        return .Some(.Unconfirmed)
+    }
+    if t.snapshots.is_unconfirmed_stamp(expected_stamp) {
+        return .Some(.Unconfirmed)
+    }
+    if expected_stamp != t.snapshots.confirmed.stamp {
+        return .Some(.StaleEpoch)
+    }
+    .None
+}
+
+/// Returns `true` when an active IME preedit composition is present on `t`.
+pub fn Tree.is_composing(t: Tree) -> bool {
+    t.scene.eph.preedit is .Some(p) && p.len > 0u32
+}
+
+/// Returns the field owning active IME composition, if any.
+pub fn Tree.preedit_field(t: Tree) -> Option<ui.Id> {
+    if t.scene.eph.preedit is .Some(p) && p.len > 0u32 {
+        .Some(p.field)
+    } else {
+        .None
+    }
+}
+
+/// Returns the active marked UTF-8 preedit text (empty when not composing).
+/// Never includes committed `Tree.value_of` text.
+pub fn Tree.preedit_text(t: Tree) -> str {
+    let .Some(p) = t.scene.eph.preedit else { return "" }
+    if p.len == 0u32 { return "" }
+    let bytes = t.scene.eph.preedit_text()
+    let n = std.num.min<u64>(p.len.to_u64(), bytes.len)
+    if n == 0u64 { "" } else { std.text.from_utf8_lossy(bytes[0u64..n]) }
+}
+
+/// Returns `(cursor_start, cursor_end)` UTF-8 byte offsets inside the active preedit string.
+pub fn Tree.preedit_cursor(t: Tree) -> Option<(u32, u32)> {
+    if t.scene.eph.preedit is .Some(p) && p.len > 0u32 {
+        .Some((p.cursor_start, p.cursor_end))
+    } else {
+        .None
+    }
+}
+
+/// Queries selection, text revision, UTF-16 offsets, and preedit metadata for `id`.
+pub fn Tree.text_selection(t: Tree, id: ui.Id) -> Option<TextSelectionInfo> {
+    let .Some(val) = t.value_of(id) else { return .None }
+    let route = t.scene.field_route(id)
+    let binding = find_field_binding(t, id)
+    let text_rev = if route is .Some(r) {
+        r.text_rev
+    } else if binding is .Some(b) {
+        b.text_rev
+    } else {
+        0u64
+    }
+    let focused = t.focused() == id
+    let def_caret: u64 = if focused && t.scene.eph.caret is .Some(c) && c.field == id {
+        c.at.to_u64()
+    } else if binding is .Some(b) {
+        b.selection.caret
+    } else {
+        val.len
+    }
+    let raw_anchor: u64 = if t.scene.eph.selection is .Some(s) && s.field == id {
+        s.anchor.to_u64()
+    } else if binding is .Some(b) {
+        b.selection.anchor
+    } else {
+        def_caret
+    }
+    let raw_caret: u64 = if t.scene.eph.selection is .Some(s) && s.field == id {
+        s.head.to_u64()
+    } else {
+        def_caret
+    }
+    let anchor = ui.doc.boundary(val, raw_anchor, .Before)
+    let caret = ui.doc.boundary(val, raw_caret, .Before)
+    let bytes = std.bytes.of_str(val)
+    let view = bytes.view_of()
+    let utf16_anchor = ui.edit_utf16(view, 0u64, val.len, anchor)
+    let utf16_caret = ui.edit_utf16(view, 0u64, val.len, caret)
+    let (composing, plen, pcs, pce) = if t.scene.eph.preedit is .Some(p) && p.field == id && p.len > 0u32 {
+        (true, p.len, p.cursor_start, p.cursor_end)
+    } else {
+        (false, 0u32, 0u32, 0u32)
+    }
+    .Some(TextSelectionInfo {
+        field: id
+        focused
+        anchor
+        caret
+        text_rev
+        utf16_anchor
+        utf16_caret
+        composing
+        preedit_len: plen
+        preedit_cursor_start: pcs
+        preedit_cursor_end: pce
+        committed_len: val.len
+    })
+}
+
+/// Returns the committed selected UTF-8 substring in field `id`, or `.None` when empty/unselected.
+pub fn Tree.selected_text(t: Tree, id: ui.Id) -> Option<str> {
+    let .Some(val) = t.value_of(id) else { return .None }
+    let .Some(sel) = t.text_selection(id) else { return .None }
+    let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
+    let hi = if sel.anchor < sel.caret { sel.caret } else { sel.anchor }
+    if hi <= lo || hi > val.len { return .None }
+    .Some(val[lo..hi].clone())
+}
+
+/// Returns the confirmed IME candidate anchor rect for the focused field, or typed `GeometryError`.
+pub fn Tree.presented_ime_cursor_rect(t: Tree) -> Result<ImeCandidateRect, GeometryError> {
+    if !t.has_presented() { return .Err(.NotPresented) }
+    if !t.model.environment.visible || !t.snapshots.confirmed.visible { return .Err(.Hidden) }
+    let cur = t.scene.slab.shown.ime_cursor
+    if cur.active == 0u32 { return .Err(.NotMounted) }
+    let field = t.focused()
+    if field.is_none() || !node_is_field(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), field) {
+        return .Err(.NotMounted)
+    }
+    if t.snapshots.confirmed.node(field) is .None {
+        return .Err(.NotPresented)
+    }
+    let rect = ui.Rect.new(cur.x, cur.y, cur.w, cur.h)
+    let .Some(pixel_rect) = snapshot_pixel_rect(t.snapshots.confirmed, rect) else {
+        return .Err(.Hidden)
+    }
+    let composing = t.scene.eph.preedit is .Some(p) && p.field == field && p.len > 0u32
+    .Ok(ImeCandidateRect {
+        field
+        stamp: t.snapshots.confirmed.stamp
+        rect
+        pixel_rect
+        sel_start_utf16: cur.sel_start
+        sel_end_utf16: cur.sel_end
+        active: true
+        composing
+    })
+}
+
+/// Convenience query returning `.Some(ImeCandidateRect)` when presented and active.
+pub fn Tree.ime_cursor_rect(t: Tree) -> Option<ImeCandidateRect> {
+    match t.presented_ime_cursor_rect() {
+        .Ok(r) => .Some(r)
+        .Err(_) => .None
+    }
+}
+
+/// Updates active IME preedit against `expected_stamp` without mutating committed
+/// `Tree.value_of(id)` or advancing `Tree.revision()`. Passing empty `text` clears composition.
+pub fn Tree.apply_preedit(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    text: str,
+    cursor_start: u32,
+    cursor_end: u32,
+) -> RoutedInput {
+    if check_displayed_epoch(t, expected_stamp) is .Some(reason) {
+        return .Rejected { reason }
+    }
+    let foc = t.focused()
+    if foc.is_none() || !node_is_field(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), foc) {
+        return .Rejected { reason: .NoTarget }
+    }
+    let .Some(node) = t.snapshots.confirmed.node(foc) else {
+        return .Rejected { reason: .NoTarget }
+    }
+    if node.disabled { return .Rejected { reason: .Disabled } }
+    t.input(.Preedit { text: text.clone(), cursor_start, cursor_end })
+    .Delivered {
+        outcome: RoutedOutcome {
+            stamp: t.snapshots.confirmed.stamp
+            target: .Some(foc)
+            owner: node.owner
+            key_handled: true
+        }
+    }
+}
+
+/// Commits IME text against `expected_stamp`, clearing active preedit and advancing `Tree.revision()`
+/// when the committed value changes.
+pub fn Tree.apply_commit(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    text: str,
+    composed: bool,
+) -> RoutedInput {
+    if check_displayed_epoch(t, expected_stamp) is .Some(reason) {
+        return .Rejected { reason }
+    }
+    let foc = t.focused()
+    if foc.is_none() || !node_is_field(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), foc) {
+        return .Rejected { reason: .NoTarget }
+    }
+    let .Some(node) = t.snapshots.confirmed.node(foc) else {
+        return .Rejected { reason: .NoTarget }
+    }
+    if node.disabled { return .Rejected { reason: .Disabled } }
+    t.input(.Commit { text: text.clone(), composed })
+    .Delivered {
+        outcome: RoutedOutcome {
+            stamp: t.snapshots.confirmed.stamp
+            target: .Some(foc)
+            owner: node.owner
+            key_handled: true
+        }
+    }
+}
+
+/// Cancels active IME preedit without mutating committed value or advancing revision.
+pub fn Tree.cancel_preedit(mut t: Tree) -> bool {
+    if !t.is_composing() { return false }
+    t.input(.Preedit { text: "" })
+    true
+}
+
+/// Routes a keyboard action against `expected_stamp`, ensuring `Escape` cancels active
+/// IME preedit first before collapsing selection or dismissing a modal.
+pub fn Tree.route_text_key(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+) -> RoutedInput {
+    if check_displayed_epoch(t, expected_stamp) is .Some(reason) {
+        return .Rejected { reason }
+    }
+    let (norm_key, norm_mods) = normalize_key(key, mods)
+    if norm_key is .Escape && t.is_composing() {
+        let foc = t.focused()
+        let owner_opt: Option<ui.authority.Owner> = if t.snapshots.confirmed.node(foc) is .Some(n) { n.owner } else { .None }
+        t.input(.Preedit { text: "" })
+        return .Delivered {
+            outcome: RoutedOutcome {
+                stamp: t.snapshots.confirmed.stamp
+                target: if foc.is_none() { .None } else { .Some(foc) }
+                owner: owner_opt
+                key_handled: true
+            }
+        }
+    }
+    t.route_input(expected_stamp, .Key { key: norm_key, mods: norm_mods })
+}
+
+/// Selects grapheme-snapped `[anchor, caret]` inside field `id` at `expected_stamp`.
+pub fn Tree.select_field_range(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    id: ui.Id,
+    anchor: u64,
+    caret: u64,
+) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let .Some(val) = t.value_of(id) else { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    let a = ui.doc.boundary(val, anchor, .Before)
+    let c = ui.doc.boundary(val, caret, .Before)
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Select
+        selection: ui.FieldSelection { anchor: a, caret: c }
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Replaces grapheme-snapped `[anchor, caret]` in field `id` with normalized single-line `text`.
+pub fn Tree.replace_field_range(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    id: ui.Id,
+    anchor: u64,
+    caret: u64,
+    text: str,
+) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let .Some(val) = t.value_of(id) else { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    let lo0 = if anchor < caret { anchor } else { caret }
+    let hi0 = if anchor < caret { caret } else { anchor }
+    let a = ui.doc.boundary(val, lo0, .Before)
+    let b = if hi0 == lo0 { a } else { ui.doc.boundary(val, hi0, .After) }
+    let sel = if anchor <= caret {
+        ui.FieldSelection { anchor: a, caret: b }
+    } else {
+        ui.FieldSelection { anchor: b, caret: a }
+    }
+    let clean = ui.field_single_line(text)
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Type
+        selection: sel
+        text: move clean
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Pastes normalized single-line `text` into the focused field at `expected_stamp`.
+/// Empty or control-only input returns `false` without erasing any active selection.
+pub fn Tree.paste_text(mut t: Tree, expected_stamp: ui.authority.Stamp, text: str) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let clean = ui.field_single_line(text)
+    if clean.len == 0u64 { return false }
+    let id = t.focused()
+    if id.is_none() { return false }
+    let _ = t.cancel_preedit()
+    let .Some(sel) = t.text_selection(id) else { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Paste
+        selection: ui.FieldSelection { anchor: sel.anchor, caret: sel.caret }
+        text: move clean
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Cuts the active selection of field `id` at `expected_stamp`.
+/// Returns `false` when nothing is selected.
+pub fn Tree.cut_selection(mut t: Tree, expected_stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let .Some(sel) = t.text_selection(id) else { return false }
+    if sel.anchor == sel.caret { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Cut
+        selection: ui.FieldSelection { anchor: sel.anchor, caret: sel.caret }
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Undoes one committed edit step on field `id` at `expected_stamp`.
+pub fn Tree.undo_field(mut t: Tree, expected_stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let _ = t.cancel_preedit()
+    let .Some(sel) = t.text_selection(id) else { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Undo
+        selection: ui.FieldSelection { anchor: sel.anchor, caret: sel.caret }
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Redoes one undone edit step on field `id` at `expected_stamp`.
+pub fn Tree.redo_field(mut t: Tree, expected_stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    if check_displayed_epoch(t, expected_stamp) is .Some(_) { return false }
+    let _ = t.cancel_preedit()
+    let .Some(sel) = t.text_selection(id) else { return false }
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(route) = t.field_route(id) else { return false }
+    t.edit_field(pick, ui.FieldChange {
+        operation: .Redo
+        selection: ui.FieldSelection { anchor: sel.anchor, caret: sel.caret }
+        basis: .Some(route.text_rev)
+    })
+}
+
+/// Updates the portable in-scene clipboard buffer without touching host FFI.
+pub fn Tree.set_clipboard_text(mut t: Tree, text: str) {
+    t.scene.clipboard = text.clone()
+    t.scene.clipboard_dirty = false
+}
+
+priv fn collect_spans_nodes(nodes: Vec<Node>, scale: f32, mut out: Vec<(str, f32)>) {
+    for n in nodes {
+        match n.kind {
+            .Text { label } => if label.len > 0u64 { out.push((label.clone(), scale)) }
+            .Button { label, .. } => if label.len > 0u64 { out.push((label.clone(), scale)) }
+            .Field { label, value } => {
+                if label.len > 0u64 { out.push((label.clone(), scale)) }
+                if value.len > 0u64 { out.push((value.clone(), scale)) }
+            }
+            _ => ()
+        }
+        collect_spans_nodes(n.children, scale, mut out)
+        collect_spans_nodes(n.wide_children, scale, mut out)
+    }
+}
+
+/// Collects every text span (plus spliced preedit prefixes) needed to measure a `Tree`
+/// deterministically on a host `TextSystem`.
+pub fn Tree.collect_text_spans(t: Tree) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    let scale = t.model.environment.font_scale
+    collect_spans_nodes(t.model.nodes, scale, mut out)
+    if t.is_composing() {
+        let pre = t.preedit_text()
+        if pre.len > 0u64 {
+            out.push((pre.clone(), scale))
+            if t.preedit_field() is .Some(fid) {
+                if t.value_of(fid) is .Some(val) && t.text_selection(fid) is .Some(sel) {
+                    let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
+                    let hi = if sel.anchor < sel.caret { sel.caret } else { sel.anchor }
+                    let clean_pre = ui.field_single_line(pre)
+                    let comp: str = ""
+                    std.text.reserve(mut comp, lo + clean_pre.len + (val.len - hi))
+                    comp.push(val[0u64..lo])
+                    comp.push(clean_pre)
+                    comp.push(val[hi..val.len])
+                    out.push((comp.clone(), scale))
+                    if lo > 0u64 { out.push((comp[0u64..lo].clone(), scale)) }
+                    let mark_hi = lo + clean_pre.len
+                    if mark_hi <= comp.len { out.push((comp[0u64..mark_hi].clone(), scale)) }
+                    if t.preedit_cursor() is .Some((cs, ce)) {
+                        let c0 = std.num.min<u64>(lo + cs.to_u64(), mark_hi)
+                        let c1 = std.num.min<u64>(lo + ce.to_u64(), mark_hi)
+                        if c0 > 0u64 && c0 <= comp.len { out.push((comp[0u64..c0].clone(), scale)) }
+                        if c1 > 0u64 && c1 <= comp.len { out.push((comp[0u64..c1].clone(), scale)) }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Verifies single-frame coherence between confirmed geometry, IME candidate rect,
+/// selection state, and paint sidecars (`field_paints`, `field_slides`, `field_text`) for `id`.
+pub fn Tree.check_text_coherence(t: Tree, id: ui.Id) -> Result<TextCoherenceReport, GeometryError> {
+    let g = match t.presented_geometry(id) {
+        .Ok(geom) => geom
+        .Err(e) => return .Err(e)
+    }
+    let cand = match t.presented_ime_cursor_rect() {
+        .Ok(c) => c
+        .Err(e) => return .Err(e)
+    }
+    if cand.field != id || cand.stamp != g.stamp { return .Err(.Stale) }
+    let .Some(sel) = t.text_selection(id) else { return .Err(.NotMounted) }
+    // Candidate rect must stay bounded within the field's presented frame.
+    if cand.rect.x < g.rect.x - 0.5 || cand.rect.x + cand.rect.w > g.rect.x + g.rect.w + 0.5
+        || cand.rect.y < g.rect.y - 0.5 || cand.rect.y + cand.rect.h > g.rect.y + g.rect.h + 0.5 {
+        return .Err(.Hidden)
+    }
+    let shown = t.scene.slab.shown
+    let .Some(node_ix) = shown.find(id) else { return .Err(.NotMounted) }
+    let paint_marks: u64 = 0u64
+    for p in shown.field_paints {
+        if p.node.to_u64() == node_ix { paint_marks += 1u64 }
+    }
+    let has_slide = false
+    let slide_dx: f32 = 0.0
+    for s in shown.field_slides {
+        if s.node.to_u64() == node_ix {
+            has_slide = true
+            slide_dx = s.dx
+            break
+        }
+    }
+    let has_preedit_paint = sel.composing
+        && shown.field_preedit_node.to_u64() == node_ix
+        && shown.field_text.len() > 0u64
+    if sel.composing && (!has_preedit_paint || paint_marks == 0u64) {
+        return .Err(.Hidden)
+    }
+    .Ok(TextCoherenceReport {
+        field: id
+        stamp: g.stamp
+        field_rect: g.rect
+        visible_rect: g.visible_rect
+        candidate: cand
+        selection: sel
+        paint_marks
+        has_preedit_paint
+        has_slide
+        slide_dx
+    })
+}
