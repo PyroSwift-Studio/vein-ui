@@ -1,0 +1,333 @@
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -350,9 +350,15 @@
+         const controls = readControls(buffer, nctrl, nnames)
+         for (let i=0; i<controls.length; i++) {
+           const c=controls[i], d=new DataView(buffer,planes.controls.ptr+i*STRIDE.control,STRIDE.control)
+-          if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0 ||
++          const rawSem=BigInt.asUintN(64,e.web_semantic_word(handle,epoch,c.id,0))
++          if(rawSem>4095n)throw Error("Invalid semantic flags")
++          const semBits=Number(rawSem)
++          const choice=[2,4].includes(semBits&255)
++          const choiceFlags=choice?(A11Y_FLAG.selectable|A11Y_FLAG.selected):0
++          if ((choice && (!(c.flags&A11Y_FLAG.selectable)||!!(c.flags&A11Y_FLAG.selected)!==!!(semBits&1024))) ||
++              !c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0 ||
+               ![ROLE.button,ROLE.textField].includes(c.role) || e.web_control_role(handle,epoch,i,c.id)!==c.role ||
+-              (c.flags & ~(A11Y_FLAG.disabled|CTRL_OVERLAY|(c.role===ROLE.textField?A11Y_FLAG.readOnly:0))) ||
++              (c.flags & ~(A11Y_FLAG.disabled|CTRL_OVERLAY|choiceFlags|(c.role===ROLE.textField?A11Y_FLAG.readOnly:0))) ||
+               c.posInSet !== 0 || c.setSize !== 0 ||
+               d.getUint16(A11Y.reserved,true) !== 0 || d.getUint32(A11Y.pad,true) !== 0)
+             throw Error('Invalid control plane')
+@@ -362,7 +368,65 @@
+               throw Error('Invalid field metrics')
+           }
+           seen.add(c.id)
++        }
++        // Only realized control owners can introduce semantic sidecars. The
++        // group/label records they reference are read from this same Tree.
++        const extras=new Map(), controlById=new Map(controls.map(c=>[c.id,c]))
++        const word=(id,i)=>BigInt.asUintN(64,e.web_semantic_word(handle,epoch,id,i))
++        function readSemantic(id,overlay) {
++          const raw=word(id,0)
++          if(raw>4095n)throw Error('Invalid semantic flags')
++          const bits=Number(raw),role=bits&255
++          if (!role) {if(bits)throw Error('Semantic flags without a role');return null}
++          if (bits & (256|512|2048) || ((bits&1024)&&![2,4].includes(role)) || ![1,2,3,4,5,6,11].includes(role)) throw Error('Unqualified composite role')
++          const at=Number(word(id,10)),len=Number(word(id,11))
++          if (!Number.isSafeInteger(at)||!Number.isSafeInteger(len)||at<0||len<0||at+len>nnames) throw Error('Invalid semantic name')
++          const label=decoder.decode(new Uint8Array(buffer,planes.names.ptr+at,len))
++          const sem={id,overlay,role,selected:!!(bits&1024),label,parent:word(id,12),
++            labelledby:word(id,1),description:word(id,2),error:word(id,3),controls:word(id,4),active:word(id,5)}
++          if (sem.error||(sem.controls&&role!==4)||(sem.active&&![1,3].includes(role))) throw Error('Unqualified composite relation')
++          if (role===6) {
++            sem.range=[6,7,8,9].map(n=>word(id,n))
++            const [min,max,value,step]=sem.range
++            if (min>value||value>max||step===0n||max>BigInt(Number.MAX_SAFE_INTEGER)) throw Error('Invalid range semantics')
++          }
++          return sem
++        }
++        function extra(id,overlay,expected) {
++          if (!id) return
++          if (controlById.has(id)) throw Error('Semantic relation aliases a control')
++          const prior=extras.get(id)
++          if (prior) {
++            if(prior.overlay!==overlay||prior.role!==expected) throw Error('Cross-scope semantic relation')
++            return
++          }
++          if (extras.size>=4096) throw Error('Semantic plane capacity')
++          const sem=readSemantic(id,overlay)
++          if(!sem||sem.role!==expected) throw Error('Invalid semantic relation')
++          extras.set(id,sem)
++          if (sem.labelledby) relationLabel(sem.labelledby,overlay)
++          if (sem.description) relationLabel(sem.description,overlay)
+         }
++        function relationLabel(id,overlay) {
++          const c=controlById.get(id)
++          if(c){if(c.overlay!==overlay)throw Error('Cross-scope label');return}
++          extra(id,overlay,11)
++        }
++        for(const c of controls) {
++          const sem=readSemantic(c.id,c.overlay)
++          if (!sem) continue
++          if(c.role!==ROLE.button||![2,4,6].includes(sem.role)) throw Error('Invalid composite control role')
++          c.semantic=sem
++          if (sem.role===2||sem.role===4) extra(sem.parent,c.overlay,sem.role===2?1:3)
++          if(sem.controls)extra(sem.controls,c.overlay,5)
++          if (sem.labelledby) relationLabel(sem.labelledby,c.overlay)
++          if (sem.description) relationLabel(sem.description,c.overlay)
++        }
++        for(const sem of extras.values())if(sem.active) {
++          const c=controlById.get(sem.active)
++          if(!c?.semantic||c.semantic.parent!==sem.id||c.overlay!==sem.overlay||
++             c.flags&A11Y_FLAG.disabled||c.semantic.role!==(sem.role===1?2:4))throw Error('Invalid active semantic option')
++        }
+         const focusField=controls.find(c=>c.id===focus && c.role===ROLE.textField)
+         if (focusField) {
+           const bytes=encoder.encode(focusField.value)
+@@ -452,7 +516,7 @@
+           abi,
+           quit: !!(flags & FLAG_QUIT),
+           selection: [anchor, caret],
+-          controls,
++          controls, semanticExtras:[...extras.values()],
+           surfaces,
+           ring: !!(flags & FLAG_RING),
+           modal: !(flags & FLAG_QUIT) && !!(flags & FLAG_MODAL),
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -267,8 +267,17 @@
+       mix(c.role); mix(c.flags); mix(c.posInSet || 0); mix(c.setSize || 0)
+       mixF32(c.rect[0]); mixF32(c.rect[1]); mixF32(c.rect[2]); mixF32(c.rect[3])
+       if(c.metrics) for(const value of c.metrics) mixF32(value)
++      if(c.semantic) {
++        const sem=c.semantic
++        mix(sem.role);mix(sem.selected?1:0)
++        for(const v of [sem.parent,sem.labelledby,sem.description,sem.controls,...(sem.range??[])]){mix(Number(v&0xffffffffn));mix(Number(v>>32n))}
++      }
+       mixStr(c.name); mixStr(c.value)
+     }
++  }
++  for(const sem of frame.semanticExtras??[]){
++    mix(sem.role);mixStr(sem.label)
++    for(const v of [sem.id,sem.parent,sem.labelledby,sem.description,sem.active]){mix(Number(v&0xffffffffn));mix(Number(v>>32n))}
+   }
+   mix(frame.modal ? 1 : 0)
+   const surfs = frame.surfaces
+@@ -319,6 +328,8 @@
+     const ink=getComputedStyle(n)
+     if (![ink.fontSize,ink.paddingLeft,ink.paddingTop,ink.paddingRight,ink.paddingBottom,ink.lineHeight].every((v,i)=>Math.abs(parseFloat(v)-c.metrics[i])<=.01)) return false
+   }
++  if([2,4].includes(c.semantic?.role)&&(n.role!==(c.semantic.role===2?'option':'tab')||n.getAttribute('aria-selected')!==String(c.semantic.selected)))return false
++  if(c.semantic?.role===6&&(n.role!=='slider'||!['aria-valuemin','aria-valuemax','aria-valuenow'].every((k,i)=>n.getAttribute(k)===String(c.semantic.range[i]))))return false
+   const {rect:bounds,width,height}=measureViewport(surface), rect=n.getBoundingClientRect()
+   if (!(width>0 && height>0)) return false
+   const sx=width/bounds.width, sy=height/bounds.height
+@@ -329,10 +340,44 @@
+ // The DOM is a keyboard and accessibility surface split between base (`#access`) and overlay
+ // (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
+ // controls cross in the middle of a spring.
++let semanticHostSerial=0
+ export function semantics(access, accessOverlay, send, commit, getPointerMode = null, canRoute = () => true) {
+   const containers = accessOverlay ? [access, accessOverlay] : [access]
+   const nodes = new Map()
+-  let projected = new Map()
++  const extras=new Map(), prefix='vein-sem-'+(++semanticHostSerial)+'-'
++  const domId=id=>prefix+id.toString(16).padStart(16,'0')
++  const attr=(n,key,value)=>{if(n.getAttribute(key)!==value)n.setAttribute(key,value)}
++  const setRelation=(n,key,id)=>id?attr(n,key,domId(id)):n.removeAttribute(key)
++  function setSemantic(n,sem) {
++    attr(n,'role',['','listbox','option','tablist','tab','tabpanel','slider'][sem.role])
++    if([2,4].includes(sem.role))attr(n,'aria-selected',String(sem.selected))
++    if(sem.role===6) for(const [i,k] of ['aria-valuemin','aria-valuemax','aria-valuenow'].entries())attr(n,k,String(sem.range[i]))
++    setRelation(n,'aria-labelledby',sem.labelledby);setRelation(n,'aria-describedby',sem.description);setRelation(n,'aria-controls',sem.controls);setRelation(n,'aria-activedescendant',sem.active)
++  }
++  let projected = new Map(), projectedExtras=new Map(), members=new Map()
++  function currentComposite(c,n) {
++    if(!c.semantic)return true
++    const sem=c.semantic, host=c.overlay?accessOverlay:access
++    if(n.id!==domId(c.id))return false
++    const live=(id)=>{
++      const a=nodes.get(id)??extras.get(id)
++      return a&&a.id===domId(id)&&a.isConnected&&a.parentNode===host?a:null
++    }
++    for(const [key,id] of [['aria-labelledby',sem.labelledby],['aria-describedby',sem.description],['aria-controls',sem.controls]]) {
++      if(id ? n.getAttribute(key)!==live(id)?.id : n.hasAttribute(key))return false
++      const related=projectedExtras.get(id)
++      if(related?.role===11&&live(id)?.textContent!==related.label)return false
++      if(related?.role===5&&live(id)?.role!=='tabpanel')return false
++    }
++    if([2,4].includes(sem.role)){
++      const group=live(sem.parent),meta=projectedExtras.get(sem.parent)
++      if(!group||!meta||group.role!==(sem.role===2?'listbox':'tablist')||
++         group.getAttribute('aria-owns')!==(members.get(sem.parent)??[]).map(x=>domId(x.id)).join(' ')||
++         (meta.active&&group.getAttribute('aria-activedescendant')!==live(meta.active)?.id)||
++         (meta.labelledby&&(group.getAttribute('aria-labelledby')!==live(meta.labelledby)?.id || (projectedExtras.get(meta.labelledby)?.role===11&&live(meta.labelledby)?.textContent!==projectedExtras.get(meta.labelledby).label))))return false
++    }
++    return true
++  }
+   const pendingMoves = new Map()
+   const pendingBlurDrops = new Map()
+   const parked = new Set()
+@@ -360,7 +405,7 @@
+     if (document.visibilityState === 'hidden' || !canRoute()) return
+     if (id !== 0n) {
+       const c = projected.get(id), n=nodes.get(id)
+-      if (!c || !matchesControl(c,n,access,accessOverlay) || n.disabled || (modalOpen && !c.overlay)) return
++      if (!c || !matchesControl(c,n,access,accessOverlay) || !currentComposite(c,n) || n.disabled || (modalOpen && !c.overlay)) return
+     }
+     return send(ev.access, kind, Number(id & 0xffffffffn), Number(id >> 32n))
+   }
+@@ -531,7 +576,7 @@
+         commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+       }
+     }
+-    if (!input) b.onclick = () => { if (!destroyed && nodes.get(id) === b && b.isConnected && !b.disabled && !syncing) action(press, id) }
++    if (!input) b.onclick = () => { if (!destroyed && nodes.get(id) === b && b.isConnected && !b.disabled && !syncing && projected.get(id)?.semantic?.role!==6) action(press, id) }
+     nodes.set(id, b)
+     return b
+   }
+@@ -558,11 +603,17 @@
+       const raw = e.target.dataset.id
+       const id = /^[a-f0-9]{16}$/.test(raw) ? BigInt('0x'+raw) : 0n
+       const c = projected.get(id)
+-      if (!c || (id!==lastFocus && e.key!=='Escape' && e.key!=='Tab') || nodes.get(id)!==e.target || !matchesControl(c,e.target,access,accessOverlay) || e.target.disabled || (modalOpen && !c.overlay)) {
++      if (!c || (id!==lastFocus && e.key!=='Escape' && e.key!=='Tab') || nodes.get(id)!==e.target || !matchesControl(c,e.target,access,accessOverlay) || !currentComposite(c,e.target) || e.target.disabled || (modalOpen && !c.overlay)) {
+         e.preventDefault()
+         return
+       }
+     }
++    const targetControl=projected.get(lastFocus)
++    if (targetControl?.semantic?.role===6 && nodes.get(lastFocus)===e.target) {
++      const request={ArrowRight:4,ArrowUp:4,ArrowLeft:5,ArrowDown:5,Home:6,End:7}[e.key]
++      if(request){e.preventDefault();if(!e.repeat)action(request,lastFocus);return}
++      if(e.key===' '||e.key==='Enter'){e.preventDefault();return}
++    }
+     const wasPointer = !!(getPointerMode && getPointerMode())
+     if (isTextTarget(e.target)) {
+       if (e.target.isComposing?.()) {
+@@ -618,6 +669,18 @@
+     try {
+       lastFocus = nextFocus
+       projected = new Map(frame.controls.map(c=>[c.id,c]))
++      projectedExtras=new Map((frame.semanticExtras??[]).map(s=>[s.id,s]))
++      members=new Map()
++      for(const c of frame.controls)if(c.semantic){
++        const id=c.semantic.parent
++        if(!members.has(id))members.set(id,[])
++        members.get(id).push(c)
++      }
++      const roving=new Map()
++      for(const [id,children] of members){
++        const eligible=children.filter(c=>[2,4].includes(c.semantic.role)&&!(c.flags&A11Y_FLAG.disabled))
++        roving.set(id,eligible.find(c=>c.id===frame.focus)??eligible.find(c=>c.semantic.selected)??eligible[0])
++      }
+       const pointerFocus = !!(pointerDown || frame.pointerFocus || (getPointerMode && getPointerMode()))
+       setClass('blood-focus', !!frame.ring && !pointerFocus)
+       if (pointerFocus) setClass('pointer-focus', true)
+@@ -655,7 +718,7 @@
+           b.style.padding=`${top}px ${right}px ${bottom}px ${left}px`
+           b.dir = "auto"; b.syncEditor(c, frame)
+         }
+-        const isPlainButton = !input && c.role !== ROLE.switch
++        const isPlainButton = !input && c.role !== ROLE.switch && !c.semantic
+         if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
+         else b.removeAttribute('aria-pressed')
+         // Only emit aria-expanded="true" on plain buttons: the 6-bit A11Y_FLAG ABI has no EXPANDABLE
+@@ -671,13 +734,25 @@
+           const checked = isMixedSwitch ? 'mixed' : String(!!(c.flags & A11Y_FLAG.checked))
+           if (b.role !== wantRole) b.role = wantRole
+           if (b.ariaChecked !== checked) b.ariaChecked = checked
+-        } else if (b.role) {
++        } else if (b.role && !c.semantic) {
+           b.removeAttribute('role')
+           b.removeAttribute('aria-checked')
+         }
+         const desc = !input && c.value && c.value !== c.name && !isMixedSwitch ? c.value : ''
+         if (desc) b.setAttribute('aria-description', desc)
+         else b.removeAttribute('aria-description')
++        if(c.semantic) {
++          if(b.id!==domId(c.id))b.id=domId(c.id)
++          setSemantic(b,c.semantic)
++          if([2,4].includes(c.semantic.role)){
++            const tabIndex=roving.get(c.semantic.parent)?.id===c.id?0:-1
++            if(b.tabIndex!==tabIndex)b.tabIndex=tabIndex
++          } else b.removeAttribute('tabindex')
++        }
++        else if(b.id===domId(c.id)) {
++          b.removeAttribute('id');b.removeAttribute('tabindex')
++          for(const k of ['aria-selected','aria-valuemin','aria-valuemax','aria-valuenow','aria-labelledby','aria-describedby','aria-controls','aria-activedescendant'])b.removeAttribute(k)
++        }
+         const ref = host.children[idx] ?? null
+         if (b.parentNode === host && (ref === b || b.nextSibling === ref)) {
+           pendingMoves.delete(c.id)
+@@ -702,7 +777,21 @@
+         // DOM target. The next frame can create a fresh owner only.
+         if (isInputElement(b)) { b.readOnly = true; b.cancelComposition?.(false) }
+         dropNode(id, b)
++      }
++      const liveExtras=new Set()
++      for(const sem of frame.semanticExtras??[]) {
++        liveExtras.add(sem.id)
++        let n=extras.get(sem.id)
++        if(!n){n=document.createElement('span');n.className='blood-ui-sr-only';n.dataset.semanticAux='1';n.id=domId(sem.id);extras.set(sem.id,n)}
++        if(sem.role===11){if(n.textContent!==sem.label)n.textContent=sem.label}
++        else {
++          attr(n,'aria-label',sem.label);setSemantic(n,sem)
++          attr(n,'aria-owns',(members.get(sem.id)??[]).map(c=>domId(c.id)).join(' '))
++        }
++        const host=sem.overlay&&accessOverlay?accessOverlay:access
++        if(n.parentNode!==host)host.append(n)
+       }
++      for(const [id,n] of extras)if(!liveExtras.has(id)){n.remove();extras.delete(id)}
+       const activeStillComposing = !!(activeWasInAccess && active.isComposing?.())
+       const wantModal = !!(frame.modal && accessOverlay)
+       let modalJustOpened = false
+@@ -814,6 +903,8 @@
+     parked.clear()
+     pendingMoves.clear()
+     nodes.clear()
++    for(const n of extras.values())n.remove()
++    extras.clear()
+   }
+   return sync
+ }
+@@ -919,14 +1010,37 @@
+         // Verify the semantic DOM actually committed the same raw button
+         // geometry/identity, rather than merely assuming sync returned.
+         const expected = [...frame.controls.filter(c=>!c.overlay), ...frame.controls.filter(c=>c.overlay)]
+-        const committed = [...access.children, ...accessOverlay.children]
++        const committed = [...access.children, ...accessOverlay.children].filter(n=>!n.dataset.semanticAux)
+         if (committed.length !== expected.length) throw Error('Incomplete semantic commit')
+         if (frame.modal && (!access.inert || accessOverlay.getAttribute('aria-modal')!=='true' ||
+             expected.some(c=>!c.overlay))) throw Error('Modal projection exposes a background route')
++        const semanticAux=[...access.children,...accessOverlay.children].filter(n=>n.dataset.semanticAux)
++        if(semanticAux.length!==(frame.semanticExtras?.length??0))throw Error('Incomplete composite commit')
++        const semanticMap=[access,accessOverlay].map(host=>new Map([...host.children].filter(n=>n.id.startsWith('vein-sem-')).map(n=>[n.id.slice(-16),n])))
++        const findSemantic=(id,overlay)=>semanticMap[overlay?1:0].get(id.toString(16).padStart(16,'0'))
++        const groupMembers=new Map()
++        for(const c of expected)if(c.semantic){
++          const key=c.semantic.parent
++          if(!groupMembers.has(key))groupMembers.set(key,[])
++          groupMembers.get(key).push(c)
++        }
++        for(const sem of frame.semanticExtras??[]) {
++          const n=findSemantic(sem.id,sem.overlay)
++          if(!n||!n.dataset.semanticAux)throw Error('Missing semantic relation target')
++          if(sem.role===11&&n.textContent!==sem.label)throw Error('Wrong semantic label')
++          if([1,3,5].includes(sem.role)&&(n.role!==['','listbox','','tablist','','tabpanel'][sem.role]||n.getAttribute('aria-owns')!==(groupMembers.get(sem.id)??[]).map(c=>findSemantic(c.id,c.overlay)?.id).join(' ')))throw Error('Wrong semantic owner group')
++          for(const [k,id] of [['aria-labelledby',sem.labelledby],['aria-describedby',sem.description],['aria-activedescendant',sem.active]])if(id&&n.getAttribute(k)!==findSemantic(id,sem.overlay)?.id)throw Error('Wrong semantic group relation')
++        }
++        for(const c of expected)if(c.semantic){
++          const n=findSemantic(c.id,c.overlay)
++          for(const [k,id] of [['aria-labelledby',c.semantic.labelledby],['aria-describedby',c.semantic.description],['aria-controls',c.semantic.controls]])if(id&&n?.getAttribute(k)!==findSemantic(id,c.overlay)?.id)throw Error('Wrong semantic control relation')
++        }
+         for (let i=0; i<expected.length; i++) {
+           const c=expected[i], n=committed[i]
+           if (!matchesControl(c,n,access,accessOverlay) ||
+-              (c.role===ROLE.textField && !n.isComposing?.() && n.value!==c.value))
++              (c.role===ROLE.textField && !n.isComposing?.() && n.value!==c.value) ||
++              ([2,4].includes(c.semantic?.role) && (n.role!==(c.semantic.role===2?'option':'tab')||n.getAttribute('aria-selected')!==String(c.semantic.selected))) ||
++              (c.semantic?.role===6 && (n.role!=='slider'||n.getAttribute('aria-valuenow')!==String(c.semantic.range[2]))))
+             throw Error('Semantic commit differs from exact frame')
+         }
+       } finally { composing = false }
