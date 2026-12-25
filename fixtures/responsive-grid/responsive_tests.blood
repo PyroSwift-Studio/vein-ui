@@ -331,3 +331,40 @@ test "adaptive removal retires anchored portal route in the same Scene" {
     assert next.target.owner.gen != old.target.owner.gen
     assert t.revision() == 1u64
 }
+test "named width with explicit zero clamps and fixed overflow remains actual width" {
+    let t = vein_ui_engine.Tree.open(48, 500.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let p = panel("pa", .Fixed(580.0))
+    p.layout.min_w = 0.0
+    p.flow = .Some(ui.FlowOptions { bounds: ui.LayoutOptions { max_w: 0 } })
+    p.children[1].kind = .Responsive { container: "pane", min_width: 1.0 }
+    t.commit_nodes(0u64, [move p], mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let id = vein_ui_engine.group_id("pa")
+    let .Some(rect) = t.rect_of(id) else { assert false; return }
+    assert rect.w == 0.0
+    assert t.control(id.child("adaptive").child("expanded")) is .None
+}
+
+test "nested oversized percentages choose branch from same sanitized allocated width" {
+    let t = vein_ui_engine.Tree.open(48, 500.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let p = panel("pa", .Fill)
+    p.flow = .Some(ui.FlowOptions { percent_w: .Some(1000000.0) })
+    let wrapped = move p
+    for i in 0u64..5u64 {
+        wrapped = vein_ui_engine.Node { key: "outer", kind: .Column, layout: ui.Box { w: .Fill },
+            flow: .Some(ui.FlowOptions { percent_w: .Some(1000000.0) }), children: [move wrapped] }
+    }
+    t.commit_nodes(0u64, [move wrapped], mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let id = vein_ui_engine.group_id("outer")
+    for i in 0u64..4u64 { id = id.child("outer") }
+    id = id.child("pa")
+    let .Some(r) = t.rect_of(id) else { assert false; return }
+    assert r.w >= 500.0
+    assert t.control(id.child("adaptive").child("compact")) is .None
+    assert t.control(id.child("adaptive").child("expanded")) is .Some(_)
+}

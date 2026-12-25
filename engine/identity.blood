@@ -113,7 +113,10 @@ priv fn definite_width(n: Node, space: WidthSpace) -> Option<f32> {
             .Hug => return .None
         }
     }
-    if !std.f32.is_finite(w) { return .None }
+    // Match Blood's percent_len and clamp_axis normalization at every
+    // ancestor. Large finite widths saturate per step; invalid dimensions
+    // become zero, rather than turning a valid constrained query unknown.
+    w = ui.nonneg_f32(w)
     if box.max_w > 0.0 { w = std.num.min<f32>(w, box.max_w) }
     w = std.num.max<f32>(w, box.min_w)
     if flow is .Some(o) {
@@ -127,7 +130,7 @@ priv fn horizontal_pad(n: Node) -> f32 {
     if n.layout.pad.specified { n.layout.pad.left + n.layout.pad.right } else { 0.0 }
 }
 priv fn content_width(n: Node, width: Option<f32>) -> Option<f32> {
-    if width is .Some(w) { .Some(std.num.max<f32>(0.0, w - horizontal_pad(n))) } else { .None }
+    if width is .Some(w) { .Some(ui.nonneg_f32(w - horizontal_pad(n))) } else { .None }
 }
 
 priv fn child_width_space(n: Node, width: Option<f32>) -> WidthSpace {
@@ -291,7 +294,7 @@ priv fn draw_model(m: Model, mut v: ui.View<Message>) {
         v.col(CONTENT_KEY, ui.Box.fill()) { mut v =>
             let names: Vec<NamedWidth> = []
             for n in m.nodes {
-                if !(n.kind is .Portal { .. }) { draw_node(n, .Cross { room: .Some(v.vp().w) }, mut names, mut v) }
+                if !(n.kind is .Portal { .. }) { draw_node(n, .Cross { room: .Some(ui.nonneg_f32(v.vp().w)) }, mut names, mut v) }
             }
         }
         for n in m.nodes { if n.kind is .Portal { spec } { draw_portal(n, spec, mut v) } }
