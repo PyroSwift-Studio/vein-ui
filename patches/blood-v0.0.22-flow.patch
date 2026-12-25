@@ -83,9 +83,9 @@
      let c0 = j + 1
      match kind {
 +        ui.engine.Kind.Row { align } if row_wrap(decl, j) => {
-+            let (_, line_h, up) = flow_line_cross(decl, heights, laid, c0, end, align)
++            let (_, line_h, up) = flow_line_cross(decl, heights, laid, j, c0, end, align, .Some(inner))
 +            if align == .Baseline { pt + up } else {
-+                let ch = clamp_h(decl, c0, across_len(heights[c0], line_h, laid.nat[c0].h))
++                let ch = flow_cross_height(decl, heights, laid, j, c0, align, .Some(inner), .Some(line_h))
 +                let off = match align { .Center => (line_h - ch) / 2.0, .End => line_h - ch, _ => 0.0 }
 +                pt + off + resolved_base_at(decl, heights, laid, c0, ch, true)
 +            }
@@ -217,10 +217,23 @@
  }
  
  @budget(max_heap_allocs: 0)
-@@ -584,6 +687,229 @@
+@@ -581,9 +684,258 @@
+ @budget(max_heap_allocs: 0)
+ priv fn text_wraps(decl: ui.engine.Decl, width: ui.Sizing, laid: ui.engine.Laid, i: u64, assigned_w: f32) -> bool {
+     let (_, max_w) = effective_bounds_axis(decl, i, true)
++    let padding = pad_x(pad_of(decl, i))
++    // Min-content and opt-in bounds can lower nat.w before the width-down
++    // pass. Equality of assigned_w and that reduced nat.w is not evidence
++    // that the full text fit. Compare the actual measured extent in this case.
++    let reduced = if flow_at(decl, i) is .Some(o) {
++        (o.intrinsic_w == .MinContent || o.bounds.max_w != ui.LAYOUT_UNBOUNDED)
++            && assigned_w < laid.line[i] + padding
++    } else { false }
      decl.styles[decl.style[i].to_u64()].text_trim != ui.TextTrim.Cap
-         && !unnarrowed_w(width, assigned_w, laid.nat[i].w, max_w)
-         && ui.nonneg_f32(assigned_w - pad_x(pad_of(decl, i))) < laid.line[i]
+-        && !unnarrowed_w(width, assigned_w, laid.nat[i].w, max_w)
+-        && ui.nonneg_f32(assigned_w - pad_x(pad_of(decl, i))) < laid.line[i]
++        && (reduced || !unnarrowed_w(width, assigned_w, laid.nat[i].w, max_w))
++        && ui.nonneg_f32(assigned_w - padding) < laid.line[i]
 +}
 +
 +/// A content-dependent Hug ancestor is indefinite even though it has a provisional rectangle.
@@ -427,16 +440,34 @@
 +    place_flow_line(decl, sizes, i, room, origin, mut items, first, items.len(), line, true, mut laid)
 +}
 +
++/// A wrapped child's final cross height is shared by measurement and placement.
++/// Percentages resolve against known parent content height (never line height).
++/// Baseline alignment preserves intrinsic cross height for Fill children, rather
++/// than feeding stretch back into the ascent/descent calculation.
++@budget(max_heap_allocs: 0)
++priv fn flow_cross_height(decl: Decl, heights: Vec<ui.Sizing>, laid: Laid, parent: u64, child: u64,
++    align: ui.Align, room: Option<f32>, line_h: Option<f32>) -> f32 {
++    if room is .Some(h) {
++        if percent_len(decl, heights, parent, child, h, false) is .Some(v) { return clamp_h(decl, child, v) }
++    }
++    let natural = laid.nat[child].h
++    if line_h is .Some(h) {
++        if align != .Baseline { return clamp_h(decl, child, across_len(heights[child], h, natural)) }
++    }
++    clamp_h(decl, child, natural)
++}
++
++
 +/// Cross-axis metrics of the exact line membership assigned in the width pass.
 +@budget(max_heap_allocs: 0)
-+priv fn flow_line_cross(decl: Decl, heights: Vec<ui.Sizing>, laid: Laid, first: u64, end: u64, align: ui.Align) -> (u64, f32, f32) {
++priv fn flow_line_cross(decl: Decl, heights: Vec<ui.Sizing>, laid: Laid, parent: u64, first: u64, end: u64, align: ui.Align, room: Option<f32>) -> (u64, f32, f32) {
 +    let line = laid.flow_line[first]
 +    let up: f32 = 0.0
 +    let down: f32 = 0.0
 +    let tall: f32 = 0.0
 +    let next = loop (j: u64 = first) {
 +        if j >= end || laid.flow_line[j] != line { break j }
-+        let h = laid.nat[j].h
++        let h = flow_cross_height(decl, heights, laid, parent, j, align, room, .None)
 +        let base = if align == .Baseline { resolved_base_at(decl, heights, laid, j, h, true) } else { laid.base[j] }
 +        up = more(up, base)
 +        down = more(down, h - base)
@@ -447,7 +478,7 @@
  }
  
  /// Pass 1 down: node `i` has its width; text narrower than its line wraps (the second probe),
-@@ -608,6 +934,10 @@
+@@ -608,6 +960,10 @@
              }
          }
          ui.engine.Kind.Row { align: _ } => {
@@ -458,7 +489,7 @@
              let fixed_total: f32 = 0.0
              let hug_wanted: f32 = 0.0
              let fill_nat: f32 = 0.0
-@@ -792,7 +1122,8 @@
+@@ -792,7 +1148,8 @@
      let end = decl.end[i].to_u64()
      loop (j: u64 = i + 1) {
          if j >= end { break () } else {
@@ -468,7 +499,7 @@
              let off = match align {
                  ui.Align.Center => (room - cw) / 2.0
                  ui.Align.End => room - cw
-@@ -832,7 +1163,22 @@
+@@ -832,7 +1189,29 @@
      let pad = pad_of(decl, i)
      let py = pad_y(pad)
      let natural = match decl.kind[i] {
@@ -478,11 +509,18 @@
 +            return
 +        }
 +        ui.engine.Kind.Row { align } if row_wrap(decl, i) => {
++            // A fixed/root cross extent is already known on the upward sweep.
++            // Other extents are content-dependent until the height-down sweep.
++            let room: Option<f32> = if i == 0u64 {
++                .Some(ui.nonneg_f32(clamp_h(decl, i, laid.target[i].h) - py))
++            } else if heights[i] is .Fixed { pt } {
++                .Some(ui.nonneg_f32(clamp_h(decl, i, pt) - py))
++            } else { .None }
 +            let total: f32 = 0.0
 +            let lines: u64 = 0u64
 +            loop (j: u64 = i + 1) {
 +                if j >= end { break () }
-+                let (next, h, _) = flow_line_cross(decl, heights, laid, j, end, align)
++                let (next, h, _) = flow_line_cross(decl, heights, laid, i, j, end, align, room)
 +                total += h
 +                lines += 1u64
 +                continue(next)
@@ -492,7 +530,7 @@
          ui.engine.Kind.Row { align } => {
              let up: f32 = 0.0
              let down: f32 = 0.0
-@@ -873,7 +1219,7 @@
+@@ -873,7 +1252,7 @@
          }
          ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } => content_h(decl, i, laid.nat)
      }
@@ -501,7 +539,7 @@
      laid.nat[i].h = h
      laid.base[i] = if end > i + 1 { resolved_base_at(decl, heights, laid, i, h, false) } else { ui.nonneg_f32(pad.top) }
  }
-@@ -912,7 +1258,10 @@
+@@ -912,7 +1291,10 @@
      let inner_h = ui.nonneg_f32(r.h - pad_y(pad))
      let y0 = r.y + ui.nonneg_f32(pad.top)
      match decl.kind[i] {
@@ -513,7 +551,7 @@
          ui.engine.Kind.Scroll => {
              let (sy0, view_h) = inset_span(r.y, r.h, border_w_of(decl, i))
              stack_h(decl, heights, i, mut laid, sy0 + ui.nonneg_f32(pad.top), ui.nonneg_f32(view_h - pad_y(pad)), true, ui.Justify.Start)
-@@ -953,11 +1302,32 @@
+@@ -953,11 +1335,32 @@
                  }
              }
          }
@@ -521,10 +559,10 @@
 +            let y = y0
 +            loop (first: u64 = i + 1) {
 +                if first >= end { break () }
-+                let (next, line_h, base) = flow_line_cross(decl, heights, laid, first, end, align)
++                let (next, line_h, base) = flow_line_cross(decl, heights, laid, i, first, end, align, .Some(inner_h))
 +                loop (j: u64 = first) {
 +                    if j >= next { break () }
-+                    let h = clamp_h(decl, j, match percent_len(decl, heights, i, j, inner_h, false) { .Some(v) => v, .None => across_len(heights[j], line_h, laid.nat[j].h) })
++                    let h = flow_cross_height(decl, heights, laid, i, j, align, .Some(inner_h), .Some(line_h))
 +                    laid.target[j].h = h
 +                    laid.target[j].y = match align {
 +                        .Start => y
@@ -547,7 +585,7 @@
                  laid.target[j].h = h
                  laid.target[j].y = match align {
                      ui.Align.Start => y0
-@@ -972,7 +1342,7 @@
+@@ -972,7 +1375,7 @@
              loop (j: u64 = i + 1) {
                  if j >= end { break () } else {
                      laid.target[j].y = y0
@@ -556,7 +594,7 @@
                      continue(decl.end[j].to_u64())
                  }
              }
-@@ -1103,11 +1473,13 @@
+@@ -1103,11 +1506,13 @@
  /// Phase 2: widths up and down, then heights up and down, from the viewport. Reads `decl`,
  /// writes only `laid`.
  pub fn place<T: ui.engine.TextSystem>(decl: ui.engine.Decl, vw: f32, vh: f32, t: T, mut laid: ui.engine.Laid) {
@@ -570,7 +608,18 @@
      provide { LiveHostText(text) } { place_with(decl, vw, vh, NoText {}, mut laid) }
  }
  
-@@ -1136,6 +1508,22 @@
+@@ -1125,9 +1530,9 @@
+ 
+ /// The scheduler and native live resize take exactly the same input path.
+ /// No length copies or per-cell override lookups on an ordinary layout.
+-@budget(max_heap_allocs: 0)
+ pub fn place_frame<T: TextSystem>(d: Decl, vw: f32, vh: f32, text: T,
+     motion: Tracks, now: u64, mut sizes: SizeInputs, mut laid: Laid) {
++    reserve_flow(d, mut laid)
+     provide { NoHostText } { place_frame_with(d, vw, vh, text, motion, now, mut sizes, mut laid) }
+ }
+ 
+@@ -1136,6 +1541,22 @@
  fn place_frame_host_text(d: Decl, vw: f32, vh: f32, text: HostText,
      motion: Tracks, now: u64, mut sizes: SizeInputs, mut laid: Laid) needs { ui.WindowHost } {
      provide { LiveHostText(text) } { place_frame_with(d, vw, vh, NoText {}, motion, now, mut sizes, mut laid) }
@@ -593,7 +642,7 @@
  }
  
  fn init_axes(decl: Decl, mut laid: Laid) {
-@@ -1148,6 +1536,16 @@
+@@ -1148,6 +1569,16 @@
      laid.cap.clear()
      laid.line_h.clear()
      laid.track_w.clear()
