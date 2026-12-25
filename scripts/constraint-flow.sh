@@ -46,5 +46,5 @@ for file in fixtures/constraint-flow/flow_tests.blood fixtures/identity/identity
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* scripts/stage-constraint-flow.sh scripts/constraint-flow.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* scripts/stage-constraint-flow.sh scripts/constraint-flow.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

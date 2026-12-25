@@ -46,5 +46,5 @@ for file in fixtures/responsive-grid/responsive_tests.blood fixtures/constraint-
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/responsive-grid/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-planned-grid* patches/blood-v0.0.22-anchors* fixtures/anchored-overlays/*.blood scripts/stage-overlay-anchors.sh scripts/stage-constraint-flow.sh scripts/stage-planned-grid.sh scripts/responsive-grid.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/responsive-grid/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-planned-grid* patches/blood-v0.0.22-anchors* fixtures/anchored-overlays/*.blood scripts/stage-overlay-anchors.sh scripts/stage-constraint-flow.sh scripts/stage-planned-grid.sh scripts/responsive-grid.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

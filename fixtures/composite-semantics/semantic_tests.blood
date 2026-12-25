@@ -171,3 +171,45 @@ test "modal exposes only admitted semantics and Escape honors composing field" {
  assert t.focused() == range
  assert !t.semantic_request(pick, .Activate)
 }
+
+test "responsive composite branches keep exact admitted relation and retire replaced controls" {
+ let t = vein_ui_engine.Tree.open(32, 320.0, 200.0)
+ defer vein_ui_engine.Tree.close(move t)
+ let shell = ui.FakeShell {}
+ let list = vein_ui_engine.group_id("pane").child("list")
+ let compact = list.child("compact")
+ let wide1 = list.child("wide1")
+ let wide2 = list.child("wide2")
+ t.commit_nodes(0u64, [vein_ui_engine.Node { key: "pane", kind: .Column, container_name: .Some("pane"), children: [
+   vein_ui_engine.Node { key: "list", kind: .Responsive { container: "pane", min_width: 500.0 }, semantics: .Some(ui.CompositeSem { role: .ListBox, active: compact }),
+      children: [vein_ui_engine.Node { key: "compact", kind: .Button { label: "Compact", action: 10u64 }, semantics: .Some(ui.CompositeSem { role: .Option, selected: true }), layout: ui.Box.fixed(100.0, 25.0) }],
+      wide_children: [
+       vein_ui_engine.Node { key: "wide1", kind: .Button { label: "Expanded 1", action: 11u64 }, semantics: .Some(ui.CompositeSem { role: .Option }), layout: ui.Box.fixed(100.0, 25.0) },
+       vein_ui_engine.Node { key: "wide2", kind: .Button { label: "Expanded 2", action: 12u64 }, semantics: .Some(ui.CompositeSem { role: .Option, selected: true }), layout: ui.Box.fixed(100.0, 25.0) }
+      ]
+   }
+ ] }], mut shell, ui.OutlineText {})?
+ confirm(mut t, 1)
+ let .Some(cs) = t.displayed_composite(list) else { assert false; return }
+ assert cs.active == compact
+ let .Some(old) = t.control(compact) else { assert false; return }
+ t.input(.Resize { width: 501.0, height: 200.0 })
+ let _ = t.step_frame(mut shell, ui.OutlineText {})
+ assert t.displayed_composite(list) is .None
+ confirm(mut t, 2)
+ assert !t.semantic_request(old, .Activate)
+ let .Some(ws) = t.displayed_composite(list) else { assert false; return }
+ assert ws.active.is_none()
+ t.input(.Focus { id: wide1 })
+ t.input(.Key { key: .Down })
+ assert t.focused() == wide2
+ t.input(.Key { key: .Enter })
+ assert t.take_semantic_action() == .Some(vein_ui_engine.SemanticAction.Select { id: wide2, action: 12u64 })
+ assert t.revision() == 1u64
+ t.input(.Resize { width: 320.0, height: 200.0 })
+ let _ = t.step_frame(mut shell, ui.OutlineText {})
+ confirm(mut t, 3)
+ let .Some(restored) = t.displayed_composite(list) else { assert false; return }
+ assert restored.active == compact
+ assert !t.semantic_request(old, .Activate)
+}
