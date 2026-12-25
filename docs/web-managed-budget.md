@@ -19,8 +19,13 @@ focus. The named listbox and realized Option ownership must be observable
 through actual browser AX; its native row-seat ancestor and stable 64-bit
 identity must agree with the retained Tree. Logical row positions include
 section headers, so the first tracer does not misrepresent them as ARIA
-option ordinals. Scroll pointer scope must be within
-list; preserve keyed anchor through font epoch and resize. Zero additional
+option ordinals. Scroll pointer scope must be within the exact list
+rectangle. Check the original partially clipped option at the actual
+delivered browser wire coordinates, plus immediately inside the viewport.
+Preserve keyed anchor and cancel a real pending request on theme/motion,
+DPR, CSS resize and actual hidden-tab transitions; the emulated DPR may
+need a resize notification injection, which must be reported, not assumed
+to be a physical monitor change. Zero additional
 browser steps while settled idle. Capture cold ready and action-to-composed
 latencies, Wasm memory sizes and projected counts; report measurements, not
 physical presentation or native #20 budgets. Conservative browser qualification
@@ -28,7 +33,10 @@ slice envelope: cold composition <=30 s (compiler excluded); <=200ms action to
 new DOM observation at p95 over 20 local scroll steps; <=256MiB Wasm linear
 memory peak; no >16MiB further growth during those steps after initial mount.
 These are local tracer pass/fail budgets, not a product performance promise.
-Browser lanes: Chromium actual Canvas2D and non-fallback WebGPU; emulator
-viewport/DPR and touch are not physical devices. Full dashboard composite,
-other browser engines, native physical assistive technology and phone tests
-remain #71 open and #56 independent.
+Browser lanes: Chromium actual Canvas2D and non-fallback WebGPU; emulated
+viewport/DPR are not physical devices. The managed collection's direct
+mobile touch, Home/End/typeahead, full dashboard editor/modal/alert
+combination, other browser engines, native physical AT and phone tests
+remain unqualified. #71 stays open; #56 native exam is independent. The
+additional keyboard and clipped-edge functional regressions do not change
+the originally frozen resource/latency envelopes.

@@ -355,6 +355,8 @@ test "named virtual listbox binds actual label and realized keyboard owner" {
     let .Some(sem) = t.displayed_composite(l.mounted_id()) else { assert false; return }
     assert sem.role == .ListBox && sem.label == label
     assert l.complete_request(mut t)
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    if t.prepared_stamp() is .Some(_) { confirm(mut t, 2u64) }
     assert l.focused_key(t) == .Some(102u64)
     assert l.selection() is .None && t.take_action() is .None
 }

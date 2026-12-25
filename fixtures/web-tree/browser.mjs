@@ -62,7 +62,7 @@ try {
   if (["semantics","semantics-gpu"].includes(lane)) {
     await checkSemantics({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
   } else if (["managed","managed-gpu"].includes(lane)) {
-    await checkManaged({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane})
+    await checkManaged({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
   } else if (["editor","editor-gpu"].includes(lane)) {
     await checkEditor({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
   } else if (["asset-host","asset-host-gpu"].includes(lane)) {

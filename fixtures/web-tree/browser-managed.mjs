@@ -4,7 +4,7 @@ import {performance} from 'node:perf_hooks'
 
 // Instrument only the genuine browser-consumed Wasm instance. All requests and
 // scrolling below enter the normal host on exact composed receipts.
-export async function checkManaged({cdp,evaluate,until,url,lane}) {
+export async function checkManaged({cdp,evaluate,until,url,lane,target}) {
   await cdp('Page.enable')
   await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`
     const instantiate=WebAssembly.instantiate.bind(WebAssembly)
@@ -87,10 +87,85 @@ export async function checkManaged({cdp,evaluate,until,url,lane}) {
   const changed=await snapshot()
   assert.equal(changed.words[2],requested.words[2],'keyed anchor survives environment')
   await click('Complete request');const canceled=await waitWord(5,4);assert.equal(canceled.words[4],0)
+  // Real responsive/backing and visibility events invalidate an actual
+  // pending collection request, not a fake pending-request stand-in.
+  async function pending(){
+    await click('Request record 55555');return waitWord(5,1)
+  }
+  let request=await pending()
+  await cdp('Emulation.setDeviceMetricsOverride',{width:900,height:1000,deviceScaleFactor:2,mobile:false})
+  await delay(150)
+  // CDP changes actual browser DPR but may omit the OS monitor notification.
+  const dprNotified=(await snapshot()).receipts>request.receipts
+  if(!dprNotified)await evaluate("window.dispatchEvent(new Event('resize'))")
+  await until(async()=>{const s=await snapshot();return s?.receipts>request.receipts&&s.counter.includes('at rest')},'DPR composed')
+  assert.equal(await evaluate('devicePixelRatio'),2)
+  const backing=await evaluate("(()=>{const s=document.querySelector('#surface');return {css:s.getBoundingClientRect().width,pixels:document.querySelector('#back').width}})()")
+  assert.equal(backing.pixels,Math.round(backing.css*2))
+  assert.equal((await snapshot()).words[2],request.words[2])
+  await click('Complete request');assert.equal((await waitWord(5,4)).words[4],0)
+  const beforeDprRestore=await snapshot()
+  await cdp('Emulation.setDeviceMetricsOverride',{width:900,height:1000,deviceScaleFactor:1,mobile:false})
+  await delay(150)
+  if((await snapshot()).receipts===beforeDprRestore.receipts)await evaluate("window.dispatchEvent(new Event('resize'))")
+  await until(async()=>{const s=await snapshot();return s?.receipts>beforeDprRestore.receipts&&s.counter.includes('at rest')},'DPR restore composed')
+  request=await pending()
+  await evaluate("window.widthBefore=document.querySelector('#surface').style.width;document.querySelector('#surface').style.width='432px'")
+  await until(async()=>{const s=await snapshot();return s?.receipts>request.receipts&&s.counter.includes('at rest')},'actual CSS resize composed')
+  assert.equal((await snapshot()).words[2],request.words[2])
+  await click('Complete request');assert.equal((await waitWord(5,4)).words[4],0)
+  const beforeCssRestore=await snapshot()
+  await evaluate("document.querySelector('#surface').style.width=window.widthBefore")
+  await until(async()=>{const s=await snapshot();return s?.receipts>beforeCssRestore.receipts&&s.counter.includes('at rest')},'CSS restore composed')
+  request=await pending()
+  assert.ok(await evaluate("!!(window.hiddenComplete=[...document.querySelectorAll('#access button')].find(n=>n.ariaLabel==='Complete request'))"))
+  const hiddenTab=await cdp('Target.createTarget',{url:'about:blank',background:false})
+  await cdp('Target.activateTarget',{targetId:hiddenTab.targetId})
+  try{
+    await until(()=>evaluate("document.visibilityState==='hidden'&&document.querySelector('#counter').textContent.includes('suspended')"),'real managed tab hidden')
+    const hidden=await snapshot()
+    await evaluate('window.hiddenComplete.click()')
+    await delay(200)
+    assert.equal((await snapshot()).steps,hidden.steps,'hidden pending action denied and no frame polling')
+    assert.equal((await snapshot()).words[4],0)
+  }finally{
+    await cdp('Target.activateTarget',{targetId:target});await cdp('Target.closeTarget',{targetId:hiddenTab.targetId})
+  }
+  await ready()
+  assert.equal((await snapshot()).words[2],request.words[2])
+  await click('Complete request');assert.equal((await waitWord(5,4)).words[4],0)
+  const cancellationWitness={themeMotion:true,dpr:{...backing,emulatedDpr:2,notificationInjected:!dprNotified},cssResize:true,actualHiddenTab:true,anchor:request.words[2],selection:0}
   await click('Request record 55555');await waitWord(5,1)
   await click('Complete request');const selected=await waitWord(5,3);assert.equal(selected.words[4],55555)
   await click('Measure realized rows')
   await until(async()=>{const s=await snapshot();return s?.words[6]>0&&s.counter.includes('at rest')},'measured displayed rows')
+  // Measure the previous first-option edge case, not just an easy center.
+  // It can be clipped to a 1/64pt sliver; the real delivered clientY may
+  // quantize outside the list. Record and compare actual host wire coords.
+  await evaluate(`window.wheelEdge=[];const surface=document.querySelector('#surface');surface.addEventListener('wheel',e=>{const b=surface.getBoundingClientRect(),h=Math.round(b.height*16)/16;
+    wheelEdge.push({clientY:e.clientY,surfaceTop:b.top,mappedY:Math.round(16*(e.clientY-b.top)*h/b.height),listTop:managedWitness.word(10),listHeight:managedWitness.word(12)})},{capture:true})`)
+  const edgeBefore=await snapshot()
+  const edge=await evaluate(`(()=>{const rows=[...document.querySelectorAll('#access [role=option]')],r=rows[0].getBoundingClientRect();return {name:rows[0].ariaLabel,x:r.x+r.width/2,y:r.y+r.height/2,h:r.height,scroll:scrollY}})()`)
+  await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:edge.x,y:edge.y})
+  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:edge.x,y:edge.y,deltaX:0,deltaY:96})
+  const delivered=await until(()=>evaluate('window.wheelEdge.at(-1)??null'),'first clipped option actual wheel delivery')
+  const inList=delivered.mappedY>=delivered.listTop&&delivered.mappedY<delivered.listTop+delivered.listHeight
+  if(inList)await until(async()=>{const s=await snapshot();return s?.words[2]>edgeBefore.words[2]&&s.counter.includes('at rest')},'actual in-viewport clipped option wheel')
+  else{await delay(200);assert.equal((await snapshot()).words[2],edgeBefore.words[2],'actual outside wire coordinate cannot scroll managed list')}
+  const edgeAfter=await snapshot()
+  await evaluate('scrollTo(0,'+edge.scroll+')')
+  await ready()
+  // A physically addressable point immediately inside the same list top must
+  // route the wheel regardless of the subpixel clipped previous option.
+  const inner=await evaluate(`(()=>{const r=document.querySelector('#surface').getBoundingClientRect(),top=managedWitness.word(10)/16,h=Math.round(r.height*16)/16;
+    return{x:r.x+100,y:Math.ceil(r.top+top*r.height/h)+1}})()`)
+  const innerBefore=await snapshot()
+  await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:inner.x,y:inner.y})
+  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:inner.x,y:inner.y,deltaX:0,deltaY:96})
+  await until(async()=>{const s=await snapshot();return s?.words[2]>innerBefore.words[2]&&s.counter.includes('at rest')},'actual interior at list top scrolls')
+  const innerDelivered=await evaluate('window.wheelEdge.at(-1)')
+  assert.ok(innerDelivered.mappedY>=innerDelivered.listTop&&innerDelivered.mappedY<innerDelivered.listTop+innerDelivered.listHeight)
+  const edgeWitness={option:edge,delivered,inList,edgeAnchor:[edgeBefore.words[2],edgeAfter.words[2]],innerDelivered,innerAnchor:[innerBefore.words[2],(await snapshot()).words[2]]}
   const first=await snapshot(), durations=[]
   for(let i=0;i<20;i++){
     const before=await snapshot(), p=await point();assert.ok(p)
@@ -112,5 +187,5 @@ export async function checkManaged({cdp,evaluate,until,url,lane}) {
   await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:row.x,y:row.y})
   await waitWord(4,key)
   const idle=await snapshot();await delay(350);assert.equal((await snapshot()).steps,idle.steps,'settled idle has zero work')
-  console.log(JSON.stringify({lane,coldMs:cold,p95Ms:p95,initial,first,scrolled,idle,keyboardWitness,browserComposed:true,physicalScanout:false}))
+  console.log(JSON.stringify({lane,coldMs:cold,p95Ms:p95,initial,first,scrolled,idle,keyboardWitness,cancellationWitness,edgeWitness,browserComposed:true,physicalScanout:false}))
 }
