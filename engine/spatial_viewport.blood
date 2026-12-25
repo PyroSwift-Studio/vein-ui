@@ -1,0 +1,900 @@
+namespace vein_ui_engine
+
+pub const VIEWPORT_MIN_ZOOM: f32 = 0.25
+pub const VIEWPORT_MAX_ZOOM: f32 = 8.0
+pub const VIEWPORT_MAX_PAN: f32 = 1000000.0
+pub const VIEWPORT_MIN_DPR: f32 = 0.25
+pub const VIEWPORT_MAX_DPR: f32 = 8.0
+
+@derive(Copy, Eq)
+pub enum ViewportError {
+    InvalidCamera
+    InvalidGeometry
+    CurveToleranceExceeded
+    BudgetExceeded
+    DenseTileRejected
+    Stale
+}
+
+@derive(Copy, Eq)
+pub struct Camera2D {
+    pan_x: f32 = 0.0
+    pan_y: f32 = 0.0
+    zoom: f32 = 1.0
+}
+
+priv fn valid_dpr(dpr: f32) -> bool {
+    std.f32.is_finite(dpr) && dpr >= VIEWPORT_MIN_DPR && dpr <= VIEWPORT_MAX_DPR
+}
+
+pub fn Camera2D.valid(c: Camera2D) -> bool {
+    std.f32.is_finite(c.pan_x) && std.f32.is_finite(c.pan_y) && std.f32.is_finite(c.zoom) &&
+    c.pan_x.abs() <= VIEWPORT_MAX_PAN && c.pan_y.abs() <= VIEWPORT_MAX_PAN &&
+    c.zoom >= VIEWPORT_MIN_ZOOM && c.zoom <= VIEWPORT_MAX_ZOOM
+}
+
+pub fn Camera2D.world_to_logical(c: Camera2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !c.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let lx = ((p.x.to_f64() - c.pan_x.to_f64()) * c.zoom.to_f64()).to_f32()
+    let ly = ((p.y.to_f64() - c.pan_y.to_f64()) * c.zoom.to_f64()).to_f32()
+    if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { return .None }
+    .Some(ui.canvas.Pt.new(lx, ly))
+}
+
+pub fn Camera2D.logical_to_world(c: Camera2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !c.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let wx = (c.pan_x.to_f64() + p.x.to_f64() / c.zoom.to_f64()).to_f32()
+    let wy = (c.pan_y.to_f64() + p.y.to_f64() / c.zoom.to_f64()).to_f32()
+    if !std.f32.is_finite(wx) || !std.f32.is_finite(wy) { return .None }
+    .Some(ui.canvas.Pt.new(wx, wy))
+}
+
+pub fn Camera2D.world_to_backing(c: Camera2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !c.valid() || !valid_dpr(dpr) || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let scale = c.zoom.to_f64() * dpr.to_f64()
+    let bx = ((p.x.to_f64() - c.pan_x.to_f64()) * scale).to_f32()
+    let by = ((p.y.to_f64() - c.pan_y.to_f64()) * scale).to_f32()
+    if !std.f32.is_finite(bx) || !std.f32.is_finite(by) { return .None }
+    .Some(ui.canvas.Pt.new(bx, by))
+}
+
+pub fn Camera2D.backing_to_world(c: Camera2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !c.valid() || !valid_dpr(dpr) || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let scale = c.zoom.to_f64() * dpr.to_f64()
+    let wx = (c.pan_x.to_f64() + p.x.to_f64() / scale).to_f32()
+    let wy = (c.pan_y.to_f64() + p.y.to_f64() / scale).to_f32()
+    if !std.f32.is_finite(wx) || !std.f32.is_finite(wy) { return .None }
+    .Some(ui.canvas.Pt.new(wx, wy))
+}
+
+pub fn Camera2D.world_rect_to_logical(c: Camera2D, r: ui.Rect) -> Option<ui.Rect> {
+    if !c.valid() || !ui.engine.finite_rect(r) || r.w < 0.0 || r.h < 0.0 { return .None }
+    let .Some(tl) = c.world_to_logical(ui.canvas.Pt.new(r.x, r.y)) else { return .None }
+    let lw = (r.w.to_f64() * c.zoom.to_f64()).to_f32()
+    let lh = (r.h.to_f64() * c.zoom.to_f64()).to_f32()
+    if !std.f32.is_finite(lw) || !std.f32.is_finite(lh) { return .None }
+    .Some(ui.Rect.new(tl.x, tl.y, lw, lh))
+}
+
+pub fn Camera2D.visible_world_rect(c: Camera2D, vw: f32, vh: f32, overscan: f32) -> Option<ui.Rect> {
+    if !c.valid() || !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || !std.f32.is_finite(overscan) ||
+        vw <= 0.0 || vh <= 0.0 || overscan < 0.0 { return .None }
+    let .Some(tl) = c.logical_to_world(ui.canvas.Pt.new(-overscan, -overscan)) else { return .None }
+    let ww = ((vw.to_f64() + 2.0 * overscan.to_f64()) / c.zoom.to_f64()).to_f32()
+    let wh = ((vh.to_f64() + 2.0 * overscan.to_f64()) / c.zoom.to_f64()).to_f32()
+    if !std.f32.is_finite(ww) || !std.f32.is_finite(wh) || ww <= 0.0 || wh <= 0.0 { return .None }
+    .Some(ui.Rect.new(tl.x, tl.y, ww, wh))
+}
+
+/// Upper bound in backing pixels on Blood's De Casteljau cubic-to-quadratic lowering
+/// after transforming `a, c1, c2, b` from world coordinates into logical viewport space.
+pub fn cubic_backing_error(
+    a: ui.canvas.Pt,
+    c1: ui.canvas.Pt,
+    c2: ui.canvas.Pt,
+    b: ui.canvas.Pt,
+    c: Camera2D,
+    dpr: f32
+) -> f32 fails { ViewportError } {
+    if !c.valid() || !valid_dpr(dpr) { fail ViewportError.InvalidCamera }
+    let .Some(la) = c.world_to_logical(a) else { fail ViewportError.InvalidGeometry }
+    let .Some(lc1) = c.world_to_logical(c1) else { fail ViewportError.InvalidGeometry }
+    let .Some(lc2) = c.world_to_logical(c2) else { fail ViewportError.InvalidGeometry }
+    let .Some(lb) = c.world_to_logical(b) else { fail ViewportError.InvalidGeometry }
+    let x = lb.x.to_f64() - 3.0 * lc2.x.to_f64() + 3.0 * lc1.x.to_f64() - la.x.to_f64()
+    let y = lb.y.to_f64() - 3.0 * lc2.y.to_f64() + 3.0 * lc1.y.to_f64() - la.y.to_f64()
+    let err = std.f64.sqrt(x * x + y * y)
+    if !std.f64.is_finite(err) || err > 6912.0 { fail ViewportError.CurveToleranceExceeded }
+    let err_pt = if err <= 5.0 { err / (12.0 * 1.7320508075688772) }
+        else if err <= 13.5 { err / 54.0 }
+        else if err <= 108.0 { err / 432.0 }
+        else if err <= 864.0 { err / 3456.0 }
+        else { err / 27648.0 }
+    let err_px = err_pt * dpr.to_f64()
+    if !std.f64.is_finite(err_px) || err_px > 0.5 { fail ViewportError.CurveToleranceExceeded }
+    err_px.to_f32()
+}
+
+pub const MAX_SPATIAL_RECORDS: u64 = 100000u64
+pub const MAX_VIEWPORT_CONTROLS: u64 = 128u64
+pub const MAX_CANDIDATE_VISITS: u64 = 512u64
+pub const MAX_VIEWPORT_STROKES: u64 = 512u64
+pub const MAX_VIEWPORT_TRIS: u64 = 256u64
+pub const MAX_VIEWPORT_QUADS: u64 = 512u64
+pub const MAX_VIEWPORT_TEXT_RUNS: u64 = 128u64
+priv const MAX_INDEX_TILES: u64 = 65536u64
+
+@derive(Copy, Eq)
+pub enum DensePolicy { Reject, Aggregate }
+
+pub struct SpatialRecord {
+    key: u64
+    row: u64
+    col: u64
+    label: str
+    detail: str
+    x: f32
+    y: f32
+    bounds: ui.Rect
+    has_route: bool = false
+    route_to_x: f32 = 0.0
+    route_to_y: f32 = 0.0
+    route_cubic: bool = false
+    has_tri: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct SpatialAggregate {
+    tile_x: u64
+    tile_y: u64
+    bounds: ui.Rect
+    count: u64
+    representative_key: u64
+}
+
+pub struct SpatialQueryResult {
+    keys: Vec<u64> = []
+    indices: Vec<u64> = []
+    aggregates: Vec<SpatialAggregate> = []
+    candidate_visits: u64 = 0u64
+    controls: u64 = 0u64
+}
+
+pub linear struct SpatialIndex {
+    priv records: Vec<SpatialRecord>
+    priv key_to_index: std.Map<u64, u64>
+    priv origin_x: f32
+    priv origin_y: f32
+    priv tile_size: f32
+    priv tiles_x: u64
+    priv tiles_y: u64
+    priv max_per_tile: u64
+    priv tiles: Vec<Vec<u64>>
+    priv visited_gen: Vec<u64>
+    priv query_gen: u64 = 0u64
+}
+
+priv fn mix64(z_in: u64) -> u64 {
+    let z = (z_in ^ (z_in >> 30u64)).wrapping_mul(0xbf58476d1ce4e5b9u64)
+    let z2 = (z ^ (z >> 27u64)).wrapping_mul(0x94d049bb133111ebu64)
+    z2 ^ (z2 >> 31u64)
+}
+
+/// Frozen deterministic 100x100 tactical-map record generator (10,000 logical objects).
+pub fn spatial_grid_records(cols: u64, rows: u64, spacing: f32, seed: u64) -> Vec<SpatialRecord> {
+    let out: Vec<SpatialRecord> = []
+    if !std.f32.is_finite(spacing) || spacing <= 0.0 || cols == 0u64 || rows == 0u64 { return out }
+    let half = spacing * 0.5
+    for r in 0u64..rows {
+        for c in 0u64..cols {
+            let key = r * cols + c + 1u64
+            let h = mix64(seed ^ r.wrapping_mul(0x9e3779b97f4a7c15u64) ^ c.wrapping_mul(0x517cc1b727220a95u64))
+            let jx = (((h & 0xffu64).to_f32() / 255.0) - 0.5) * 32.0
+            let jy = ((((h >> 8u64) & 0xffu64).to_f32() / 255.0) - 0.5) * 32.0
+            let x = c.to_f32() * spacing + half + jx
+            let y = r.to_f32() * spacing + half + jy
+            let min_x = x - 12.0
+            let min_y = y - 12.0
+            let max_x = x + 12.0
+            let max_y = y + 12.0
+            let has_route = (r + c) % 3u64 == 0u64
+            let rx = if has_route { x + (if (h & 0x10000u64) != 0u64 { 70.0 } else { -70.0 }) } else { x }
+            let ry = if has_route { y + (if (h & 0x20000u64) != 0u64 { 36.0 } else { -36.0 }) } else { y }
+            if has_route {
+                // Conservative convex-hull bounds around route endpoints + quadratic control + stroke radius
+                min_x = std.num.min<f32>(min_x, std.num.min<f32>(x, rx) - 4.0)
+                min_y = std.num.min<f32>(min_y, std.num.min<f32>(y, ry) - 20.0)
+                max_x = std.num.max<f32>(max_x, std.num.max<f32>(x, rx) + 4.0)
+                max_y = std.num.max<f32>(max_y, std.num.max<f32>(y, ry) + 20.0)
+            }
+            let has_tri = (r * 7u64 + c * 13u64) % 5u64 == 0u64
+            if has_tri {
+                min_x = std.num.min<f32>(min_x, x - 16.0)
+                min_y = std.num.min<f32>(min_y, y - 16.0)
+                max_x = std.num.max<f32>(max_x, x + 16.0)
+                max_y = std.num.max<f32>(max_y, y + 16.0)
+            }
+            out.push(SpatialRecord {
+                key, row: r, col: c,
+                label: "S${r}-${c}", detail: "sector (${c},${r})",
+                x, y,
+                bounds: ui.Rect.new(min_x, min_y, max_x - min_x, max_y - min_y),
+                has_route, route_to_x: rx, route_to_y: ry, route_cubic: has_route && (r + c) % 6u64 == 0u64, has_tri
+            })
+        }
+    }
+    out
+}
+
+priv fn rects_intersect_f64(a: ui.Rect, b: ui.Rect) -> bool {
+    let ax0 = a.x.to_f64()
+    let ay0 = a.y.to_f64()
+    let ax1 = ax0 + a.w.to_f64()
+    let ay1 = ay0 + a.h.to_f64()
+    let bx0 = b.x.to_f64()
+    let by0 = b.y.to_f64()
+    let bx1 = bx0 + b.w.to_f64()
+    let by1 = by0 + b.h.to_f64()
+    ax1 > bx0 && ax0 < bx1 && ay1 > by0 && ay0 < by1
+}
+
+priv fn validate_record(r: SpatialRecord) fails { ViewportError } {
+    if r.key == 0u64 || r.label.len == 0u64 || r.label.len > 128u64 || r.detail.len > 256u64 {
+        fail ViewportError.InvalidGeometry
+    }
+    if !std.f32.is_finite(r.x) || !std.f32.is_finite(r.y) ||
+        r.x.abs() > VIEWPORT_MAX_PAN || r.y.abs() > VIEWPORT_MAX_PAN ||
+        !ui.engine.finite_rect(r.bounds) || r.bounds.w < 0.0 || r.bounds.h < 0.0 ||
+        r.bounds.x.abs() > VIEWPORT_MAX_PAN || r.bounds.y.abs() > VIEWPORT_MAX_PAN ||
+        r.bounds.w > VIEWPORT_MAX_PAN || r.bounds.h > VIEWPORT_MAX_PAN {
+        fail ViewportError.InvalidGeometry
+    }
+    if r.has_route && (!std.f32.is_finite(r.route_to_x) || !std.f32.is_finite(r.route_to_y) ||
+        r.route_to_x.abs() > VIEWPORT_MAX_PAN || r.route_to_y.abs() > VIEWPORT_MAX_PAN) {
+        fail ViewportError.InvalidGeometry
+    }
+}
+
+pub fn SpatialIndex.build(move records: Vec<SpatialRecord>, tile_size: f32, max_per_tile: u64) -> SpatialIndex fails { ViewportError } {
+    if records.len() > MAX_SPATIAL_RECORDS || !std.f32.is_finite(tile_size) || tile_size < 16.0 || tile_size > 16384.0 || max_per_tile == 0u64 {
+        fail ViewportError.InvalidGeometry
+    }
+    let key_to_index = std.Map.new<u64, u64>()
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_x: f64 = tile_size.to_f64()
+    let max_y: f64 = tile_size.to_f64()
+    for i in 0u64..records.len() {
+        let r = records[i]
+        validate_record(r)?
+        if key_to_index.get_cloned(r.key) is .Some(_) { fail ViewportError.InvalidGeometry }
+        key_to_index.insert(r.key, i)
+        let rx0 = r.bounds.x.to_f64()
+        let ry0 = r.bounds.y.to_f64()
+        let rx1 = rx0 + r.bounds.w.to_f64()
+        let ry1 = ry0 + r.bounds.h.to_f64()
+        if i == 0u64 {
+            min_x = rx0; min_y = ry0; max_x = rx1; max_y = ry1
+        } else {
+            if rx0 < min_x { min_x = rx0 }
+            if ry0 < min_y { min_y = ry0 }
+            if rx1 > max_x { max_x = rx1 }
+            if ry1 > max_y { max_y = ry1 }
+        }
+    }
+    let ts = tile_size.to_f64()
+    let origin_x = std.f64.floor(min_x / ts) * ts
+    let origin_y = std.f64.floor(min_y / ts) * ts
+    let span_x = std.num.max<f64>(ts, max_x - origin_x)
+    let span_y = std.num.max<f64>(ts, max_y - origin_y)
+    let tiles_x = std.num.max<u64>(1u64, std.f64.floor(span_x / ts).to_u64() + 1u64)
+    let tiles_y = std.num.max<u64>(1u64, std.f64.floor(span_y / ts).to_u64() + 1u64)
+    if tiles_x > 4096u64 || tiles_y > 4096u64 || tiles_x * tiles_y > MAX_INDEX_TILES {
+        fail ViewportError.BudgetExceeded
+    }
+    let total_tiles = tiles_x * tiles_y
+    let tiles: Vec<Vec<u64>> = []
+    for _ in 0u64..total_tiles { tiles.push([]) }
+    let visited_gen: Vec<u64> = []
+    for i in 0u64..records.len() {
+        visited_gen.push(0u64)
+        let b = records[i].bounds
+        let x0 = b.x.to_f64()
+        let y0 = b.y.to_f64()
+        let x1 = x0 + b.w.to_f64()
+        let y1 = y0 + b.h.to_f64()
+        let tx0 = std.num.min<u64>(tiles_x - 1u64, std.f64.floor((x0 - origin_x) / ts).to_u64())
+        let tx1 = std.num.min<u64>(tiles_x - 1u64, std.f64.floor((x1 - origin_x) / ts).to_u64())
+        let ty0 = std.num.min<u64>(tiles_y - 1u64, std.f64.floor((y0 - origin_y) / ts).to_u64())
+        let ty1 = std.num.min<u64>(tiles_y - 1u64, std.f64.floor((y1 - origin_y) / ts).to_u64())
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                tiles[ty * tiles_x + tx].push(i)
+            }
+        }
+    }
+    SpatialIndex {
+        records: move records,
+        key_to_index: move key_to_index,
+        origin_x: origin_x.to_f32(),
+        origin_y: origin_y.to_f32(),
+        tile_size,
+        tiles_x,
+        tiles_y,
+        max_per_tile,
+        tiles: move tiles,
+        visited_gen: move visited_gen
+    }
+}
+
+pub fn SpatialIndex.close(move idx: SpatialIndex) {
+    let SpatialIndex { .. } = move idx
+}
+
+pub fn SpatialIndex.record_count(idx: SpatialIndex) -> u64 { idx.records.len() }
+pub fn SpatialIndex.tile_count(idx: SpatialIndex) -> u64 { idx.tiles.len() }
+pub fn SpatialIndex.get_record(idx: SpatialIndex, index: u64) -> SpatialRecord { idx.records[index].clone() }
+pub fn SpatialIndex.find_by_key(idx: SpatialIndex, key: u64) -> Option<u64> { idx.key_to_index.get_cloned(key) }
+
+priv fn tile_range(idx: SpatialIndex, q: ui.Rect) -> Option<(u64, u64, u64, u64)> {
+    let ox = idx.origin_x.to_f64()
+    let oy = idx.origin_y.to_f64()
+    let ts = idx.tile_size.to_f64()
+    let idx_max_x = ox + idx.tiles_x.to_f64() * ts
+    let idx_max_y = oy + idx.tiles_y.to_f64() * ts
+    let qx0 = q.x.to_f64()
+    let qy0 = q.y.to_f64()
+    let qx1 = qx0 + q.w.to_f64()
+    let qy1 = qy0 + q.h.to_f64()
+    if qx1 <= ox || qx0 >= idx_max_x || qy1 <= oy || qy0 >= idx_max_y { return .None }
+    let cx0 = std.num.max<f64>(ox, qx0)
+    let cy0 = std.num.max<f64>(oy, qy0)
+    let cx1 = std.num.min<f64>(idx_max_x, qx1)
+    let cy1 = std.num.min<f64>(idx_max_y, qy1)
+    let tx0 = std.num.min<u64>(idx.tiles_x - 1u64, std.f64.floor((cx0 - ox) / ts).to_u64())
+    let tx1 = std.num.min<u64>(idx.tiles_x - 1u64, std.f64.floor((cx1 - ox) / ts).to_u64())
+    let ty0 = std.num.min<u64>(idx.tiles_y - 1u64, std.f64.floor((cy0 - oy) / ts).to_u64())
+    let ty1 = std.num.min<u64>(idx.tiles_y - 1u64, std.f64.floor((cy1 - oy) / ts).to_u64())
+    .Some((tx0, tx1, ty0, ty1))
+}
+
+pub fn SpatialIndex.query(mut idx: SpatialIndex, world_rect: ui.Rect, policy: DensePolicy) -> SpatialQueryResult fails { ViewportError } {
+    if !ui.engine.finite_rect(world_rect) || world_rect.w <= 0.0 || world_rect.h <= 0.0 {
+        fail ViewportError.InvalidGeometry
+    }
+    let out = SpatialQueryResult {}
+    if idx.records.len() == 0u64 { return out }
+    let .Some((tx0, tx1, ty0, ty1)) = tile_range(idx, world_rect) else { return out }
+    if idx.query_gen == std.u64.MAX {
+        for i in 0u64..idx.visited_gen.len() { idx.visited_gen[i] = 0u64 }
+        idx.query_gen = 1u64
+    } else {
+        idx.query_gen += 1u64
+    }
+    let gen = idx.query_gen
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let bucket = idx.tiles[ty * idx.tiles_x + tx]
+            if bucket.len() > idx.max_per_tile {
+                if policy == .Reject { fail ViewportError.DenseTileRejected }
+                if out.candidate_visits >= MAX_CANDIDATE_VISITS { fail ViewportError.BudgetExceeded }
+                out.candidate_visits += 1u64
+                if out.controls >= MAX_VIEWPORT_CONTROLS { fail ViewportError.BudgetExceeded }
+                let rep = idx.records[bucket[0]].key
+                for rec_ix in bucket { idx.visited_gen[rec_ix] = gen }
+                let tile_bounds = ui.Rect.new(
+                    (idx.origin_x.to_f64() + tx.to_f64() * idx.tile_size.to_f64()).to_f32(),
+                    (idx.origin_y.to_f64() + ty.to_f64() * idx.tile_size.to_f64()).to_f32(),
+                    idx.tile_size, idx.tile_size
+                )
+                out.aggregates.push(SpatialAggregate { tile_x: tx, tile_y: ty, bounds: tile_bounds, count: bucket.len(), representative_key: rep })
+                out.controls += 1u64
+                continue
+            }
+            for rec_ix in bucket {
+                if out.candidate_visits >= MAX_CANDIDATE_VISITS { fail ViewportError.BudgetExceeded }
+                out.candidate_visits += 1u64
+                if idx.visited_gen[rec_ix] == gen { continue }
+                idx.visited_gen[rec_ix] = gen
+                if rects_intersect_f64(idx.records[rec_ix].bounds, world_rect) {
+                    if out.controls >= MAX_VIEWPORT_CONTROLS { fail ViewportError.BudgetExceeded }
+                    out.indices.push(rec_ix)
+                    out.keys.push(idx.records[rec_ix].key)
+                    out.controls += 1u64
+                }
+            }
+        }
+    }
+    // Sort keys & indices together by key ascending for deterministic order independent of record permutation
+    let n = out.keys.len()
+    for i in 0u64..n {
+        for j in (i + 1u64)..n {
+            if out.keys[j] < out.keys[i] {
+                let tk = out.keys[i]; out.keys[i] = out.keys[j]; out.keys[j] = tk
+                let ti = out.indices[i]; out.indices[i] = out.indices[j]; out.indices[j] = ti
+            }
+        }
+    }
+    out
+}
+
+pub fn SpatialIndex.replace_records(mut idx: SpatialIndex, move records: Vec<SpatialRecord>) fails { ViewportError } {
+    let rebuilt = SpatialIndex.build(move records, idx.tile_size, idx.max_per_tile)?
+    let SpatialIndex { records, key_to_index, origin_x, origin_y, tile_size, tiles_x, tiles_y, max_per_tile, tiles, visited_gen, query_gen } = move rebuilt
+    idx.records = move records
+    idx.key_to_index = move key_to_index
+    idx.origin_x = origin_x
+    idx.origin_y = origin_y
+    idx.tile_size = tile_size
+    idx.tiles_x = tiles_x
+    idx.tiles_y = tiles_y
+    idx.max_per_tile = max_per_tile
+    idx.tiles = move tiles
+    idx.visited_gen = move visited_gen
+    idx.query_gen = query_gen
+}
+
+priv const VIEWPORT_STAGE_PAD: f32 = 96.0
+priv const AGGREGATE_ACTION_BASE: u64 = 1000000000u64
+
+@derive(Copy, Eq)
+pub struct ViewportStats {
+    candidate_visits: u64 = 0u64
+    realized_controls: u64 = 0u64
+    strokes: u64 = 0u64
+    tris: u64 = 0u64
+    quads: u64 = 0u64
+    text_runs: u64 = 0u64
+    aggregates: u64 = 0u64
+}
+
+pub fn spatial_marker_id(key: u64) -> ui.Id {
+    group_id("spatial-root")
+        .child("spatial-viewport")
+        .child("align-row")
+        .child("markers-stage")
+        .child("wrap_${key}")
+        .child("m_${key}")
+}
+
+pub fn spatial_aggregate_id(tx: u64, ty: u64) -> ui.Id {
+    group_id("spatial-root")
+        .child("spatial-viewport")
+        .child("align-row")
+        .child("markers-stage")
+        .child("wrap_agg_${tx}_${ty}")
+        .child("agg_${tx}_${ty}")
+}
+
+pub fn spatial_viewport_id() -> ui.Id {
+    group_id("spatial-root").child("spatial-viewport")
+}
+
+pub linear struct SpatialViewport {
+    priv index: SpatialIndex
+    priv inspector: KeyedList
+    priv vw: f32
+    priv vh: f32
+    priv overscan: f32
+    priv cam: Camera2D = Camera2D {}
+    priv target_cam: Camera2D = Camera2D {}
+    priv anim_steps: u64 = 0u64
+    priv dpr: f32 = 1.0
+    priv motion: ui.MotionPref = .Instant
+    priv visible: bool = true
+    priv dense_policy: DensePolicy = .Reject
+    priv selected_key: Option<u64> = .None
+    priv epoch: u64 = 1u64
+    priv pending_req_epoch: Option<u64> = .None
+    priv stats: ViewportStats = ViewportStats {}
+}
+
+priv fn build_inspector_rows(records: Vec<SpatialRecord>) -> Vec<ListRecord> {
+    let rows: Vec<ListRecord> = []
+    for r in records {
+        rows.push(ListRecord { key: r.key, label: r.label.clone(), detail: r.detail.clone(), estimate: 36.0 })
+    }
+    rows
+}
+
+pub fn SpatialViewport.open(move records: Vec<SpatialRecord>, vw: f32, vh: f32, overscan: f32, max_per_tile: u64) -> SpatialViewport fails { ViewportError } {
+    if !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || !std.f32.is_finite(overscan) ||
+        vw < 64.0 || vh < 64.0 || vw > 4096.0 || vh > 4096.0 || overscan < 0.0 || overscan > 256.0 {
+        fail ViewportError.InvalidGeometry
+    }
+    let rows = build_inspector_rows(records)
+    let inspector = try {
+        KeyedList.open(move rows, 240.0, vh, 0.0)?
+    } catch { _ => fail ViewportError.InvalidGeometry }
+    let index = try {
+        SpatialIndex.build(move records, 320.0, max_per_tile)?
+    } catch { e => { KeyedList.close(move inspector); fail e } }
+    SpatialViewport {
+        index: move index,
+        inspector: move inspector,
+        vw, vh, overscan
+    }
+}
+
+pub fn SpatialViewport.close(move vp: SpatialViewport) {
+    let SpatialViewport { index, inspector, .. } = move vp
+    SpatialIndex.close(move index)
+    KeyedList.close(move inspector)
+}
+
+pub fn SpatialViewport.camera(vp: SpatialViewport) -> Camera2D { vp.cam }
+pub fn SpatialViewport.target_camera(vp: SpatialViewport) -> Camera2D { vp.target_cam }
+pub fn SpatialViewport.is_animating(vp: SpatialViewport) -> bool { vp.anim_steps > 0u64 }
+pub fn SpatialViewport.selected(vp: SpatialViewport) -> Option<u64> { vp.selected_key }
+pub fn SpatialViewport.last_stats(vp: SpatialViewport) -> ViewportStats { vp.stats }
+pub fn SpatialViewport.epoch(vp: SpatialViewport) -> u64 { vp.epoch }
+pub fn SpatialViewport.inspector_selection(vp: SpatialViewport) -> Option<u64> { vp.inspector.selection() }
+pub fn SpatialViewport.inspector_mounted_action(vp: SpatialViewport, key: u64) -> ui.Id { vp.inspector.mounted_action(key) }
+pub fn SpatialViewport.inspector_row_id(vp: SpatialViewport, key: u64) -> ui.Id { vp.inspector.mounted_id().child("row_${key}") }
+pub fn SpatialViewport.inspector_focused_key(vp: SpatialViewport, t: Tree) -> Option<u64> { vp.inspector.focused_key(t) }
+pub fn SpatialViewport.record_by_key(vp: SpatialViewport, key: u64) -> SpatialRecord {
+    let .Some(ix) = vp.index.find_by_key(key) else { return SpatialRecord { key: 0u64, row: 0u64, col: 0u64, label: "", detail: "", x: 0.0, y: 0.0, bounds: ui.Rect.zero() } }
+    vp.index.get_record(ix).clone()
+}
+
+pub fn SpatialViewport.set_dense_policy(mut vp: SpatialViewport, policy: DensePolicy) {
+    vp.dense_policy = policy
+}
+
+pub fn SpatialViewport.set_camera(mut vp: SpatialViewport, cam: Camera2D, dpr: f32, motion: ui.MotionPref) -> bool {
+    if !cam.valid() || !valid_dpr(dpr) { return false }
+    vp.motion = motion
+    vp.dpr = dpr
+    vp.epoch += 1u64
+    if !vp.visible || motion != .Full {
+        vp.cam = cam
+        vp.target_cam = cam
+        vp.anim_steps = 0u64
+    } else {
+        vp.target_cam = cam
+        vp.anim_steps = 4u64
+    }
+    true
+}
+
+pub fn SpatialViewport.step_animation(mut vp: SpatialViewport) -> bool {
+    if !vp.visible || vp.anim_steps == 0u64 { return false }
+    if vp.motion != .Full || vp.anim_steps == 1u64 {
+        vp.cam = vp.target_cam
+        vp.anim_steps = 0u64
+        return true
+    }
+    let f = 1.0 / vp.anim_steps.to_f64()
+    vp.cam = Camera2D {
+        pan_x: (vp.cam.pan_x.to_f64() + (vp.target_cam.pan_x.to_f64() - vp.cam.pan_x.to_f64()) * f).to_f32(),
+        pan_y: (vp.cam.pan_y.to_f64() + (vp.target_cam.pan_y.to_f64() - vp.cam.pan_y.to_f64()) * f).to_f32(),
+        zoom: (vp.cam.zoom.to_f64() + (vp.target_cam.zoom.to_f64() - vp.cam.zoom.to_f64()) * f).to_f32()
+    }
+    vp.anim_steps -= 1u64
+    true
+}
+
+pub fn SpatialViewport.set_visible(mut vp: SpatialViewport, visible: bool) {
+    vp.visible = visible
+    if !visible {
+        vp.cancel_pending()
+    }
+}
+
+pub fn SpatialViewport.cancel_pending(mut vp: SpatialViewport) {
+    vp.epoch += 1u64
+    vp.pending_req_epoch = .None
+    vp.inspector.cancel_request()
+    if vp.anim_steps > 0u64 {
+        vp.cam = vp.target_cam
+        vp.anim_steps = 0u64
+    }
+}
+
+pub fn SpatialViewport.select(mut vp: SpatialViewport, key: Option<u64>) -> bool {
+    if key is .Some(k) {
+        if vp.index.find_by_key(k) is .None { return false }
+        let _ = vp.inspector.select(k)
+        vp.selected_key = .Some(k)
+        true
+    } else {
+        vp.selected_key = .None
+        true
+    }
+}
+
+pub fn SpatialViewport.replace_records(mut vp: SpatialViewport, move records: Vec<SpatialRecord>) fails { ViewportError } {
+    let rows = build_inspector_rows(records)
+    try {
+        vp.inspector.replace(move rows)?
+    } catch { _ => fail ViewportError.InvalidGeometry }
+    vp.index.replace_records(move records)?
+    if vp.selected_key is .Some(k) {
+        if vp.index.find_by_key(k) is .None { vp.selected_key = .None }
+    }
+    vp.epoch += 1u64
+}
+
+pub fn SpatialViewport.request_inspector(mut vp: SpatialViewport, key: u64, mode: ListRequest) -> bool {
+    if !vp.visible { return false }
+    if vp.inspector.request(key, mode) {
+        vp.pending_req_epoch = .Some(vp.epoch)
+        true
+    } else {
+        vp.pending_req_epoch = .None
+        false
+    }
+}
+
+pub fn SpatialViewport.request_inspector_step(mut vp: SpatialViewport, from: u64, forward: bool) -> bool {
+    if !vp.visible { return false }
+    if vp.inspector.request_step(from, forward) {
+        vp.pending_req_epoch = .Some(vp.epoch)
+        true
+    } else {
+        vp.pending_req_epoch = .None
+        false
+    }
+}
+
+pub fn SpatialViewport.complete_inspector(mut vp: SpatialViewport, mut t: Tree) -> bool {
+    if !vp.visible || vp.pending_req_epoch != .Some(vp.epoch) {
+        vp.inspector.cancel_request()
+        vp.pending_req_epoch = .None
+        return false
+    }
+    let ok = vp.inspector.complete_request(mut t)
+    if ok { vp.pending_req_epoch = .None }
+    ok
+}
+
+pub fn SpatialViewport.handle_action(mut vp: SpatialViewport, mut t: Tree) -> Option<u64> {
+    let .Some(act) = t.take_action() else { return .None }
+    if act >= AGGREGATE_ACTION_BASE {
+        return .Some(act)
+    }
+    if vp.select(.Some(act)) { .Some(act) } else { .None }
+}
+
+priv struct BuiltViewport {
+    map_node: Node
+    stats: ViewportStats
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn build_viewport_node(mut vp: SpatialViewport, dpr: f32, include_inspector: bool) -> BuiltViewport fails { ViewportError } {
+    if !vp.cam.valid() || !valid_dpr(dpr) { fail ViewportError.InvalidCamera }
+    let .Some(world_rect) = vp.cam.visible_world_rect(vp.vw, vp.vh, vp.overscan) else {
+        fail ViewportError.InvalidCamera
+    }
+    let q = vp.index.query(world_rect, vp.dense_policy)?
+    let strokes0: Vec<SpatialStroke> = []
+    let strokes1: Vec<SpatialStroke> = []
+    let slots0: u64 = 0u64
+    let slots1: u64 = 0u64
+    let tris0: Vec<SpatialTriangle> = []
+    let tris1: Vec<SpatialTriangle> = []
+    let stroke_budget_used: u64 = 0u64
+    let tri_count: u64 = 0u64
+    let marker_wrappers: Vec<Node> = []
+    let marker_controls: u64 = 0u64
+    let marker_text_runs: u64 = 0u64
+
+    let route_ink = SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 0.9), width: clamp_f32(2.0 * vp.cam.zoom, 1.5, 4.0) }
+    let sel_ink = SpatialInk { color: ui.Color.from_rgb(0xfbbf24u32, 1.0), width: 2.5 }
+    let tri_a = ui.Color.from_rgb(0x1d4ed8u32, 0.55)
+    let tri_b = ui.Color.from_rgb(0x2563ebu32, 0.55)
+    let tri_c = ui.Color.from_rgb(0x0ea5e9u32, 0.55)
+
+    // Realize vector routes, triangles, and marker controls for visible records
+    for rec_ix in q.indices {
+        let rec = vp.index.get_record(rec_ix)
+        let .Some(lp) = vp.cam.world_to_logical(ui.canvas.Pt.new(rec.x, rec.y)) else {
+            fail ViewportError.InvalidGeometry
+        }
+        if rec.has_tri {
+            let .Some(ta) = vp.cam.world_to_logical(ui.canvas.Pt.new(rec.x - 14.0, rec.y - 12.0)) else { fail ViewportError.InvalidGeometry }
+            let .Some(tb) = vp.cam.world_to_logical(ui.canvas.Pt.new(rec.x + 14.0, rec.y - 12.0)) else { fail ViewportError.InvalidGeometry }
+            let .Some(tc) = vp.cam.world_to_logical(ui.canvas.Pt.new(rec.x, rec.y + 14.0)) else { fail ViewportError.InvalidGeometry }
+            if tri_count >= MAX_VIEWPORT_TRIS { fail ViewportError.BudgetExceeded }
+            let tri = SpatialTriangle { a: ta, b: tb, c: tc, ink_a: tri_a, ink_b: tri_b, ink_c: tri_c }
+            if tris0.len() < ui.canvas.CTX_TRIS { tris0.push(tri) } else { tris1.push(tri) }
+            tri_count += 1u64
+        }
+        if rec.has_route {
+            let .Some(to_p) = vp.cam.world_to_logical(ui.canvas.Pt.new(rec.route_to_x, rec.route_to_y)) else {
+                fail ViewportError.InvalidGeometry
+            }
+            if lp.x != to_p.x || lp.y != to_p.y {
+                if rec.route_cubic {
+                    let w0 = ui.canvas.Pt.new(rec.x, rec.y)
+                    let wc1 = ui.canvas.Pt.new(rec.x + (rec.route_to_x - rec.x) * 0.33, rec.y - 16.0)
+                    let wc2 = ui.canvas.Pt.new(rec.x + (rec.route_to_x - rec.x) * 0.67, rec.route_to_y + 16.0)
+                    let w1 = ui.canvas.Pt.new(rec.route_to_x, rec.route_to_y)
+                    let _ = cubic_backing_error(w0, wc1, wc2, w1, vp.cam, dpr)?
+                    let .Some(lc1) = vp.cam.world_to_logical(wc1) else { fail ViewportError.InvalidGeometry }
+                    let .Some(lc2) = vp.cam.world_to_logical(wc2) else { fail ViewportError.InvalidGeometry }
+                    let st = SpatialStroke.Cubic { a: lp, control1: lc1, control2: lc2, b: to_p, ink: route_ink }
+                    if slots0 + 16u64 <= ui.canvas.CTX_STROKES && strokes0.len() < ui.canvas.CTX_STROKES {
+                        strokes0.push(st); slots0 += 16u64
+                    } else if slots1 + 16u64 <= ui.canvas.CTX_STROKES && strokes1.len() < ui.canvas.CTX_STROKES {
+                        strokes1.push(st); slots1 += 16u64
+                    } else { fail ViewportError.BudgetExceeded }
+                    stroke_budget_used += 16u64
+                } else {
+                    let ctrl = ui.canvas.Pt.new((lp.x + to_p.x) * 0.5, (lp.y + to_p.y) * 0.5 - 12.0 * vp.cam.zoom)
+                    let st = SpatialStroke.Quadratic { a: lp, control: ctrl, b: to_p, ink: route_ink }
+                    if slots0 + 1u64 <= ui.canvas.CTX_STROKES && strokes0.len() < ui.canvas.CTX_STROKES {
+                        strokes0.push(st); slots0 += 1u64
+                    } else if slots1 + 1u64 <= ui.canvas.CTX_STROKES && strokes1.len() < ui.canvas.CTX_STROKES {
+                        strokes1.push(st); slots1 += 1u64
+                    } else { fail ViewportError.BudgetExceeded }
+                    stroke_budget_used += 1u64
+                }
+            }
+        }
+        let is_sel = vp.selected_key == .Some(rec.key)
+        if is_sel {
+            let ring = SpatialStroke.Arc { center: lp, radius: clamp_f32(14.0 * vp.cam.zoom, 10.0, 26.0), start: 0.0, end: 6.28, ink: sel_ink }
+            if slots0 + 1u64 <= ui.canvas.CTX_STROKES && strokes0.len() < ui.canvas.CTX_STROKES {
+                strokes0.push(ring); slots0 += 1u64
+            } else if slots1 + 1u64 <= ui.canvas.CTX_STROKES && strokes1.len() < ui.canvas.CTX_STROKES {
+                strokes1.push(ring); slots1 += 1u64
+            } else { fail ViewportError.BudgetExceeded }
+            stroke_budget_used += 1u64
+        }
+        let marker_sz = clamp_f32(22.0 * vp.cam.zoom, 16.0, 34.0)
+        let half = marker_sz * 0.5
+        if lp.x + half > -vp.overscan && lp.x - half < vp.vw + vp.overscan &&
+            lp.y + half > -vp.overscan && lp.y - half < vp.vh + vp.overscan {
+            let pad_left = lp.x + VIEWPORT_STAGE_PAD - half
+            let pad_top = lp.y + VIEWPORT_STAGE_PAD - half
+            if pad_left >= 0.0 && pad_top >= 0.0 {
+                marker_controls += 1u64
+                marker_text_runs += 1u64
+                marker_wrappers.push(Node {
+                    key: "wrap_${rec.key}",
+                    kind: .Column,
+                    layout: ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: pad_left, top: pad_top, right: 0.0, bottom: 0.0, specified: true } },
+                    children: [Node {
+                        key: "m_${rec.key}",
+                        kind: .Button { label: rec.label.clone(), action: rec.key },
+                        layout: ui.Box.fixed(marker_sz, marker_sz),
+                        paint: NodePaint {
+                            fill_role: .Some(if is_sel { .Accent } else { .Surface }),
+                            ink_role: .Some(.Text),
+                            radius: 4.0
+                        },
+                        semantics: .Some(ui.CompositeSem { role: .Option, selected: is_sel })
+                    }]
+                })
+            }
+        }
+    }
+
+    // Realize explicit accessible aggregates for any dense tiles
+    for agg in q.aggregates {
+        let cx = agg.bounds.x + agg.bounds.w * 0.5
+        let cy = agg.bounds.y + agg.bounds.h * 0.5
+        let .Some(lp) = vp.cam.world_to_logical(ui.canvas.Pt.new(cx, cy)) else { fail ViewportError.InvalidGeometry }
+        let agg_w: f32 = 140.0
+        let agg_h: f32 = 28.0
+        let pad_left = clamp_f32(lp.x + VIEWPORT_STAGE_PAD - agg_w * 0.5, 0.0, vp.vw + VIEWPORT_STAGE_PAD * 2.0 - agg_w)
+        let pad_top = clamp_f32(lp.y + VIEWPORT_STAGE_PAD - agg_h * 0.5, 0.0, vp.vh + VIEWPORT_STAGE_PAD * 2.0 - agg_h)
+        marker_controls += 1u64
+        marker_text_runs += 1u64
+        let agg_action = AGGREGATE_ACTION_BASE + agg.tile_y * 4096u64 + agg.tile_x
+        marker_wrappers.push(Node {
+            key: "wrap_agg_${agg.tile_x}_${agg.tile_y}",
+            kind: .Column,
+            layout: ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: pad_left, top: pad_top, right: 0.0, bottom: 0.0, specified: true } },
+            children: [Node {
+                key: "agg_${agg.tile_x}_${agg.tile_y}",
+                kind: .Button { label: "Cluster ${agg.count} items", action: agg_action },
+                layout: ui.Box.fixed(agg_w, agg_h),
+                paint: NodePaint { fill_role: .Some(.Accent), ink_role: .Some(.Text), radius: 6.0 }
+            }]
+        })
+    }
+
+    let insp_rows = if include_inspector { vp.inspector.realized_count() } else { 0u64 }
+    let total_controls = marker_controls + insp_rows
+    let total_text_runs = marker_text_runs + insp_rows * 2u64
+    let total_quads = 1u64 + marker_controls + insp_rows * 2u64
+    if total_controls > MAX_VIEWPORT_CONTROLS || total_text_runs > MAX_VIEWPORT_TEXT_RUNS ||
+        total_quads > MAX_VIEWPORT_QUADS || q.candidate_visits > MAX_CANDIDATE_VISITS ||
+        stroke_budget_used > MAX_VIEWPORT_STROKES || tri_count > MAX_VIEWPORT_TRIS {
+        fail ViewportError.BudgetExceeded
+    }
+
+    let stack_children: Vec<Node> = []
+    stack_children.push(Node {
+        key: "canvas_0",
+        kind: .Canvas { drawing: SpatialPaint { strokes: move strokes0, triangles: move tris0 } },
+        layout: ui.Box.fixed(vp.vw, vp.vh)
+    })
+    if strokes1.len() > 0u64 || tris1.len() > 0u64 {
+        stack_children.push(Node {
+            key: "canvas_1",
+            kind: .Canvas { drawing: SpatialPaint { strokes: move strokes1, triangles: move tris1 } },
+            layout: ui.Box.fixed(vp.vw, vp.vh)
+        })
+    }
+    stack_children.push(Node {
+        key: "align-row",
+        kind: .Row,
+        layout: ui.Box { w: .Fixed(vp.vw), h: .Fixed(vp.vh), align: .Center, justify: .Center },
+        children: [Node {
+            key: "markers-stage",
+            kind: .Stack,
+            layout: ui.Box.fixed(vp.vw + VIEWPORT_STAGE_PAD * 2.0, vp.vh + VIEWPORT_STAGE_PAD * 2.0),
+            children: move marker_wrappers
+        }]
+    })
+
+    let map_node = Node {
+        key: "spatial-viewport",
+        kind: .Stack,
+        layout: ui.Box.fixed(vp.vw, vp.vh),
+        paint: NodePaint { clip_children: true, fill_role: .Some(.Background) },
+        children: move stack_children
+    }
+    let stats = ViewportStats {
+        candidate_visits: q.candidate_visits,
+        realized_controls: total_controls,
+        strokes: stroke_budget_used,
+        tris: tri_count,
+        quads: total_quads,
+        text_runs: total_text_runs,
+        aggregates: q.aggregates.len()
+    }
+    BuiltViewport { map_node: move map_node, stats }
+}
+
+pub fn SpatialViewport.commit<S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut vp: SpatialViewport,
+    mut t: Tree,
+    dpr: f32,
+    mut shell: S,
+    text: T
+) fails { ViewportError } {
+    if !vp.visible { return }
+    let built = build_viewport_node(mut vp, dpr, true)?
+    let root = Node {
+        key: "spatial-root",
+        kind: .Row,
+        layout: ui.Box.fixed(vp.vw + 240.0, vp.vh),
+        children: [
+            move built.map_node,
+            Node { key: "inspector-col", kind: .Column, layout: ui.Box.fixed(240.0, vp.vh) }
+        ]
+    }
+    try {
+        vp.inspector.commit_under(mut t, [move root], ["spatial-root", "inspector-col"], mut shell, text)?
+    } catch { _ => fail ViewportError.InvalidGeometry }
+    vp.stats = built.stats
+}
+
+pub fn SpatialViewport.commit_map_only<S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut vp: SpatialViewport,
+    mut t: Tree,
+    dpr: f32,
+    mut shell: S,
+    text: T
+) fails { ViewportError } {
+    if !vp.visible { return }
+    let built = build_viewport_node(mut vp, dpr, false)?
+    let root = Node {
+        key: "spatial-root",
+        kind: .Row,
+        layout: ui.Box.fixed(vp.vw, vp.vh),
+        children: [move built.map_node]
+    }
+    try {
+        t.commit_nodes(t.revision(), [move root], mut shell, text)?
+    } catch { _ => fail ViewportError.InvalidGeometry }
+    vp.stats = built.stats
+}
