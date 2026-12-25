@@ -1,0 +1,9 @@
+query-v2 test scope=reaching
+vein_identity_replay.Permit must be consumed (depth 0, Direct) unprepared
+refused vein_identity_replay.Permit must be consumed: [access] rejected linear_not_consumed: linear value `p` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (vein_identity_replay:vein_identity_replay.Permit must be consumed) at fixtures/identity/identity_tests.blood:5:13 (expr 10)
+ --> fixtures/identity/identity_tests.blood:5:13
+  |
+5 |     let p = t.prepare(0u64, [])?
+  hint: consume `p` on every exit path (e.g. `close(move p)` or return it)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
