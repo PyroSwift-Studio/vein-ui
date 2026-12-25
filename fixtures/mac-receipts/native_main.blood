@@ -1,0 +1,260 @@
+namespace vein_mac_receipts
+
+fn native_nodes(order_swapped: bool, title: str) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let b = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 102u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let c = vein_ui_engine.Node {
+        key: "row_c"
+        kind: .Button { label: "Gamma", action: 103u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let d = vein_ui_engine.Node {
+        key: "row_d"
+        kind: .Button { label: "Delta", action: 104u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let e = vein_ui_engine.Node {
+        key: "row_e"
+        kind: .Button { label: "Epsilon", action: 105u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let f = vein_ui_engine.Node {
+        key: "row_f"
+        kind: .Button { label: "Zeta", action: 106u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let items: Vec<vein_ui_engine.Node> = if order_swapped {
+        [move b, move a, move c, move d, move e, move f]
+    } else {
+        [move a, move b, move c, move d, move e, move f]
+    }
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Text { label: title.clone() }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "scroller"
+            kind: .Scroll
+            layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 110.0 }, gap: 4.0 }
+            children: move items
+        },
+    ]
+}
+
+fn pump_until_promoted(
+    mut s: vein_host_mac.MacSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _tick: u64 in 0u64..180u64 {
+        let out = s.poll_receipts()
+        if out is .Promoted { receipt } { return .Some(receipt) }
+        if out is .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime { return .None }
+        let n = s.poll_events(16u64, mut ev)
+        for i: u64 in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+        }
+    }
+    .None
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+fn commit_native(mut s: vein_host_mac.MacSession, rev: u64, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(rev, move nodes)?
+        true
+    } catch { _ => false }
+}
+
+priv fn run_native_window_proof() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_mac.MacSession.open(
+        320.0, 220.0, "Vein Mac Receipts Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 2u8 }
+    let code = 0u8
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let h_id = vein_ui_engine.group_id("header")
+    let sc_id = vein_ui_engine.group_id("scroller")
+    let a_id = vein_ui_engine.node_id("scroller", "row_a")
+    let b_id = vein_ui_engine.node_id("scroller", "row_b")
+
+    // Warm-up map frames: macOS WindowServer completes initial drawables with presentedTime == 0.0
+    // until NSWindowOcclusionStateVisible transitions; ensure any Dropped warmup never promotes
+    // and pump AppKit until WindowServer transitions to live presentation.
+    for _map: u64 in 0u64..8u64 {
+        if !commit_native(mut s, s.revision(), native_nodes(false, "Receipt Warmup")) { code = 8u8; break }
+        if !s.step_and_present() { code = 9u8; break }
+        let promoted_warm = false
+        for _w: u64 in 0u64..120u64 {
+            let out = s.poll_receipts()
+            if out is .Dropped { .. } | .RejectedZeroTime {
+                if s.has_presented() { code = 12u8 }
+                break
+            }
+            if out is .Promoted { .. } {
+                promoted_warm = true
+                break
+            }
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n {
+                if !s.route_host_event(ev[i]) { code = 3u8 }
+            }
+        }
+        for _d: u64 in 0u64..3u64 {
+            let n_after = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n_after {
+                if !s.route_host_event(ev[i]) { code = 3u8 }
+            }
+        }
+        if code != 0u8 || promoted_warm { break }
+    }
+
+    // Stage 1: Initial live present on visible Standard window -> real MTLDrawable presentedTime > 0.
+    if code == 0u8 && !commit_native(mut s, s.revision(), native_nodes(false, "Receipt Live 1")) { code = 10u8 }
+    if code == 0u8 && !s.step_and_present() { code = 11u8 }
+    if code == 0u8 && s.presented_label(h_id) == .Some("Receipt Live 1, text") { code = 12u8 }
+
+    let t1 = 0u64
+    let ser1 = 0u64
+    let lgen1 = s.layer_gen()
+    let rh1 = ui.Rect.zero()
+    let ra1 = ui.Rect.zero()
+    let rb1 = ui.Rect.zero()
+    if code == 0u8 {
+        if pump_until_promoted(mut s, mut ev) is .Some(r1) {
+            if r1.presented_ns() is .Some(ns) { t1 = ns } else { code = 13u8 }
+            ser1 = r1.submit_serial
+            if t1 == 0u64 { code = 14u8 }
+            if s.presented_label(h_id) != .Some("Receipt Live 1, text") { code = 15u8 }
+            if s.presented_rect_of(h_id) is .Some(rh) { rh1 = rh } else { code = 16u8 }
+            if s.presented_rect_of(a_id) is .Some(ra) && s.presented_rect_of(b_id) is .Some(rb) {
+                ra1 = ra
+                rb1 = rb
+                if !(ra.y < rb.y) { code = 17u8 }
+            } else { code = 18u8 }
+        } else { code = 19u8 }
+    }
+    if code == 0u8 {
+        log_line("PRESENTED_1 serial=$ser1 presented_ns=$t1 lgen=$lgen1 header_w=${rh1.w}")
+    }
+
+    // Stage 2: Resize window -> backing change + widened header promoted ONLY on new receipt.
+    let t2 = 0u64
+    let ser2 = 0u64
+    let lgen2 = lgen1
+    let rh2 = ui.Rect.zero()
+    if code == 0u8 {
+        s.set_logical_size(520u32, 340u32)
+        // Drain any AppKit resize events cleanly before committing widened layout.
+        for _d: u64 in 0u64..4u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        lgen2 = s.layer_gen()
+        if !commit_native(mut s, s.revision(), native_nodes(false, "Receipt Live 2")) { code = 20u8 }
+        // Before submit/receipt: Frame 1 geometry & label remain!
+        if s.presented_label(h_id) != .Some("Receipt Live 1, text") { code = 21u8 }
+        if s.presented_rect_of(h_id) != .Some(rh1) { code = 22u8 }
+        if !s.step_and_present() { code = 23u8 }
+        if s.presented_rect_of(h_id) != .Some(rh1) { code = 24u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r2) {
+            if r2.presented_ns() is .Some(ns) { t2 = ns } else { code = 25u8 }
+            ser2 = r2.submit_serial
+            if t2 <= t1 || ser2 <= ser1 || lgen2 == lgen1 { code = 26u8 }
+            if s.presented_label(h_id) != .Some("Receipt Live 2, text") { code = 27u8 }
+            if s.presented_rect_of(h_id) is .Some(rh) {
+                rh2 = rh
+                if !(rh.w > rh1.w + 100.0) { code = 28u8 }
+            } else { code = 29u8 }
+        } else { code = 29u8 }
+    }
+    if code == 0u8 {
+        log_line("RESIZED_2 serial=$ser2 presented_ns=$t2 lgen=$lgen2 header_w=${rh2.w}")
+    }
+
+    // Stage 3: Scroll -> updated presented_scroll_offset & shifted row_a geometry only after receipt.
+    let t3 = 0u64
+    let ser3 = 0u64
+    let off3: f32 = 0.0
+    let ra3 = ui.Rect.zero()
+    let sc_rect = ui.Rect.zero()
+    if code == 0u8 {
+        if s.presented_rect_of(sc_id) is .Some(sr) && s.presented_rect_of(a_id) is .Some(ra_pre) {
+            sc_rect = sr
+            if s.presented_scroll_offset(sc_id) != .Some(0.0) { code = 30u8 }
+            s.input(.Wheel { x: sc_rect.x + sc_rect.w * 0.5, y: sc_rect.y + sc_rect.h * 0.5, dy: 48.0 })
+            if s.presented_scroll_offset(sc_id) != .Some(0.0) { code = 31u8 }
+            if !s.step_and_present() { code = 32u8 }
+            if s.presented_scroll_offset(sc_id) != .Some(0.0) { code = 33u8 }
+            if pump_until_promoted(mut s, mut ev) is .Some(r3) {
+                if r3.presented_ns() is .Some(ns) { t3 = ns } else { code = 34u8 }
+                ser3 = r3.submit_serial
+                if ser3 <= ser2 || t3 <= t2 { code = 35u8 }
+                if s.presented_scroll_offset(sc_id) is .Some(off) {
+                    off3 = off
+                    if !(off > 0.0) { code = 36u8 }
+                } else { code = 37u8 }
+                if s.presented_rect_of(a_id) is .Some(ra) {
+                    ra3 = ra
+                    if !(ra.y < ra_pre.y) { code = 38u8 }
+                } else { code = 39u8 }
+            } else { code = 39u8 }
+        } else { code = 30u8 }
+    }
+    if code == 0u8 {
+        log_line("SCROLLED_3 serial=$ser3 presented_ns=$t3 scroll_y=$off3 row_a_y=${ra3.y}")
+    }
+
+    // Stage 4: Keyed reorder (row_b before row_a) -> preserved until receipt, then flipped!
+    let t4 = 0u64
+    let ser4 = 0u64
+    let ra4 = ui.Rect.zero()
+    let rb4 = ui.Rect.zero()
+    if code == 0u8 {
+        if !commit_native(mut s, s.revision(), native_nodes(true, "Receipt Live 4")) { code = 40u8 }
+        if s.presented_label(h_id) != .Some("Receipt Live 2, text") { code = 41u8 }
+        if s.presented_rect_of(a_id) is .Some(ra_m) && s.presented_rect_of(b_id) is .Some(rb_m) {
+            if !(ra_m.y < rb_m.y) { code = 42u8 }
+        } else { code = 43u8 }
+        if !s.step_and_present() { code = 44u8 }
+        if pump_until_promoted(mut s, mut ev) is .Some(r4) {
+            if r4.presented_ns() is .Some(ns) { t4 = ns } else { code = 45u8 }
+            ser4 = r4.submit_serial
+            if ser4 <= ser3 || t4 <= t3 { code = 46u8 }
+            if s.presented_label(h_id) != .Some("Receipt Live 4, text") { code = 47u8 }
+            if s.presented_rect_of(a_id) is .Some(ra) && s.presented_rect_of(b_id) is .Some(rb) {
+                ra4 = ra
+                rb4 = rb
+                if !(rb.y < ra.y) { code = 48u8 }
+            } else { code = 49u8 }
+        } else { code = 49u8 }
+    }
+
+    if code == 0u8 {
+        log_line("REORDERED_4 serial=$ser4 presented_ns=$t4 row_b_y=${rb4.y} row_a_y=${ra4.y}")
+        log_line("MAC_RECEIPTS_NATIVE_OK")
+    } else {
+        let st = s.stats()
+        std.sys.Stdio.eprintln("MAC_RECEIPTS_NATIVE_FAIL code=$code armed=${st.armed} promoted=${st.promoted} dropped=${st.dropped} unknown=${st.unknown} zero=${st.rejected_zero_time} stale=${st.rejected_stale}")
+    }
+    vein_host_mac.MacSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacReceiptHost, std.sys.SystemStdio } { run_native_window_proof() }
+}

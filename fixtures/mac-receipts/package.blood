@@ -1,0 +1,14 @@
+Package {
+    name: "vein_mac_receipts"
+    version: "0.1.0"
+    entry: "vein_mac_receipts.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "vein_ui_engine" },
+        Dep { name: "vein_host_mac", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["blood_mac_receipt_test_inject"] }
+    test_deps: [Dep { name: "verify" }]
+}
