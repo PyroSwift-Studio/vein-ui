@@ -344,6 +344,7 @@ pub linear struct Tree {
     priv outside_consumed: bool = false
     priv env_pending: bool = false
     priv env_stamp: Option<ui.authority.Stamp> = .None
+    priv backing_pending: bool = false
 }
 @derive(Copy)
 priv struct ScopeRestore { id: ui.Id, saved: Option<ui.authority.Pick> }
@@ -748,14 +749,27 @@ pub fn Tree.environment(t: Tree) -> Environment { t.model.environment }
 pub fn Tree.set_environment(mut t: Tree, env: Environment) -> bool {
     if !env.valid() { return false }
     let old = t.model.environment
-    if env == old { return true }
-    if old.visible && !env.visible {
+    // An exact adapter must stay exact for this Tree lifetime; dropping the
+    // backing observation cannot masquerade as a nominal but authoritative map.
+    if old.backing is .Some(_) && env.backing is .None { return false }
+    if env == old && !t.backing_pending { return true }
+    if (old.visible && !env.visible) || old.backing != env.backing || old.backing_scale != env.backing_scale {
         t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+        t.outside_consumed = false
+    }
+    if old.visible && !env.visible {
         if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
         t.outside_consumed = false
         t.scene.pause_motion()
     } else if !old.visible && env.visible { t.scene.resume_motion() }
     t.model.environment = env
+    t.backing_pending = false
+    if env.backing is .Some(b) {
+        let viewport = t.scene.vp()
+        if viewport.w != b.logical_width || viewport.h != b.logical_height {
+            t.scene.input_with(mut t.model, .Resize { width: b.logical_width, height: b.logical_height }, draw_model, deliver)
+        }
+    }
     t.env_pending = true
     t.env_stamp = .None
     t.scene.prefer(if env.visible { env.motion } else { .Instant })
@@ -771,25 +785,33 @@ pub fn Tree.set_environment(mut t: Tree, env: Environment) -> bool {
     true
 }
 
-pub fn Tree.frame_work(t: Tree) -> ui.FrameWork { if t.model.environment.visible { t.scene.frame_work() } else { ui.FrameWork {} } }
+pub fn Tree.frame_work(t: Tree) -> ui.FrameWork { if t.model.environment.visible && !t.backing_pending { t.scene.frame_work() } else { ui.FrameWork {} } }
 
 pub fn Tree.pixel_rect(t: Tree, id: ui.Id) -> Option<PixelRect> {
     if !t.model.environment.visible || t.env_pending || !t.scene.overlay_semantics_current() { return .None }
     let .Some(r) = t.scene.rect_of(id) else { return .None }
-    snap_rect(r, t.model.environment.backing_scale)
+    if t.model.environment.backing is .Some(b) { b.snap(r) }
+    else { snap_rect(r, t.model.environment.backing_scale) }
+}
+
+/// Only a confirmed exact backing snapshot can normalize device coordinates.
+pub fn Tree.pixel_to_logical(t: Tree, stamp: ui.authority.Stamp, x: f32, y: f32) -> Option<ui.canvas.Pt> {
+    if !t.display_current() || t.scene.latch.routes().stamp != stamp { return .None }
+    let .Some(b) = t.model.environment.backing else { return .None }
+    b.inverse(x, y)
 }
 
 /// A host requests a refresh only when the existing Blood Scene has frame work.
 /// This does not certify that a frame was displayed.
-pub fn Tree.wants_frame_now(t: Tree) -> bool { t.model.environment.visible && t.scene.wants_frame_now() }
+pub fn Tree.wants_frame_now(t: Tree) -> bool { t.model.environment.visible && !t.backing_pending && t.scene.wants_frame_now() }
 pub fn Tree.next_deadline_ns(t: Tree) -> Option<u64> {
-    if t.model.environment.visible { t.scene.next_deadline_ns() } else { .None }
+    if t.model.environment.visible && !t.backing_pending { t.scene.next_deadline_ns() } else { .None }
 }
 
 /// Services pending input/layout/paint against the committed model without changing
 /// its revision or confirming presentation. An idle step does not submit paint.
 pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mut shell: S, text: T) -> ui.engine.FrameKind {
-    if !t.model.environment.visible { return .Idle }
+    if !t.model.environment.visible || t.backing_pending { return .Idle }
     let kind = t.scene.step_with(t.model, mut shell, text, draw_model)
     if t.env_pending && !(kind is .Idle) { t.env_stamp = t.scene.prepared_stamp() }
     kind
@@ -905,12 +927,12 @@ pub fn Tree.control(t: Tree, id: ui.Id) -> Option<ui.authority.Pick> {
     t.scene.control(id)
 }
 pub fn Tree.prepared_stamp(t: Tree) -> Option<ui.authority.Stamp> {
-    if !t.model.environment.visible { return .None }
+    if !t.model.environment.visible || t.backing_pending { return .None }
     if t.env_pending { return t.env_stamp }
     t.scene.prepared_stamp()
 }
 pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> bool {
-    if !t.model.environment.visible || (t.env_pending && t.env_stamp != .Some(receipt.stamp)) { return false }
+    if !t.model.environment.visible || t.backing_pending || (t.env_pending && t.env_stamp != .Some(receipt.stamp)) { return false }
     t.scene.submit_present(receipt)
 }
 pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool {
@@ -1004,6 +1026,18 @@ pub fn Tree.edit_field(mut t: Tree, pick: ui.authority.Pick, change: ui.FieldCha
 }
 pub fn Tree.input(mut t: Tree, ev: ui.Input) {
     if t.model.rev == std.u64.MAX { return }
+    if ev is .Resize { .. } && t.model.environment.backing is .Some(_) {
+        // Even a same-size native resize may signal a backing-scale change.
+        // Wait for a complete snapshot instead of guessing the new target.
+        if !t.backing_pending {
+            t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+            t.outside_consumed = false
+        }
+        t.backing_pending = true
+        t.env_pending = true
+        t.env_stamp = .None
+        return
+    }
     if !environment_ready(t) && !(ev is .Resize { .. } | .Tick { .. } | .Cancel) { return }
     if ev is .Down { x, y } {
         t.outside_consumed = false

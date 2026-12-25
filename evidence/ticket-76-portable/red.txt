@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_environment_replay:vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed#9136e806c097 (fixtures/environment/environment_tests.blood:474)
+
+  rerun: blood test 'vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed' --engine native
+listed=0 picked=16 executed=16 passed=15 failed=1 skipped=0 refused=0

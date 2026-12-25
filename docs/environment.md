@@ -9,9 +9,37 @@ rejected without touching the model, receipt or pending frame.
 - **Geometry:** layout stays in points. `Tree.pixel_rect(id)` maps the
   confirmed current environment's logical endpoints to integer device edges.
   Adjacent tracks use the same edge rather than independently rounding widths.
-  Extreme/unrepresentable edges return absence. Existing `rect_of` remains
-  the generated logical layout query, not a native display receipt. Native
-  renderer changes, compositor output and DPI discovery are separate gates.
+  Extreme/unrepresentable edges return absence. Default `backing: .None`
+  preserves the legacy nominal projection, not an authoritative backing extent.
+  Existing `rect_of` remains the generated logical layout query.
+- **Exact host geometry (#76 portable slice):** the host may include
+  `Environment.backing = .Some(BackingGeometry)` with positive logical
+  viewport and actual integer backing dimensions. This option is only valid
+  for a renderer projecting the entire viewport to the entire zero-origin
+  target; other transforms are not supported. Nominal `backing_scale` is the
+  effective scale already applied by the adapter (do not multiply app zoom
+  again). Each observed target axis must differ by less than one pixel from
+  its nominal extent; actual axes determine forward/inverse mapping even
+  for uneven rounding (101×103 points at 1.25 → 126×129 pixels). The portable
+  ceiling is 16,384 per axis and 33,554,432 pixels (128 MiB for a single RGBA8
+  target). Hosts must additionally enforce actual device/generation and
+  whole-chain allocation limits. Zero/nonfinite/invalid/incoherent inputs
+  are refused before changing the Tree.
+- **Exact frame lifecycle:** use the complete host snapshot to atomically
+  update logical viewport and backing extent. A raw Resize notification
+  (including same-logical-size backing changes) cancels capture and prevents
+  frame submission until a fresh complete environment is supplied. Do not
+  forward Resize after the complete snapshot; it is already applied. A
+  subsequent theme/direction/visibility update carries forward the backing
+  snapshot (e.g. `Tree.environment()`); switching an exact Tree back to
+  nominal is refused. For device coordinates use
+  `Tree.pixel_to_logical(confirmed_stamp, x, y)` against the current confirmed
+  frame before forwarding the resulting logical input. It rejects nominal,
+  stale, foreign, hidden, in-flight and nonfinite input; finite outside
+  coordinates are preserved for current capture handling. It is not a
+  replacement for native event ownership or a claim of physical display.
+  Exact mapping is sourced by the host's actual preparation target, never
+  by prior readback size, screen-at-pointer, or guessed physical DPI.
 - **Direction:** RTL reflects the existing allocator's direct child positions
   for rows (including weighted/wrapped), columns, stack/scroll and grids,
   leaving declaration order, track widths, ownership and glyph shaping intact.
@@ -26,6 +54,9 @@ rejected without touching the model, receipt or pending frame.
 - **Typography:** font scale goes into the existing Blood Font and host-neutral
   text metrics, not a second text engine. A scale or direction change causes a
   rebuild/relayout through the existing Scene; keyed lifetime is retained.
+  A pure backing change instead requests Paint only. Native glyph atlas
+  invalidation and proving hinted metrics equivalence remain native host
+  work; this portable seam uses the same logical OutlineText as before.
 - **Palette:** optional `NodePaint.fill_role`, `ink_role`, `hover_role` resolve
   the existing Blood Theme dark/light roles; high-contrast supplies explicit
   light/dark ink/surface pairs. Ambiguous explicit fill/ink plus a token role
@@ -54,7 +85,8 @@ rejected without touching the model, receipt or pending frame.
 - **Evidence:** `frame_work()` reports actual last-frame build/layout/paint
   phases (including actual anchor-cap remeasure); probes count the last layout
   pass, and are zero when no layout ran rather than stale cached probes.
-  Hidden no-step reports zero. It is not a cumulative performance benchmark.
+  Hidden or waiting-for-backing no-step reports zero. It is not a cumulative
+  performance benchmark.
 
 The staging patch adds a style inline mirror flag (legacy default false; pinned
 Style size and wire ABI unchanged), calls the same allocator, and adds narrow
