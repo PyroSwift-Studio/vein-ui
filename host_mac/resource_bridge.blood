@@ -30,10 +30,6 @@ pub struct MacResourceBridge {
     warm_heap_allocs_delta: u64 = 0u64
 }
 
-pub fn MacSession.environment(s: MacSession) -> vein_ui_engine.Environment {
-    s.tree.environment()
-}
-
 pub fn MacSession.backing_request(s: MacSession) -> Option<vein_ui_engine.BackingRequest> {
     s.tree.backing_request()
 }
