@@ -25,6 +25,8 @@ See [the engine contract](docs/native-tracer-contract.md) and [ticket evidence](
 Run `scripts/web-preview.sh /path/to/pin` for the pinned Blood browser fixture.
 See [local toolchain and browser qualification](docs/web-preview-tracer.md). This is upstream preview evidence, not Vein browser support.
 
+The separate raw Vein Tree tracer runs with `scripts/web-preview.sh /path/to/pin --vein-tree`. See [browser receipt and ownership](docs/web-tree-host.md) for its qualified Canvas 2D subset.
+
 ## Stable identity replay
 
 For the typed keyed declaration, validated ownership permit, owner lifetime, and

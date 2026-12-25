@@ -1,0 +1,11 @@
+REJECTED: duplicate replacing omitted shard (same row count)
+REJECTED: omitted shard
+REJECTED: wrong manifest entry
+REJECTED: wrong compiler path
+REJECTED: wrong seed compiler identity
+REJECTED: second metadata shard
+REJECTED: rehashed non-metadata definition
+REJECTED: wrong target layout
+REJECTED: same-length corrupt shard
+REJECTED: symlink shard
+Restored input passes all shard checks

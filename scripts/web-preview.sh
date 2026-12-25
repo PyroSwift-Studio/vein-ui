@@ -3,7 +3,10 @@
 set -euo pipefail
 die() { printf "BLOCKED: %s\n" "$*" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
-[[ $# == 1 ]] || { echo "usage: $0 <Blood-v0.0.22-directory>" >&2; exit 2; }
+[[ $# == 1 || ($# == 2 && $2 == --vein-tree) ]] || { echo "usage: $0 <Blood-v0.0.22-directory> [--vein-tree]" >&2; exit 2; }
+mode=${2:-upstream}
+entry=preview
+if [[ "$mode" == --vein-tree ]]; then entry=vein_ui_engine; fi
 pin=$(cd "$1" && pwd)
 source=0d07ddcf89721ce27cff19f8a346029fc0f28937
 archive=blood-0.0.22-macos-arm64.tar.gz
@@ -15,7 +18,7 @@ grep -Fxq "$release  $archive" "$pin/SHA256SUMS.txt" || die "release checksum li
 [[ $(git -C "$pin/source" rev-parse HEAD) == "$source" ]] || die "Blood source pin mismatch"
 mkdir -p "$repo/build"
 out=$(mktemp -d "$repo/build/web-preview.XXXXXX")
-echo "Evidence directory: $out"
+echo "Evidence directory: $out (entry=$entry)"
 mkdir "$out/toolchain" "$out/upstream" "$out/preview"
 tar -xzf "$pin/$archive" -C "$out/toolchain"
 blood="$out/toolchain/blood"
@@ -43,17 +46,43 @@ cd "$out/upstream"
 export BLOOD="$blood" BLOOD_CC="$clang" BLOOD_WASM_LD="$ld" BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE="$out/obj-cache" BLOOD_PKG_CACHE="$out/pkg-cache" BLOOD_NO_VERDICT_CACHE=1
 # Preserve the ordinary upstream recipe and its diagnostics. Only the known macOS backend
 # failure is eligible for the split IR/bitcode route.
-set +e
-BLOOD_CC="$clang" BLOOD_WASM_LD="$ld" PATH="$(dirname "$ld"):$PATH" bash tools/ui-preview/build.sh "$PWD/tools/ui-preview/switches.blood" "$out/preview" >"$out/stock-build.txt" 2>&1
-stock=$?
-set -e
+stock=0
+if [[ "$mode" == --vein-tree ]]; then
+    # The qualified split path is intentional for this staged engine; no fake
+    # stock-build failure. The normal pinned upstream tracer remains separate.
+    for patch in constraint-flow overlay-anchors planned-grid composite-semantics environment; do
+        "$repo/scripts/stage-$patch.sh" "$out/upstream" | tee "$out/$patch-patch.txt"
+    done
+    shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-projector.before.sha256"
+    git apply --check "$repo/patches/blood-v0.0.22-web-projector.patch"
+    git apply "$repo/patches/blood-v0.0.22-web-projector.patch"
+    shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-projector.after.sha256"
+    cp -R "$repo/engine" "$out/upstream/engine"
+    cp "$repo/fixtures/web-tree/bridge.blood" "$out/upstream/engine/web_bridge.blood"
+    # Web dependency exists only in this disposable target; native package and API unchanged.
+    sed -i '' 's/Dep { name: "ui", allow_ffi: true }/Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.web" }/; /version:/a\
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "web_*"] }
+' engine/package.blood
+    printf '%s\n' 'Workspace { members: ["std", "pkg/verify", "pkg/abi", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/web", "engine"] }' > workspace.blood
+    "$blood" --db db load . > "$out/load.txt" 2>&1 || { cat "$out/load.txt"; die "Vein workspace rejected"; }
+    "$blood" --db db build "$entry" --cdylib --target wasm32-unknown-unknown --emit-ir -o "$out/ir" 2>&1 | tee "$out/ir-build.txt" || die "Vein IR emission failed"
+    (cd "$repo" && shasum -a 256 engine/*.blood fixtures/web-tree/* patches/blood-v0.0.22-web-projector.* > "$out/vein-source.sha256")
+    stock=1
+else
+    set +e
+    BLOOD_CC="$clang" BLOOD_WASM_LD="$ld" PATH="$(dirname "$ld"):$PATH" bash tools/ui-preview/build.sh "$PWD/tools/ui-preview/switches.blood" "$out/preview" >"$out/stock-build.txt" 2>&1
+    stock=$?
+    set -e
+    if [[ $stock != 0 ]]; then
+        cat "$out/stock-build.txt"
+        grep -q 'cannot target .*wasm32-unknown-unknown' "$out/stock-build.txt" || { echo 'BLOCKED: unexpected upstream build failure'; exit 1; }
+        (
+            cd .blood/ui-preview || die "preview stage missing"
+            "$blood" --db db build preview --cdylib --target wasm32-unknown-unknown --emit-ir -o "$out/ir"
+        ) 2>&1 | tee "$out/ir-build.txt" || die "Blood IR emission failed"
+    fi
+fi
 if [[ $stock != 0 ]]; then
-    cat "$out/stock-build.txt"
-    grep -q 'cannot target .*wasm32-unknown-unknown' "$out/stock-build.txt" || { echo 'BLOCKED: unexpected upstream build failure'; exit 1; }
-    (
-        cd .blood/ui-preview || die "preview stage missing"
-        "$blood" --db db build preview --cdylib --target wasm32-unknown-unknown --emit-ir -o "$out/ir"
-    ) 2>&1 | tee "$out/ir-build.txt" || die "Blood IR emission failed"
     mkdir "$out/bc"
     # Pinned emitter compiler/emit/types.blood:186–190 uses derive-key BLAKE3,
     # not raw SHA256. Build a tiny native helper using exact source std separately.
@@ -67,11 +96,11 @@ if [[ $stock != 0 ]]; then
         "$blood" --db db load . &&
         "$blood" --db db build seed_digest.main -o "$out/seed-digest"
     ) >"$out/digest-build.txt" 2>&1 || { cat "$out/digest-build.txt"; die "seed digest helper build failed"; }
-    node "$repo/fixtures/web-preview/seed.mjs" "$out/ir" "$clang" "$out/seed-digest" | tee "$out/seed-verification.txt" || die "IR seed verification failed"
+    node "$repo/fixtures/web-preview/seed.mjs" "$out/ir" "$clang" "$out/seed-digest" "$entry" | tee "$out/seed-verification.txt" || die "IR seed verification failed"
     tail -n +2 "$out/seed-verification.txt" > "$out/ir-shards.sha256"
     [[ -s "$out/ir-shards.sha256" ]] || die "missing SHA256 receipts"
     (cd "$out/ir" && shasum -a 256 -c "$out/ir-shards.sha256") >"$out/ir-sha256-check.txt" || die "IR SHA256 receipt verification failed"
-    node "$repo/fixtures/web-preview/seed-negative.mjs" "$out/ir" "$clang" "$out/seed-digest" "$out" | tee "$out/seed-negative.txt" || die "IR negative controls failed"
+    node "$repo/fixtures/web-preview/seed-negative.mjs" "$out/ir" "$clang" "$out/seed-digest" "$out" "$entry" | tee "$out/seed-negative.txt" || die "IR negative controls failed"
     # The pinned emitter's metadata-only module has a target triple but no layout.
     # Copy the exact layout from the generated runtime shard into a derived copy only.
     layout=$(grep '^target datalayout = ' "$out/ir/0021-rt.ll") || die "runtime data layout missing"
@@ -94,18 +123,28 @@ if [[ $stock != 0 ]]; then
     cp pkg/ui/web/js/{abi,trap,host,window,render,editor}.js "$out/preview/"
     cp tools/ui-preview/index.html "$out/preview/"
     cp pkg/ui/linux/shaders.wgsl.inc "$out/preview/ui.wgsl"
-    cp tools/ui-preview/switches.blood "$out/preview/view.txt"
+    if [[ "$mode" == --vein-tree ]]; then
+        sed -e 's/Blood UI · Live preview/Vein UI browser tracer/' -e 's/Switches that keep their identity/One retained Vein tree/' -e '/<p data-example>/d' -e 's/data-height="134"/data-height="160"/' -e 's/Blood preview/Vein raw buttons/' -e '/<section>/,/<\/section>/d' tools/ui-preview/index.html > "$out/preview/index.html"
+        cp "$repo/fixtures/web-tree/bridge.blood" "$out/preview/view.txt"
+    else
+        cp tools/ui-preview/switches.blood "$out/preview/view.txt"
+    fi
     echo 'build_lane=split Blood IR / Clang bitcode / LLD' | tee "$out/lane.txt"
 else
     echo 'build_lane=stock' | tee "$out/lane.txt"
 fi
 (cd "$out/preview"; shasum -a 256 * > "$out/artifacts.sha256")
 chmod a-w "$out/preview/"*
-node tools/ui-preview/replay.js "$out/preview" | tee "$out/upstream-replay.txt" || die "upstream replay failed"
-node "$repo/fixtures/web-preview/contract.mjs" "$out/preview" | tee "$out/contract.txt" || die "contract failed"
+fixture=web-preview
+if [[ "$mode" == --vein-tree ]]; then
+    fixture=web-tree
+else
+    node tools/ui-preview/replay.js "$out/preview" | tee "$out/upstream-replay.txt" || die "upstream replay failed"
+fi
+node "$repo/fixtures/$fixture/contract.mjs" "$out/preview" | tee "$out/contract.txt" || die "contract failed"
 if [[ ${WEB_PREVIEW_BUILD_ONLY:-0} == 1 ]]; then
     echo 'NOT RUN: local browser proof; run the printed command with localhost access.'
-    printf 'node %q %q %q %q\n' "$repo/fixtures/web-preview/browser.mjs" "$out/preview" "$chrome" "$out"
+    printf 'node %q %q %q %q\n' "$repo/fixtures/$fixture/browser.mjs" "$out/preview" "$chrome" "$out"
     exit 0
 fi
-node "$repo/fixtures/web-preview/browser.mjs" "$out/preview" "$chrome" "$out" | tee "$out/browser.txt" || die "browser proof failed"
+node "$repo/fixtures/$fixture/browser.mjs" "$out/preview" "$chrome" "$out" | tee "$out/browser.txt" || die "browser proof failed"

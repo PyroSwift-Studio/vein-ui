@@ -1,0 +1,1205 @@
+--- a/pkg/ui/web/surface.blood
++++ b/pkg/ui/web/surface.blood
+@@ -116,12 +116,17 @@
+ /// Retained window, headless frame buffers, and reusable projection scratch slices.
+ pub struct Surface<Msg> {
+     win: ui.Scene<Msg>
++    projection: Projector
++    last_was_pointer: bool = false
++}
++
++/// Owns only a headless frame sink and projection scratch; no Scene.
++pub struct Projector {
+     shell: ui.Window
+     mirror: ui.engine.Projected
+     runs: Vec<ui.engine.TextRun>
+     controls: Vec<ui.engine.A11yNode>
+     surfaces: Vec<SurfaceWire>
+-    last_was_pointer: bool = false
+     priv sel_override: bool = false
+     priv sel_focus: ui.Id = ui.Id.none()
+     priv sel_has_owner: bool = false
+@@ -147,19 +152,21 @@
+ pub fn Surface.open_with_capacity<Msg>(capacity: u64, width: f32, height: f32, reduced: bool) -> Surface<Msg> {
+     let win = ui.Scene.open<Msg>(capacity, width, height)
+     if reduced { win.prefer(.Reduced) }
++    Surface<Msg> { win: move win, projection: Projector.open(capacity) }
++}
++
++pub fn Projector.open(capacity: u64) -> Projector {
+     let shell = ui.Window.headless(.Dark)
+     if capacity > DEFAULT_CAPACITY {
+         shell.core.fb.quads.reserve(std.u64.saturating_mul(capacity, 2u64))
+         shell.core.fb.runs.reserve(capacity)
+     }
+-    Surface<Msg> {
+-        win: move win
++    Projector {
+         shell: move shell
+         mirror: ui.engine.Projected { hits: Vec.with_capacity<ui.engine.Hit>(capacity), runs: [], quads: [] }
+         runs: Vec.with_capacity<ui.engine.TextRun>(capacity)
+         controls: Vec.with_capacity<ui.engine.A11yNode>(capacity)
+         surfaces: Vec.with_capacity<SurfaceWire>(8u64)
+-        last_was_pointer: false
+         field_control_nodes: Vec.with_capacity<u32>(capacity)
+     }
+ }
+@@ -168,41 +175,43 @@
+ pub fn Surface.reserve<Msg>(mut s: Surface<Msg>, new_cap: u64) {
+     s.win.reserve(new_cap)
+     let quad_cap = std.u64.saturating_mul(new_cap, 2u64)
+-    if quad_cap > s.shell.core.fb.quads.len() {
+-        s.shell.core.fb.quads.reserve(quad_cap - s.shell.core.fb.quads.len())
++    if quad_cap > s.projection.shell.core.fb.quads.len() {
++        s.projection.shell.core.fb.quads.reserve(quad_cap - s.projection.shell.core.fb.quads.len())
+     }
+-    if new_cap > s.shell.core.fb.runs.len() {
+-        s.shell.core.fb.runs.reserve(new_cap - s.shell.core.fb.runs.len())
++    if new_cap > s.projection.shell.core.fb.runs.len() {
++        s.projection.shell.core.fb.runs.reserve(new_cap - s.projection.shell.core.fb.runs.len())
+     }
+-    if new_cap > s.runs.len() { s.runs.reserve(new_cap - s.runs.len()) }
+-    if new_cap > s.controls.len() { s.controls.reserve(new_cap - s.controls.len()) }
+-    if new_cap > s.field_control_nodes.len() {
+-        s.field_control_nodes.reserve(new_cap - s.field_control_nodes.len())
++    if new_cap > s.projection.runs.len() { s.projection.runs.reserve(new_cap - s.projection.runs.len()) }
++    if new_cap > s.projection.controls.len() { s.projection.controls.reserve(new_cap - s.projection.controls.len()) }
++    if new_cap > s.projection.field_control_nodes.len() {
++        s.projection.field_control_nodes.reserve(new_cap - s.projection.field_control_nodes.len())
+     }
+-    if new_cap > s.mirror.hits.len() { s.mirror.hits.reserve(new_cap - s.mirror.hits.len()) }
+-    if new_cap > s.surfaces.len() { s.surfaces.reserve(new_cap - s.surfaces.len()) }
++    if new_cap > s.projection.mirror.hits.len() { s.projection.mirror.hits.reserve(new_cap - s.projection.mirror.hits.len()) }
++    if new_cap > s.projection.surfaces.len() { s.projection.surfaces.reserve(new_cap - s.projection.surfaces.len()) }
+ }
+ 
+ /// Authoritative UTF-8 value of the focused editable single-line field when omitted from
+ /// `controls` (such as when scrolled offscreen), or `.None` otherwise.
+ pub fn Surface.focus_value<Msg>(s: Surface<Msg>) -> Option<str> {
+-    if !s.has_focus_value { return .None }
+-    if s.focus_value_len == 0u32 { return .Some("") }
++    if !s.projection.has_focus_value { return .None }
++    if s.projection.focus_value_len == 0u32 { return .Some("") }
+     let bytes = s.win.slab.v.decl.bytes.view_of()
+-    let at = s.focus_value_at.to_u64()
+-    let len = s.focus_value_len.to_u64()
++    let at = s.projection.focus_value_at.to_u64()
++    let len = s.projection.focus_value_len.to_u64()
+     if at > bytes.len() || len > bytes.len() - at { return .None }
+     try { .Some(std.text.from_utf8_slice(bytes[at..at + len])?) } catch { std.Malformed => .None }
+ }
+ 
+ /// Returns the next wakeup schedule derived from `s`'s window state.
+ @budget(max_heap_allocs: 0)
+-pub fn Surface.wakeup<Msg>(s: Surface<Msg>) -> Wakeup {
+-    if s.win.quit {
++pub fn Surface.wakeup<Msg>(s: Surface<Msg>) -> Wakeup { scene_wakeup(s.win) }
++
++priv fn scene_wakeup<Msg>(win: ui.Scene<Msg>) -> Wakeup {
++    if win.quit {
+         Wakeup.Idle
+-    } else if s.win.wants_frame_now() {
++    } else if win.wants_frame_now() {
+         Wakeup.Now
+-    } else if s.win.next_deadline_ns() is .Some(deadline_ns) {
++    } else if win.next_deadline_ns() is .Some(deadline_ns) {
+         Wakeup.At { deadline_ns }
+     } else {
+         Wakeup.Idle
+@@ -259,6 +268,10 @@
+ 
+ /// Shared post-step projection, selection capture, surfaces, and frame summary.
+ priv fn finish_step<Msg>(mut s: Surface<Msg>, key_sel_changed: bool) -> FrameHeader {
++    s.projection.project(s.win, key_sel_changed)
++}
++
++pub fn Projector.project<Msg>(mut s: Projector, win: ui.Scene<Msg>, key_sel_changed: bool) -> FrameHeader {
+     let fb = s.shell.core.fb
+ 
+     let anchor = 0u32
+@@ -269,19 +282,19 @@
+     let focus_editable = false
+     let focus_node = ui.NO_NODE
+     let focus_val_len = 0u32
+-    let (cur_has_owner, cur_owner_key, cur_owner_gen) = match s.win.eph.focus_owner {
++    let (cur_has_owner, cur_owner_key, cur_owner_gen) = match win.eph.focus_owner {
+         .Some(o) => (true, o.key, o.gen)
+         .None => (false, 0u64, 0u64)
+     }
+-    for field in s.win.slab.v.fields {
++    for field in win.slab.v.fields {
+         if field.kind is .MultiLine {
+             has_multiline = true
+             continue
+         }
+         let node = field.node.to_u64()
+-        if node >= s.win.slab.v.decl.id.len() { continue }
+-        let fid = s.win.slab.v.decl.id[node]
+-        if fid == s.win.eph.focus {
++        if node >= win.slab.v.decl.id.len() { continue }
++        let fid = win.slab.v.decl.id[node]
++        if fid == win.eph.focus {
+             saw_focus_field = true
+             if !field.read_only {
+                 focus_editable = true
+@@ -295,7 +308,7 @@
+                 anchor = decl_a
+                 caret = decl_c
+             } else if key_sel_changed {
+-                let (sel_a, sel_c) = published_field_selection(s.win.eph, s.win.slab.v.decl, fid, field)
++                let (sel_a, sel_c) = published_field_selection(win.eph, win.slab.v.decl, fid, field)
+                 if sel_a != decl_a || sel_c != decl_c {
+                     s.sel_override = true
+                     s.sel_focus = fid
+@@ -332,18 +345,18 @@
+     }
+     if !saw_focus_field { s.sel_override = false }
+ 
+-    let hit_cap = std.num.max<u64>(s.win.slab.v.decl.len(), s.win.slab.shown.ghost_cap)
++    let hit_cap = std.num.max<u64>(win.slab.v.decl.len(), win.slab.shown.ghost_cap)
+     s.mirror.hits.clear()
+     if hit_cap > 0u64 { s.mirror.hits.reserve(hit_cap) }
+     s.controls.clear()
+     s.field_control_nodes.clear()
+-    let field_cap = s.win.slab.v.fields.len()
++    let field_cap = win.slab.v.fields.len()
+     if field_cap > 0 { s.field_control_nodes.reserve(field_cap) }
+-    s.win.project_controls(mut s.mirror)
++    win.project_controls(mut s.mirror)
+     let focus_in_controls = false
+     for hit in s.mirror.hits {
+-        if hit.kind is .Button && s.win.a11y.node(hit.id) is .Some(sem) {
+-            if has_multiline && sem.role is .TextField && is_multiline_field_id(s.win.slab.v.fields.view_of(), hit.id) {
++        if hit.kind is .Button && win.a11y.node(hit.id) is .Some(sem) {
++            if has_multiline && sem.role is .TextField && is_multiline_field_id(win.slab.v.fields.view_of(), hit.id) {
+                 continue
+             }
+             if sem.role is .TextField { s.field_control_nodes.push(hit.node) }
+@@ -353,7 +366,7 @@
+             node.w = hit.at.w
+             node.h = hit.at.h
+             node.flags = if hit.overlay { node.flags | CTRL_OVERLAY } else { node.flags & (255u8 ^ CTRL_OVERLAY) }
+-            if node.id == s.win.eph.focus.bits { focus_in_controls = true }
++            if node.id == win.eph.focus.bits { focus_in_controls = true }
+             s.controls.push(node)
+         }
+     }
+@@ -365,30 +378,30 @@
+     // non-editable labels, multiline editors, and clip indices untouched.
+     filter_non_editable_runs(
+         fb.runs.view_of(),
+-        s.win.slab.v.fields.view_of(),
++        win.slab.v.fields.view_of(),
+         s.field_control_nodes.view_of(),
+-        s.win.slab.v.decl.text_at.view_of(),
+-        s.win.slab.v.decl.text_len.view_of(),
+-        s.win.slab.v.decl.bytes.len(),
+-        s.win.slab.shown.field_preedit_node,
+-        s.win.slab.shown.field_text.len(),
++        win.slab.v.decl.text_at.view_of(),
++        win.slab.v.decl.text_len.view_of(),
++        win.slab.v.decl.bytes.len(),
++        win.slab.shown.field_preedit_node,
++        win.slab.shown.field_text.len(),
+         mut s.runs
+     )
+ 
+     let has_focus_value = false
+     let focus_value_at = 0u32
+     let focus_value_len = 0u32
+-    if focus_editable && !focus_in_controls && !s.win.eph.focus.is_none() {
+-        if s.win.field_route(s.win.eph.focus) is .Some(fr) && fr.kind is .SingleLine {
++    if focus_editable && !focus_in_controls && !win.eph.focus.is_none() {
++        if win.field_route(win.eph.focus) is .Some(fr) && fr.kind is .SingleLine {
+             if focus_val_len == 0u32 {
+                 has_focus_value = true
+             } else {
+                 let node = focus_node.to_u64()
+-                if node < s.win.slab.v.decl.text_at.len() {
+-                    let at = s.win.slab.v.decl.text_at[node]
++                if node < win.slab.v.decl.text_at.len() {
++                    let at = win.slab.v.decl.text_at[node]
+                     let at64 = at.to_u64()
+                     let len64 = focus_val_len.to_u64()
+-                    let bytes_len = s.win.slab.v.decl.bytes.len()
++                    let bytes_len = win.slab.v.decl.bytes.len()
+                     if at64 <= bytes_len && len64 <= bytes_len - at64 {
+                         has_focus_value = true
+                         focus_value_at = at
+@@ -403,7 +416,7 @@
+     s.focus_value_len = focus_value_len
+ 
+     s.surfaces.clear()
+-    for place in s.win.surfaces() {
++    for place in win.surfaces() {
+         let sflags = 0u32
+         if place.visible { sflags = sflags | SURFACE_VISIBLE }
+         if place.overlay { sflags = sflags | SURFACE_OVERLAY }
+@@ -417,9 +430,9 @@
+         })
+     }
+ 
+-    let focus_ring = s.win.slab.shown.focus_anchor != ui.NO_NODE
+-    let wakeup = s.wakeup()
+-    let text_len = if fb.text.len() > 0u64 { fb.text.len() } else { s.win.slab.v.decl.bytes.len() }
++    let focus_ring = win.slab.shown.focus_anchor != ui.NO_NODE
++    let wakeup = scene_wakeup(win)
++    let text_len = if fb.text.len() > 0u64 { fb.text.len() } else { win.slab.v.decl.bytes.len() }
+     FrameHeader {
+         focus_ring
+         wakeup
+@@ -433,9 +446,9 @@
+         clips: clamp_u32(fb.clips.len())
+         text_bytes: clamp_u32(text_len)
+         controls: clamp_u32(s.controls.len())
+-        name_bytes: clamp_u32(s.win.a11y.curr.name_bytes().len())
++        name_bytes: clamp_u32(win.a11y.curr.name_bytes().len())
+         surfaces: clamp_u32(s.surfaces.len())
+-        focus: s.win.eph.focus.bits
++        focus: win.eph.focus.bits
+         selection_anchor: anchor
+         selection_caret: caret
+         glass_layers: fb.glass_layers.to_u32()
+@@ -445,7 +458,7 @@
+         has_focus_value
+         focus_value_at
+         focus_value_len
+-        has_modal: has_active_modal_dialog(s.win)
++        has_modal: has_active_modal_dialog(win)
+     }
+ }
+ 
+@@ -502,9 +515,9 @@
+         s.win.quit = true
+     }
+     if !alive || s.win.quit {
+-        s.has_focus_value = false
+-        s.focus_value_at = 0u32
+-        s.focus_value_len = 0u32
++        s.projection.has_focus_value = false
++        s.projection.focus_value_at = 0u32
++        s.projection.focus_value_len = 0u32
+         return quit_header()
+     }
+ 
+@@ -522,7 +535,7 @@
+         s.win.eph.pointer_focus = true
+     }
+ 
+-    let _ = s.win.step_with(app, mut s.shell, ui.OutlineText {}, draw)
++    let _ = s.win.step_with(app, mut s.projection.shell, ui.OutlineText {}, draw)
+     finish_step(mut s, key_sel_changed)
+ }
+ 
+@@ -579,9 +592,9 @@
+         s.win.quit = true
+     }
+     if !alive || s.win.quit {
+-        s.has_focus_value = false
+-        s.focus_value_at = 0u32
+-        s.focus_value_len = 0u32
++        s.projection.has_focus_value = false
++        s.projection.focus_value_at = 0u32
++        s.projection.focus_value_len = 0u32
+         return quit_header()
+     }
+ 
+@@ -599,7 +612,7 @@
+         s.win.eph.pointer_focus = true
+     }
+ 
+-    let _ = s.win.step(app, mut s.shell, ui.OutlineText {})
++    let _ = s.win.step(app, mut s.projection.shell, ui.OutlineText {})
+     finish_step(mut s, key_sel_changed)
+ }
+ 
+@@ -708,7 +721,7 @@
+     had_focus: bool,
+     owner_before: Option<ui.authority.Owner>,
+ ) -> bool {
+-    if ok && s.sel_override && s.sel_focus == target { s.sel_override = false }
++    if ok && s.projection.sel_override && s.projection.sel_focus == target { s.projection.sel_override = false }
+     if ok && command == EDIT_SELECT && had_focus
+         && s.win.eph.focus == target && s.win.eph.focus_owner == owner_before {
+         let fresh = if s.win.staged {
+@@ -1031,62 +1044,122 @@
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_quads<Msg>(s: Surface<Msg>, mut out: [ui.engine.QuadInst]) -> u32 {
++    s.projection.copy_quads(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_quads(s: Projector, mut out: [ui.engine.QuadInst]) -> u32 {
+     copy_all(s.shell.core.fb.quads.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_tris<Msg>(s: Surface<Msg>, mut out: [ui.engine.TriInst]) -> u32 {
++    s.projection.copy_tris(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_tris(s: Projector, mut out: [ui.engine.TriInst]) -> u32 {
+     copy_all(s.shell.core.fb.tris.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_icons<Msg>(s: Surface<Msg>, mut out: [ui.engine.IconRun]) -> u32 {
++    s.projection.copy_icons(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_icons(s: Projector, mut out: [ui.engine.IconRun]) -> u32 {
+     copy_all(s.shell.core.fb.icons.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_runs<Msg>(s: Surface<Msg>, mut out: [ui.engine.TextRun]) -> u32 {
++    s.projection.copy_runs(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_runs(s: Projector, mut out: [ui.engine.TextRun]) -> u32 {
+     copy_all(s.runs.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_glyphs<Msg>(s: Surface<Msg>, mut out: [ui.engine.GlyphInst]) -> u32 {
++    s.projection.copy_glyphs(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_glyphs(s: Projector, mut out: [ui.engine.GlyphInst]) -> u32 {
+     copy_all(s.shell.core.fb.glyphs.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_strokes<Msg>(s: Surface<Msg>, mut out: [ui.engine.StrokeInst]) -> u32 {
++    s.projection.copy_strokes(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_strokes(s: Projector, mut out: [ui.engine.StrokeInst]) -> u32 {
+     copy_all(s.shell.core.fb.strokes.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_images<Msg>(s: Surface<Msg>, mut out: [ui.engine.ImageInst]) -> u32 {
++    s.projection.copy_images(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_images(s: Projector, mut out: [ui.engine.ImageInst]) -> u32 {
+     copy_all(s.shell.core.fb.images.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_clips<Msg>(s: Surface<Msg>, mut out: [ui.engine.ClipRect]) -> u32 {
++    s.projection.copy_clips(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_clips(s: Projector, mut out: [ui.engine.ClipRect]) -> u32 {
+     copy_all(s.shell.core.fb.clips.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_text<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32 {
++    s.projection.copy_text(s.win, mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_text<Msg>(s: Projector, win: ui.Scene<Msg>, mut out: [u8]) -> u32 {
+     let fb_text = s.shell.core.fb.text.view_of()
+-    let src = if fb_text.len() > 0u64 { fb_text } else { s.win.slab.v.decl.bytes.view_of() }
++    let src = if fb_text.len() > 0u64 { fb_text } else { win.slab.v.decl.bytes.view_of() }
+     copy_all(src, mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_controls<Msg>(s: Surface<Msg>, mut out: [ui.engine.A11yNode]) -> u32 {
++    s.projection.copy_controls(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_controls(s: Projector, mut out: [ui.engine.A11yNode]) -> u32 {
+     copy_all(s.controls.view_of(), mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn Surface.copy_names<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32 {
+-    copy_all(s.win.a11y.curr.name_bytes(), mut out)
++    s.projection.copy_names(s.win, mut out)
+ }
+ 
+ @budget(max_heap_allocs: 0)
++pub fn Projector.copy_names<Msg>(s: Projector, win: ui.Scene<Msg>, mut out: [u8]) -> u32 {
++    copy_all(win.a11y.curr.name_bytes(), mut out)
++}
++
++@budget(max_heap_allocs: 0)
+ pub fn Surface.copy_surfaces<Msg>(s: Surface<Msg>, mut out: [SurfaceWire]) -> u32 {
++    s.projection.copy_surfaces(mut out)
++}
++
++@budget(max_heap_allocs: 0)
++pub fn Projector.copy_surfaces(s: Projector, mut out: [SurfaceWire]) -> u32 {
+     copy_all(s.surfaces.view_of(), mut out)
+ }
+--- a/pkg/ui/web/surface_tests.blood
++++ b/pkg/ui/web/surface_tests.blood
+@@ -131,16 +131,16 @@
+     assert words[2u64] == hdr.quads
+ 
+     // A too-short slice returns the exact required count without copying.
+-    let one: [ui.engine.QuadInst; 1] = [surf.shell.core.fb.quads[hdr.quads.to_u64() - 1u64]]
++    let one: [ui.engine.QuadInst; 1] = [surf.projection.shell.core.fb.quads[hdr.quads.to_u64() - 1u64]]
+     assert surf.copy_quads(mut one) == hdr.quads
+ 
+     // Once sized to fit, copy_quads populates every quad (using the last quad as a non-matching seed).
+-    let seed = surf.shell.core.fb.quads[hdr.quads.to_u64() - 1u64]
++    let seed = surf.projection.shell.core.fb.quads[hdr.quads.to_u64() - 1u64]
+     let out: buf<ui.engine.QuadInst> = std.buf.filled<ui.engine.QuadInst>(hdr.quads.to_u64(), seed)
+     let dst = std.buf.slice_mut<ui.engine.QuadInst>(mut out, 0u64, hdr.quads.to_u64())
+     assert surf.copy_quads(mut dst) == hdr.quads
+-    assert dst[0u64].kind == surf.shell.core.fb.quads[0u64].kind
+-    assert std.simd.f32x4.lane(dst[500u64].rect, 1u64) == std.simd.f32x4.lane(surf.shell.core.fb.quads[500u64].rect, 1u64)
++    assert dst[0u64].kind == surf.projection.shell.core.fb.quads[0u64].kind
++    assert std.simd.f32x4.lane(dst[500u64].rect, 1u64) == std.simd.f32x4.lane(surf.projection.shell.core.fb.quads[500u64].rect, 1u64)
+ }
+ 
+ test "wakeup distinguishes Idle from earliest At deadline and survives dynamic growth" {
+@@ -215,7 +215,7 @@
+     let en_y = 0.0
+     let dis_x = 0.0
+     let dis_y = 0.0
+-    for c in surf.controls {
++    for c in surf.projection.controls {
+         let is_dis = (c.flags & ui.DISABLED) != 0u8
+         if is_dis { disabled_count += 1u64 }
+         if c.id == enabled_id {
+@@ -380,9 +380,9 @@
+     // Pushing > 8 placements into the reserved scratch buffer must not allocate.
+     let seed = zero_surface_wire()
+     let allocs0 = std.perf.heap_allocs()
+-    for _i in 0u64..16u64 { surf.surfaces.push(seed) }
+-    assert std.perf.heap_allocs() == allocs0 && surf.surfaces.len() == 16u64
+-    surf.surfaces.clear()
++    for _i in 0u64..16u64 { surf.projection.surfaces.push(seed) }
++    assert std.perf.heap_allocs() == allocs0 && surf.projection.surfaces.len() == 16u64
++    surf.projection.surfaces.clear()
+ 
+     let app = ManySurfacesApp { count: 16u64 }
+     let hdr = surf.step_with(mut app, 1000u64, 0u32, 0u32, 0, 0, many_surfaces_app_draw, many_surfaces_app_on)
+@@ -407,8 +407,8 @@
+     // Growing a populated scratch buffer also avoids allocations up to the new cap.
+     surf.reserve(512u64)
+     let allocs1 = std.perf.heap_allocs()
+-    for _i in 16u64..300u64 { surf.surfaces.push(seed) }
+-    assert std.perf.heap_allocs() == allocs1 && surf.surfaces.len() == 300u64
++    for _i in 16u64..300u64 { surf.projection.surfaces.push(seed) }
++    assert std.perf.heap_allocs() == allocs1 && surf.projection.surfaces.len() == 300u64
+ }
+ 
+ test "mixed labels and editable fields keep exact non-field runs across preedit and many rows" {
+@@ -417,21 +417,21 @@
+     let app = MixedFieldsApp {}
+     let hdr = surf.step_with(mut app, 1000u64, 0u32, 0u32, 0, 0, mixed_fields_app_draw, mixed_fields_app_on)
+     assert surf.win.slab.v.fields.len() == 5u64
+-    assert surf.shell.core.fb.runs.len() == 8u64
++    assert surf.projection.shell.core.fb.runs.len() == 8u64
+     assert hdr.runs == 5u32
+ 
+     let words: [u32; 32] = [0u32; 32]
+     assert ui.web.write_header(hdr, mut words) == 1u32
+     assert words[5u64] == 5u32 && words[10u64] == hdr.text_bytes
+ 
+-    let run_buf: buf<ui.engine.TextRun> = std.buf.filled<ui.engine.TextRun>(5u64, surf.shell.core.fb.runs[0u64])
++    let run_buf: buf<ui.engine.TextRun> = std.buf.filled<ui.engine.TextRun>(5u64, surf.projection.shell.core.fb.runs[0u64])
+     let got = std.buf.slice_mut<ui.engine.TextRun>(mut run_buf, 0u64, 5u64)
+     assert surf.copy_runs(mut got) == 5u32
+     let txt_buf: buf<u8> = std.buf.filled<u8>(hdr.text_bytes.to_u64(), 0u8)
+     let txt = std.buf.slice_mut<u8>(mut txt_buf, 0u64, hdr.text_bytes.to_u64())
+     assert surf.copy_text(mut txt) == hdr.text_bytes
+     assert runs_match_reference(
+-        surf.shell.core.fb.runs.view_of(),
++        surf.projection.shell.core.fb.runs.view_of(),
+         got,
+         surf.win.slab.v.fields.view_of(),
+         surf.win.slab.v.decl.text_at.view_of(),
+@@ -456,13 +456,13 @@
+     assert surf.win.eph.focus == f0_id
+     surf.win.input_with(mut app, ui.Input.Preedit { text: "xy", cursor_start: 2u32, cursor_end: 2u32 }, mixed_fields_app_draw, mixed_fields_app_on)
+     let pre = surf.step_with(mut app, 3000u64, 0u32, 0u32, 0, 0, mixed_fields_app_draw, mixed_fields_app_on)
+-    assert surf.shell.core.fb.text.len() > 0u64
+-    assert surf.shell.core.fb.runs[1u64].byte_off > surf.shell.core.fb.runs[2u64].byte_off
++    assert surf.projection.shell.core.fb.text.len() > 0u64
++    assert surf.projection.shell.core.fb.runs[1u64].byte_off > surf.projection.shell.core.fb.runs[2u64].byte_off
+     // Active IME preedit splice at decl.bytes.len() is also suppressed so only the 5 labels remain.
+     assert pre.runs == 5u32
+     assert runs_match_reference(
+-        surf.shell.core.fb.runs.view_of(),
+-        surf.runs.view_of(),
++        surf.projection.shell.core.fb.runs.view_of(),
++        surf.projection.runs.view_of(),
+         surf.win.slab.v.fields.view_of(),
+         surf.win.slab.v.decl.text_at.view_of(),
+         surf.win.slab.v.decl.text_len.view_of(),
+@@ -471,12 +471,12 @@
+         surf.win.slab.shown.field_text.len()
+     )
+     {
+-        let fb_bytes = surf.shell.core.fb.text.view_of()
+-        assert run_text_eq(fb_bytes, surf.runs[0u64], "Alpha")
+-        assert run_text_eq(fb_bytes, surf.runs[1u64], "same")
+-        assert run_text_eq(fb_bytes, surf.runs[2u64], "Middle")
+-        assert run_text_eq(fb_bytes, surf.runs[3u64], "same")
+-        assert run_text_eq(fb_bytes, surf.runs[4u64], "Save")
++        let fb_bytes = surf.projection.shell.core.fb.text.view_of()
++        assert run_text_eq(fb_bytes, surf.projection.runs[0u64], "Alpha")
++        assert run_text_eq(fb_bytes, surf.projection.runs[1u64], "same")
++        assert run_text_eq(fb_bytes, surf.projection.runs[2u64], "Middle")
++        assert run_text_eq(fb_bytes, surf.projection.runs[3u64], "same")
++        assert run_text_eq(fb_bytes, surf.projection.runs[4u64], "Save")
+     }
+ 
+     // Interleaved repeated fields and labels match the reference and stay 0-alloc when warm.
+@@ -487,8 +487,8 @@
+     let big_hdr = big_surf.step_with(mut big_app, 1000u64, 0u32, 0u32, 0, 0, mixed_fields_app_draw, mixed_fields_app_on)
+     assert big_surf.win.slab.v.fields.len() == 17u64 && big_hdr.runs == 17u32
+     assert runs_match_reference(
+-        big_surf.shell.core.fb.runs.view_of(),
+-        big_surf.runs.view_of(),
++        big_surf.projection.shell.core.fb.runs.view_of(),
++        big_surf.projection.runs.view_of(),
+         big_surf.win.slab.v.fields.view_of(),
+         big_surf.win.slab.v.decl.text_at.view_of(),
+         big_surf.win.slab.v.decl.text_len.view_of(),
+@@ -498,8 +498,8 @@
+     )
+     {
+         let big_bytes = big_surf.win.slab.v.decl.bytes.view_of()
+-        for i in 4u64..16u64 { assert run_text_eq(big_bytes, big_surf.runs[i], "keep") }
+-        assert run_text_eq(big_bytes, big_surf.runs[16u64], "Save")
++        for i in 4u64..16u64 { assert run_text_eq(big_bytes, big_surf.projection.runs[i], "keep") }
++        assert run_text_eq(big_bytes, big_surf.projection.runs[16u64], "Save")
+     }
+ 
+     let a0 = std.perf.heap_allocs()
+@@ -540,11 +540,11 @@
+     let hdr = surf.step_with(mut app, 1000u64, 0u32, 0u32, 0, 0, empty_unlabeled_fields_app_draw, empty_unlabeled_fields_app_on)
+     assert hdr.runs == 5u32
+     let bytes = surf.win.slab.v.decl.bytes.view_of()
+-    assert run_text_eq(bytes, surf.runs[0u64], "AfterEditable")
+-    assert run_text_eq(bytes, surf.runs[1u64], "AfterEditableBtn")
+-    assert run_text_eq(bytes, surf.runs[2u64], "AfterReadOnly")
+-    assert run_text_eq(bytes, surf.runs[3u64], "AfterNonEmpty")
+-    assert run_text_eq(bytes, surf.runs[4u64], "Tail")
++    assert run_text_eq(bytes, surf.projection.runs[0u64], "AfterEditable")
++    assert run_text_eq(bytes, surf.projection.runs[1u64], "AfterEditableBtn")
++    assert run_text_eq(bytes, surf.projection.runs[2u64], "AfterReadOnly")
++    assert run_text_eq(bytes, surf.projection.runs[3u64], "AfterNonEmpty")
++    assert run_text_eq(bytes, surf.projection.runs[4u64], "Tail")
+ 
+     // Active IME preedit on an initially-empty unlabeled field is also suppressed while all 5
+     // non-editable siblings stay intact.
+@@ -555,12 +555,12 @@
+     surf.win.input_with(mut app, ui.Input.Preedit { text: "ka", cursor_start: 2u32, cursor_end: 2u32 }, empty_unlabeled_fields_app_draw, empty_unlabeled_fields_app_on)
+     let pre = surf.step_with(mut app, 3000u64, 0u32, 0u32, 0, 0, empty_unlabeled_fields_app_draw, empty_unlabeled_fields_app_on)
+     assert pre.runs == 5u32
+-    let pbytes = surf.shell.core.fb.text.view_of()
+-    assert run_text_eq(pbytes, surf.runs[0u64], "AfterEditable")
+-    assert run_text_eq(pbytes, surf.runs[1u64], "AfterEditableBtn")
+-    assert run_text_eq(pbytes, surf.runs[2u64], "AfterReadOnly")
+-    assert run_text_eq(pbytes, surf.runs[3u64], "AfterNonEmpty")
+-    assert run_text_eq(pbytes, surf.runs[4u64], "Tail")
++    let pbytes = surf.projection.shell.core.fb.text.view_of()
++    assert run_text_eq(pbytes, surf.projection.runs[0u64], "AfterEditable")
++    assert run_text_eq(pbytes, surf.projection.runs[1u64], "AfterEditableBtn")
++    assert run_text_eq(pbytes, surf.projection.runs[2u64], "AfterReadOnly")
++    assert run_text_eq(pbytes, surf.projection.runs[3u64], "AfterNonEmpty")
++    assert run_text_eq(pbytes, surf.projection.runs[4u64], "Tail")
+ }
+ 
+ priv struct EmptyUnlabeledFieldsApp {
+@@ -730,9 +730,9 @@
+     // MultiLine editor is tagged TextField in a11y, omitted from Surface.controls, kept visible in
+     // runs, and rejected by Surface.edit.
+     assert surf.win.a11y.node(ml_id) is .Some(sem) && sem.role is .TextField
+-    for c in surf.controls { assert c.id != ml_id.bits }
++    for c in surf.projection.controls { assert c.id != ml_id.bits }
+     let saw_ml_run = false
+-    for r in surf.runs {
++    for r in surf.projection.runs {
+         if run_text_eq(surf.win.slab.v.decl.bytes.view_of(), r, "hello multiline") { saw_ml_run = true }
+     }
+     assert saw_ml_run
+@@ -863,7 +863,7 @@
+     let modal_id = ui.key("root").child("modal_layer").child("modal_f").bits
+     let saw_base = false
+     let saw_modal = false
+-    for c in surf.controls {
++    for c in surf.projection.controls {
+         if c.id == base_id {
+             assert (c.flags & ui.web.CTRL_OVERLAY) == 0u8
+             saw_base = true
+@@ -1007,7 +1007,7 @@
+         let badge_seen = false
+         let field_marks = 0u32
+         let indexed_marks = 0u32
+-        for q in surf.shell.core.fb.quads {
++        for q in surf.projection.shell.core.fb.quads {
+             let rect = std.simd.f32x4.to_array(q.rect)
+             let w = rect[2u64]
+             let h = rect[3u64]
+@@ -1133,7 +1133,7 @@
+ }
+ 
+ priv fn control_rect_for<Msg>(surf: ui.web.Surface<Msg>, id: u64) -> Option<(f32, f32, f32, f32)> {
+-    for c in surf.controls {
++    for c in surf.projection.controls {
+         if c.id == id { return .Some((c.x, c.y, c.w, c.h)) }
+     }
+     .None
+@@ -1141,7 +1141,7 @@
+ 
+ priv fn count_field_mark_quads<Msg>(surf: ui.web.Surface<Msg>) -> u32 {
+     let n = 0u32
+-    for q in surf.shell.core.fb.quads {
++    for q in surf.projection.shell.core.fb.quads {
+         if (q.flags & ui.engine.QUAD_FIELD_MARK) == ui.engine.QUAD_FIELD_MARK { n += 1u32 }
+     }
+     n
+@@ -1369,7 +1369,7 @@
+         if is_ro {
+             let _ = s2.step_with(mut a2, 1400u64, ui.engine.EV_SCROLL, 0u32, 0, 300 * 16, off_app_draw, off_app_on)
+             let saw_ro = false
+-            for c in s2.controls {
++            for c in s2.projection.controls {
+                 if c.id == fid {
+                     assert (c.flags & ui.READ_ONLY) == ui.READ_ONLY
+                     assert (c.flags & ui.DISABLED) == 0u8
+@@ -1847,24 +1847,24 @@
+         mut app, 1_000_000_000, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+     assert !h0.has_modal
+-    assert find_control(surf.controls.view_of(), name_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), empty_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), ml_id) is .None
+-    let lc0 = must_control(surf.controls.view_of(), locked_id)?
++    assert find_control(surf.projection.controls.view_of(), name_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), empty_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), ml_id) is .None
++    let lc0 = must_control(surf.projection.controls.view_of(), locked_id)?
+     assert (lc0.flags & ui.READ_ONLY) == ui.READ_ONLY
+-    let dc0 = must_control(surf.controls.view_of(), disabled_id)?
++    let dc0 = must_control(surf.projection.controls.view_of(), disabled_id)?
+     assert (dc0.flags & ui.DISABLED) == ui.DISABLED
+     {
+         let b0 = surf.win.slab.v.decl.bytes.view_of()
+-        let raw0 = surf.shell.core.fb.runs.view_of()
++        let raw0 = surf.projection.shell.core.fb.runs.view_of()
+         assert find_run_with_text(b0, raw0, "Ada Lovelace") is .Some(_)
+         assert find_run_with_text(b0, raw0, "EmptyPlaceholder") is .Some(_)
+-        assert find_run_with_text(b0, surf.runs.view_of(), "Ada Lovelace") is .None
+-        assert find_run_with_text(b0, surf.runs.view_of(), "EmptyPlaceholder") is .None
+-        assert find_run_with_text(b0, surf.runs.view_of(), "ReadOnlyVal") is .None
+-        assert find_run_with_text(b0, surf.runs.view_of(), "DisabledVal") is .None
+-        assert find_run_with_text(b0, surf.runs.view_of(), "MultiLineVal") is .Some(_)
+-        assert find_run_with_text(b0, surf.runs.view_of(), "Name") is .Some(_)
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "Ada Lovelace") is .None
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "EmptyPlaceholder") is .None
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "ReadOnlyVal") is .None
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "DisabledVal") is .None
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "MultiLineVal") is .Some(_)
++        assert find_run_with_text(b0, surf.projection.runs.view_of(), "Name") is .Some(_)
+     }
+ 
+     // Overlapping non-blocking overlay keeps controls and strips single-line canvas runs.
+@@ -1874,12 +1874,12 @@
+         mut app, 1_000_000_025, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+     assert !hn.has_modal
+-    assert find_control(surf.controls.view_of(), name_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), empty_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), name_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), empty_id) is .Some(_)
+     let bn = surf.win.slab.v.decl.bytes.view_of()
+-    assert find_run_with_text(bn, surf.runs.view_of(), "Ada Lovelace") is .None
+-    assert find_run_with_text(bn, surf.runs.view_of(), "EmptyPlaceholder") is .None
+-    assert find_run_with_text(bn, surf.runs.view_of(), "MultiLineVal") is .Some(_)
++    assert find_run_with_text(bn, surf.projection.runs.view_of(), "Ada Lovelace") is .None
++    assert find_run_with_text(bn, surf.projection.runs.view_of(), "EmptyPlaceholder") is .None
++    assert find_run_with_text(bn, surf.projection.runs.view_of(), "MultiLineVal") is .Some(_)
+ 
+     // Non-dialog blocking overlay covering the fields drops controls and keeps non-empty runs.
+     app.mode = .FullScrim
+@@ -1888,13 +1888,13 @@
+         mut app, 1_000_000_050, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+     assert !hs.has_modal
+-    assert find_control(surf.controls.view_of(), name_id) is .None
+-    assert find_control(surf.controls.view_of(), empty_id) is .None
+-    assert find_control(surf.controls.view_of(), ml_id) is .None
++    assert find_control(surf.projection.controls.view_of(), name_id) is .None
++    assert find_control(surf.projection.controls.view_of(), empty_id) is .None
++    assert find_control(surf.projection.controls.view_of(), ml_id) is .None
+     let bs = surf.win.slab.v.decl.bytes.view_of()
+-    assert find_run_with_text(bs, surf.runs.view_of(), "Ada Lovelace") is .Some(_)
+-    assert find_run_with_text(bs, surf.runs.view_of(), "EmptyPlaceholder") is .None
+-    let rml_s = must_run(bs, surf.runs.view_of(), "MultiLineVal")?
++    assert find_run_with_text(bs, surf.projection.runs.view_of(), "Ada Lovelace") is .Some(_)
++    assert find_run_with_text(bs, surf.projection.runs.view_of(), "EmptyPlaceholder") is .None
++    let rml_s = must_run(bs, surf.projection.runs.view_of(), "MultiLineVal")?
+     assert (rml_s.align & 128) == 0
+ 
+     // Partially covered by a blocking overlay: controls survive, so canvas runs stay stripped.
+@@ -1903,9 +1903,9 @@
+     let _ = surf.step_with(
+         mut app, 1_000_000_100, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+-    assert find_control(surf.controls.view_of(), name_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), name_id) is .Some(_)
+     let bp = surf.win.slab.v.decl.bytes.view_of()
+-    assert find_run_with_text(bp, surf.runs.view_of(), "Ada Lovelace") is .None
++    assert find_run_with_text(bp, surf.projection.runs.view_of(), "Ada Lovelace") is .None
+ 
+     // Focus with active IME preedit, then open a modal dialog covering all base fields.
+     app.mode = .None
+@@ -1928,11 +1928,11 @@
+     assert surf.win.slab.shown.field_preedit_node != ui.NO_NODE
+     let decl_len_pre = surf.win.slab.v.decl.bytes.len().to_u32()
+     let raw_has_pre = false
+-    for r in surf.shell.core.fb.runs {
++    for r in surf.projection.shell.core.fb.runs {
+         if r.byte_off >= decl_len_pre { raw_has_pre = true }
+     }
+     assert raw_has_pre
+-    for r in surf.runs { assert r.byte_off < decl_len_pre }
++    for r in surf.projection.runs { assert r.byte_off < decl_len_pre }
+ 
+     app.mode = .Modal
+     surf.win.pending = .Rebuild { cause: .Msg }
+@@ -1941,38 +1941,38 @@
+     )
+     assert hm.has_modal
+     assert hm.focus == 0
+-    assert hm.runs == surf.runs.len().to_u32()
++    assert hm.runs == surf.projection.runs.len().to_u32()
+     assert surf.win.slab.shown.field_preedit_node == ui.NO_NODE
+-    assert find_control(surf.controls.view_of(), name_id) is .None
+-    assert find_control(surf.controls.view_of(), empty_id) is .None
+-    assert find_control(surf.controls.view_of(), locked_id) is .None
+-    assert find_control(surf.controls.view_of(), disabled_id) is .None
+-    assert find_control(surf.controls.view_of(), ml_id) is .None
+-    let dlg_ctrl = must_control(surf.controls.view_of(), dialog_id)?
++    assert find_control(surf.projection.controls.view_of(), name_id) is .None
++    assert find_control(surf.projection.controls.view_of(), empty_id) is .None
++    assert find_control(surf.projection.controls.view_of(), locked_id) is .None
++    assert find_control(surf.projection.controls.view_of(), disabled_id) is .None
++    assert find_control(surf.projection.controls.view_of(), ml_id) is .None
++    let dlg_ctrl = must_control(surf.projection.controls.view_of(), dialog_id)?
+     assert dlg_ctrl.role == ui.engine.Role.TextField.raw()
+     assert (dlg_ctrl.flags & ui.web.CTRL_OVERLAY) == ui.web.CTRL_OVERLAY
+     {
+-        let bm = if surf.shell.core.fb.text.len() > 0 {
+-            surf.shell.core.fb.text.view_of()
++        let bm = if surf.projection.shell.core.fb.text.len() > 0 {
++            surf.projection.shell.core.fb.text.view_of()
+         } else {
+             surf.win.slab.v.decl.bytes.view_of()
+         }
+         // Covered base-layer non-empty and MultiLine field runs stay in the base pass
+         // (overlay bit 128 clear) beneath the scrim; empty placeholders stay suppressed.
+-        let rn = must_run(bm, surf.runs.view_of(), "Ada Lovelace")?
+-        let rl = must_run(bm, surf.runs.view_of(), "ReadOnlyVal")?
+-        let rd = must_run(bm, surf.runs.view_of(), "DisabledVal")?
+-        let rml = must_run(bm, surf.runs.view_of(), "MultiLineVal")?
++        let rn = must_run(bm, surf.projection.runs.view_of(), "Ada Lovelace")?
++        let rl = must_run(bm, surf.projection.runs.view_of(), "ReadOnlyVal")?
++        let rd = must_run(bm, surf.projection.runs.view_of(), "DisabledVal")?
++        let rml = must_run(bm, surf.projection.runs.view_of(), "MultiLineVal")?
+         assert (rn.align & 128) == 0
+         assert (rl.align & 128) == 0
+         assert (rd.align & 128) == 0
+         assert (rml.align & 128) == 0
+-        assert find_run_with_text(bm, surf.runs.view_of(), "EmptyPlaceholder") is .None
++        assert find_run_with_text(bm, surf.projection.runs.view_of(), "EmptyPlaceholder") is .None
+         // Dialog title stays in the overlay pass; dialog's own field keeps its <input>.
+-        let rt = must_run(bm, surf.runs.view_of(), "Delete account?")?
++        let rt = must_run(bm, surf.projection.runs.view_of(), "Delete account?")?
+         assert (rt.align & 128) == 128
+-        assert find_run_with_text(bm, surf.shell.core.fb.runs.view_of(), "DialogVal") is .Some(_)
+-        assert find_run_with_text(bm, surf.runs.view_of(), "DialogVal") is .None
++        assert find_run_with_text(bm, surf.projection.shell.core.fb.runs.view_of(), "DialogVal") is .Some(_)
++        assert find_run_with_text(bm, surf.projection.runs.view_of(), "DialogVal") is .None
+     }
+ 
+     // Warm frame with modal open stays zero-allocation.
+@@ -1991,19 +1991,19 @@
+         mut app, 1_000_000_650, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+     assert !hst.has_modal
+-    assert find_control(surf.controls.view_of(), name_id) is .None
+-    assert find_control(surf.controls.view_of(), dialog_id) is .None
+-    let top_ctrl = must_control(surf.controls.view_of(), top_id)?
++    assert find_control(surf.projection.controls.view_of(), name_id) is .None
++    assert find_control(surf.projection.controls.view_of(), dialog_id) is .None
++    let top_ctrl = must_control(surf.projection.controls.view_of(), top_id)?
+     assert top_ctrl.role == ui.engine.Role.TextField.raw()
+     assert (top_ctrl.flags & ui.web.CTRL_OVERLAY) == ui.web.CTRL_OVERLAY
+     {
+         let bst = surf.win.slab.v.decl.bytes.view_of()
+-        let rn_st = must_run(bst, surf.runs.view_of(), "Ada Lovelace")?
+-        let rd_st = must_run(bst, surf.runs.view_of(), "DialogVal")?
++        let rn_st = must_run(bst, surf.projection.runs.view_of(), "Ada Lovelace")?
++        let rd_st = must_run(bst, surf.projection.runs.view_of(), "DialogVal")?
+         assert (rn_st.align & 128) == 0
+         assert (rd_st.align & 128) == 128
+-        assert find_run_with_text(bst, surf.shell.core.fb.runs.view_of(), "TopVal") is .Some(_)
+-        assert find_run_with_text(bst, surf.runs.view_of(), "TopVal") is .None
++        assert find_run_with_text(bst, surf.projection.shell.core.fb.runs.view_of(), "TopVal") is .Some(_)
++        assert find_run_with_text(bst, surf.projection.runs.view_of(), "TopVal") is .None
+     }
+     let a1 = std.perf.heap_allocs()
+     let hw_st = surf.step_with(
+@@ -2019,14 +2019,14 @@
+         mut app, 1_000_000_700, 0, 0, 0, 0, dialog_cover_app_draw, dialog_cover_app_on,
+     )
+     assert !hc.has_modal
+-    assert find_control(surf.controls.view_of(), name_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), locked_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), disabled_id) is .Some(_)
+-    assert find_control(surf.controls.view_of(), dialog_id) is .None
+-    assert find_control(surf.controls.view_of(), top_id) is .None
++    assert find_control(surf.projection.controls.view_of(), name_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), locked_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), disabled_id) is .Some(_)
++    assert find_control(surf.projection.controls.view_of(), dialog_id) is .None
++    assert find_control(surf.projection.controls.view_of(), top_id) is .None
+     let bc = surf.win.slab.v.decl.bytes.view_of()
+-    assert find_run_with_text(bc, surf.runs.view_of(), "Ada Lovelace") is .None
+-    assert find_run_with_text(bc, surf.runs.view_of(), "ReadOnlyVal") is .None
+-    assert find_run_with_text(bc, surf.runs.view_of(), "DisabledVal") is .None
+-    assert find_run_with_text(bc, surf.runs.view_of(), "MultiLineVal") is .Some(_)
++    assert find_run_with_text(bc, surf.projection.runs.view_of(), "Ada Lovelace") is .None
++    assert find_run_with_text(bc, surf.projection.runs.view_of(), "ReadOnlyVal") is .None
++    assert find_run_with_text(bc, surf.projection.runs.view_of(), "DisabledVal") is .None
++    assert find_run_with_text(bc, surf.projection.runs.view_of(), "MultiLineVal") is .Some(_)
+ }
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -1,7 +1,7 @@
+ import {
+   ABI_VERSION, HEADER_WORDS, HEADER_BYTES, MAX_EDIT_BYTES,
+   FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL, SURFACE_VISIBLE, SURFACE_OVERLAY, CTRL_OVERLAY,
+-  HEADER, STRIDE, A11Y, SURFACE, decodeWakeup,
++  HEADER, STRIDE, A11Y, SURFACE, RUN, QUAD, QUAD_CLIP_INDEX, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
+ } from './abi.js'
+ import { readRuns } from './render.js'
+ import { formatTrap } from './trap.js'
+@@ -12,7 +12,7 @@
+ const MAX_I32 = 0x7fffffff
+ const MAX_U64 = 0xffffffffffffffffn
+ const MAX_U64_MS = Number(MAX_U64) / 1e6
+-const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
++const decoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
+ const encoder = new TextEncoder()
+ 
+ // Converts milliseconds to a non-negative u64 nanosecond timestamp.
+@@ -37,7 +37,12 @@
+ // The control names, ordering, values and clipped positions all come from Blood.
+ // Every plane buffer grows lazily on demand via `blood_alloc` / `blood_free` so no
+ // fixed item cap exists and unused planes allocate nothing.
+-export async function openWindow(bytes, width, height, reduced) {
++export async function openWindow(bytes, width, height, reduced, compose) {
++  if (typeof compose !== 'function') throw Error('A trusted synchronous browser compositor is required')
++  const nonce = new BigUint64Array(1)
++  do { crypto.getRandomValues(nonce) } while (nonce[0] === 0n)
++  const epoch = nonce[0]
++  let composedWindow = 0n, composedRev = 0n
+   const { module, instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected imports')
+   let dead = false
+@@ -107,13 +112,13 @@
+   function pull(plane, count) {
+     if (count === 0) return 0
+     ensurePlane(plane, count)
+-    const got = plane.readFn(handle, plane.ptr, plane.cap) >>> 0
+-    if (got > plane.cap) return 0
+-    return got < count ? got : count
++    const got = plane.readFn(handle, epoch, plane.ptr, plane.cap) >>> 0
++    if (got !== count) throw Error("Plane count changed during transfer")
++    return got
+   }
+ 
+   if (typeof e.__wasm_call_ctors === 'function') guard(() => e.__wasm_call_ctors())
+-  const handle = guard(() => e.open_surface(width, height, reduced ? 1 : 0))
++  const handle = guard(() => e.open_surface(width, height, reduced ? 1 : 0, epoch))
+   if (!handle) throw Error('Failed to open window')
+ 
+   let headerPtr
+@@ -121,7 +126,7 @@
+     headerPtr = guard(() => alloc(HEADER_BYTES))
+   } catch (err) {
+     if (!dead && typeof e.close_surface === 'function') {
+-      try { e.close_surface(handle) } catch {}
++      try { e.close_surface(handle, epoch) } catch {}
+     }
+     throw err
+   }
+@@ -202,7 +207,7 @@
+         ensurePlane(planes.input, Math.max(payload.length, 1))
+         if (payload.length > 0) new Uint8Array(e.memory.buffer, planes.input.ptr, payload.length).set(payload)
+         return !!e.edit_surface(
+-          handle, id, nowNs, basisRev, command, anchor, caret,
++          handle, epoch, id, nowNs, basisRev, command, anchor, caret,
+           planes.input.ptr, payload.length,
+         )
+       })
+@@ -210,7 +215,7 @@
+     close() {
+       if (dead) return
+       dead = true
+-      e.close_surface(handle)
++      e.close_surface(handle, epoch)
+       e.blood_free(headerPtr, HEADER_BYTES)
+       for (const plane of Object.values(planes)) {
+         if (plane.ptr) {
+@@ -224,15 +229,20 @@
+     // (or detached if Wasm linear memory grows) on the next `step()`, `edit()`, or `close()`.
+     step(now, kind = 0, mods = 0, a = 0, b = 0) {
+       const nowNs = msToNs(now)
+-      return guard(() => {
++      try { return guard(() => {
+         const ok = e.step_surface(
+-          handle, nowNs, kind, mods, a, b, headerPtr, HEADER_WORDS,
++          handle, nowNs, kind, mods, a, b, epoch, composedWindow, composedRev, headerPtr, HEADER_WORDS,
+         )
+         if (!ok) throw Error('Surface rejected frame')
+         const hv = new DataView(e.memory.buffer, headerPtr, HEADER_BYTES)
+         const abi = hv.getUint32(HEADER.abi, true)
+         if (abi !== ABI_VERSION) throw Error(`Unsupported ui_web ABI version ${abi}`)
+         const flags = hv.getUint32(HEADER.flags, true)
++        const version = hv.getUint32(104, true), state = hv.getUint32(108, true)
++        const window = hv.getBigUint64(112, true), rev = hv.getBigUint64(120, true)
++        if (version !== 1 || state > 1 || (state === 1 && (window === 0n || rev === 0n)) ||
++            (state === 0 && (window !== 0n || rev !== 0n))) throw Error('Invalid Vein frame receipt')
++        if (flags & ~127) throw Error('Unknown frame flags')
+         const wantQuads = hv.getUint32(HEADER.quads, true)
+         const wantTris = hv.getUint32(HEADER.tris, true)
+         const wantIcons = hv.getUint32(HEADER.icons, true)
+@@ -256,6 +266,13 @@
+         const focusValueAt = hasFocusValue ? hv.getUint32(HEADER.focusValueAt, true) : 0
+         const focusValueLen = hasFocusValue ? hv.getUint32(HEADER.focusValueLen, true) : 0
+ 
++        for (const n of [wantQuads,wantTris,wantIcons,wantRuns,wantGlyphs,wantStrokes,wantImages,wantClips,wantCtrl,wantSurf]) {
++          if (n > 4096) throw Error('Plane count exceeds Vein web fixture budget')
++        }
++        if (wantText > 1048576 || wantNames > 1048576) throw Error('Text plane exceeds Vein web fixture budget')
++        // This ticket qualifies only raw buttons/text/quads; unsupported planes fail closed.
++        if (wantTris || wantIcons || wantGlyphs || wantStrokes || wantImages || wantSurf)
++          throw Error('Unsupported Vein web fixture plane')
+         const nq = pull(planes.quads, wantQuads)
+         const nt = pull(planes.tris, wantTris)
+         const ni = pull(planes.icons, wantIcons)
+@@ -272,7 +289,42 @@
+         // Refresh memory.buffer after any blood_alloc that may have called memory.grow.
+         const buffer = e.memory.buffer
+         const clips = viewBytes(planes.clips, nc)
++        decoder.decode(viewBytes(planes.text, ntext))
++        decoder.decode(viewBytes(planes.names, nnames))
++        const seen = new Set()
+         const controls = readControls(buffer, nctrl, nnames)
++        for (const c of controls) {
++          if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0)
++            throw Error('Invalid control plane')
++          seen.add(c.id)
++        }
++        const finiteRect = (d,offset) => {
++          const v = Array.from({length:4},(_,i)=>d.getFloat32(offset+i*4,true))
++          return v.every(Number.isFinite) && v[2] >= 0 && v[3] >= 0
++        }
++        for (let i=0;i<nq;i++) {
++          const d=new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad)
++          const flags=d.getUint32(QUAD.flags,true)
++          if (!finiteRect(d,QUAD.rect) || d.getUint32(QUAD.kind,true)!==0 ||
++              ((flags & QUAD_CLIP_INDEX) ? (flags>>>16)>=nc : !finiteRect(d,QUAD.clip)))
++            throw Error('Malformed/unsupported raw quad')
++        }
++        for (let i=0;i<nc;i++) {
++          const d=new DataView(buffer,planes.clips.ptr+i*STRIDE.clip,STRIDE.clip)
++          if (!finiteRect(d,0) || !Array.from({length:4},(_,j)=>d.getFloat32(16+j*4,true)).every(v=>Number.isFinite(v)&&v>=0))
++            throw Error('Malformed clip')
++        }
++        for (let i = 0; i < nr; i++) {
++          const d = new DataView(buffer, planes.runs.ptr + i*STRIDE.run, STRIDE.run)
++          const at = d.getUint32(RUN.byteOff,true), len = d.getUint32(RUN.byteLen,true)
++          const align=d.getUint8(RUN.align), slot=d.getUint32(RUN.clip,true)
++          const indexed=!!(align&RUN_CLIP_INDEX)
++          if (!finiteRect(d,RUN.rect) || (indexed ? !(slot<nc || (slot===NO_CLIP && !!(align&RUN_BANDED))) : !finiteRect(d,RUN.clip)) ||
++              ![RUN.shift,RUN.shift+4,RUN.loose,RUN.fadeY].every(off=>Number.isFinite(d.getFloat32(off,true))))
++            throw Error('Malformed text run')
++          if (at+len > ntext) throw Error('Invalid UTF8 run range')
++          decoder.decode(new Uint8Array(buffer,planes.text.ptr+at,len))
++        }
+         const surfaces = readSurfaces(buffer, nsurf)
+         const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)
+         let focusValue = null
+@@ -284,7 +336,7 @@
+         }
+         lastFocus = focus
+         lastFocusRev = focusRev
+-        return {
++        const frame = {
+           abi,
+           quit: !!(flags & FLAG_QUIT),
+           selection: [anchor, caret],
+@@ -311,7 +363,26 @@
+           runBytes: viewBytes(planes.runs, nr),
+           runs,
+         }
+-      })
++        // The loader itself does not expose an acknowledge operation. Only this
++        // host-supplied compositor runs before admission of the exact receipt.
++        try {
++          compose(frame, kind)
++        } catch (err) {
++          if (state === 1) e.web_receipt(handle, epoch, window, rev, 0)
++          throw err
++        }
++        if (state === 1) {
++          if (!e.web_receipt(handle, epoch, window, rev, 1)) throw Error('Vein rejected composed receipt')
++          composedWindow = window
++          composedRev = rev
++        }
++        return frame
++      }) } catch (err) {
++        if (!dead) {
++          try { this.close() } catch { dead = true }
++        }
++        throw err
++      }
+     },
+   }
+ }
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -485,7 +485,7 @@
+     } else b.type = 'button'
+     b.dataset.id = id.toString(16).padStart(16, '0')
+     b.onfocus = () => {
+-      if (syncing) return
++      if (syncing || destroyed || nodes.get(id) !== b || !b.isConnected) return
+       hadExternalBlur = false
+       clearBlurDrop(b)
+       for (const pid of [...parked]) {
+@@ -500,7 +500,7 @@
+         commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
+       }
+     }
+-    if (!input) b.onclick = () => action(press, id)
++    if (!input) b.onclick = () => { if (!destroyed && nodes.get(id) === b && b.isConnected && !b.disabled && !syncing) action(press, id) }
+     nodes.set(id, b)
+     return b
+   }
+@@ -859,7 +859,7 @@
+   }
+   const [wasmRes, renRes] = await Promise.allSettled([
+     load('surface.wasm').then(r => r.arrayBuffer()),
+-    renderer(back, onDeviceLost, overlayBack),
++    renderer(back, onDeviceLost, overlayBack, false),
+   ])
+   let destroyRenderer = renRes.status === 'fulfilled' ? renRes.value[2] : () => {}
+   if (wasmRes.status === 'rejected') { destroyRenderer(); removeCreatedOverlays(); throw wasmRes.reason }
+@@ -870,7 +870,7 @@
+   let width = 0, height = fixedHeight || posFinite(surface.clientHeight) || 134
+   let scale = 1, serial = 0, sendSeq = 0, raf = 0, timer = 0, pointer = null, pointerCaptured = false
+   let detachWindowPointer = null, observer = null, sync = null, tornDown = false
+-  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0
++  let lastInputWasPointer = false, lastFrame = null, lastStepNow = 0, composing = false
+   let showShapes = el('back-toggle')?.checked !== false, showLabels = el('labels-toggle')?.checked !== false, lastInterleaved = false
+   function applyShapesVis() {
+     const vis = showShapes ? 'visible' : 'hidden'
+@@ -896,7 +896,30 @@
+   }
+   let ui
+   try {
+-    ui = await openWindow(bytes, posFinite(surface.clientWidth), height, matchMedia('(prefers-reduced-motion: reduce)').matches)
++    ui = await openWindow(bytes, posFinite(surface.clientWidth), height, matchMedia('(prefers-reduced-motion: reduce)').matches, (frame, type) => {
++      if (frame.quit) return
++      composing = true
++      try {
++        lastFrame = frame
++        frame.pointerFocus = lastInputWasPointer
++        paint(frame)
++        sync(frame, type === ev.down)
++        // Verify the semantic DOM actually committed the same raw button
++        // geometry/identity, rather than merely assuming sync returned.
++        const expected = frame.controls
++        const committed = [...access.children, ...accessOverlay.children]
++        if (committed.length !== expected.length) throw Error('Incomplete semantic commit')
++        const bounds=surface.getBoundingClientRect()
++        for (let i=0; i<expected.length; i++) {
++          const c=expected[i], n=committed[i], r=n.getBoundingClientRect()
++          const actual=[r.x-bounds.x,r.y-bounds.y,r.width,r.height]
++          if (c.role!==ROLE.button || c.overlay || !n.isConnected || n.tagName!=='BUTTON' ||
++              n.dataset.id!==c.id.toString(16).padStart(16,'0') || n.ariaLabel!==c.name ||
++              n.disabled!==!!(c.flags&A11Y_FLAG.disabled) || actual.some((v,j)=>Math.abs(v-c.rect[j])>1))
++            throw Error('Semantic commit differs from exact frame')
++        }
++      } finally { composing = false }
++    })
+   } catch (err) {
+     destroyRenderer()
+     removeCreatedOverlays()
+@@ -958,13 +981,12 @@
+   function failRuntime(err, forceTeardown = false) {
+     lastFrame = null
+     lastInterleaved = false
+-    if (forceTeardown || ui?.dead) teardown()
+-    else clearSchedule()
++    teardown()
+     fail(err)
+   }
+ 
+   function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {
+-    if (tornDown || ui.dead) return null
++    if (tornDown || ui.dead || composing) return null
+     const mySeq = ++sendSeq
+     let frame
+     lastFrame = null
+@@ -979,10 +1001,6 @@
+         teardown()
+         return null
+       }
+-      lastFrame = frame
+-      frame.pointerFocus = lastInputWasPointer
+-      paint(frame)
+-      sync(frame, type === ev.down)
+     } catch (err) {
+       failRuntime(err, serial === 0)
+       return null
+@@ -1094,7 +1112,7 @@
+         return false
+       }
+     }, () => lastInputWasPointer)
+-    setText('status', `Blood / Wasm / ${kind}`)
++    setText('status', `Vein / Blood Wasm / ${kind}`)
+     setText('renderer', kind === 'WebGPU' ? 'WebGPU uses the shared WGSL shader' : 'Canvas 2D draws the shapes here')
+     const onPointerUp = e => {
+       if (pointer === null || pointer !== e.pointerId) return
+--- a/pkg/ui/web/js/render.js
++++ b/pkg/ui/web/js/render.js
+@@ -515,8 +515,8 @@
+   return { order, baseFirst, ovFirst }
+ }
+ 
+-export async function renderer(back, fail, overlay = null) {
+-  if (typeof navigator !== 'undefined' && navigator.gpu) {
++export async function renderer(back, fail, overlay = null, preferGpu = true) {
++  if (preferGpu && typeof navigator !== 'undefined' && navigator.gpu) {
+     let device = null
+     let destroyed = false
+     try {

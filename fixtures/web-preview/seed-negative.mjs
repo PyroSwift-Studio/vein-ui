@@ -3,13 +3,13 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, symlinkSy
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { verifySeed, metadata, runtime, layout } from './seed.mjs'
-const [source, clang, digestTool, evidence] = process.argv.slice(2)
+const [source, clang, digestTool, evidence, entry = "preview"] = process.argv.slice(2)
 const stage = mkdtempSync(join(evidence, 'seed-negative.'))
 cpSync(source, stage, { recursive: true })
 const manifest = join(stage, 'MANIFEST.txt')
 const original = readFileSync(manifest, 'utf8')
 const rows = original.trimEnd().split('\n')
-const check = () => verifySeed(stage, clang, digestTool)
+const check = () => verifySeed(stage, clang, digestTool, entry)
 function rejected(label, pattern) {
   assert.throws(check, pattern)
   console.log('REJECTED: ' + label)
@@ -18,7 +18,7 @@ writeFileSync(manifest, rows.slice(0,-1).concat(rows[6]).join('\n') + '\n')
 rejected('duplicate replacing omitted shard (same row count)', /duplicate IR manifest entry/)
 writeFileSync(manifest, rows.slice(0,-1).join('\n') + '\n')
 rejected('omitted shard', /does not cover all actual shards/)
-writeFileSync(manifest, original.replace('entry: preview','entry: wrong'))
+writeFileSync(manifest, original.replace('entry: '+entry,'entry: wrong'))
 rejected('wrong manifest entry', /Expected values/)
 writeFileSync(manifest, original.replace('cc-path: ' + clang, 'cc-path: other'))
 rejected('wrong compiler path', /compiler path mismatch/)

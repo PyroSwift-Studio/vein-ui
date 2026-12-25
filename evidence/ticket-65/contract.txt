@@ -1,0 +1,3 @@
+PASS: zero imports, exact header, pending/foreign/stale/drop/close refusal, memory.grow invalidates views, fresh receipt recovers
+PASS: real Wasm unreachable trap retires loader instance; no compositor callback
+PASS: actual Wasm malformed plane count retires loader before compositor callback
