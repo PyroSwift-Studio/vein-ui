@@ -1,0 +1,22 @@
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+17 !== 16
+
+    at checkSemantics (file:///private/tmp/vein-web68-semantics/fixtures/web-tree/browser-semantics.mjs:128:10)
+    at async file:///private/tmp/vein-web68-semantics/fixtures/web-tree/browser.mjs:62:5 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 17,
+  expected: 16,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.23.2
+Exit 1 on unchanged prior exact browser artifact; actual Wasm witness count
+increased from 16 to 17 after a declared sibling was detached without
+changing the original aria-owns string. New test refuses this in fixed host.

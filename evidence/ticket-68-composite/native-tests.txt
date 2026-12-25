@@ -1,0 +1,28 @@
+TEST fixtures/environment/environment_tests.blood
+ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0
+TEST fixtures/composite-semantics/semantic_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST fixtures/responsive-grid/responsive_tests.blood
+ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+TEST fixtures/anchored-overlays/overlay_tests.blood
+ok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0
+TEST fixtures/constraint-flow/flow_tests.blood
+ok listed=0 picked=20 executed=20 passed=20 failed=0 skipped=0 refused=0
+TEST fixtures/identity/identity_tests.blood
+ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
+TEST pkg/ui/kit/overlays_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST pkg/ui/kit/tabs_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST pkg/ui/slab_layout_tests.blood
+ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0
+TEST pkg/ui/memo_layout_tests.blood
+ok listed=0 picked=18 executed=18 passed=18 failed=0 skipped=0 refused=0
+TEST pkg/ui/a11y_tests.blood
+ok listed=0 picked=29 executed=29 passed=29 failed=0 skipped=0 refused=0
+TEST pkg/ui/gpu_abi_tests.blood
+ok listed=0 picked=42 executed=42 passed=42 failed=0 skipped=0 refused=0
+TEST pkg/ui/phase0_contract_tests.blood
+ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0
+TEST pkg/ui/slab_tests.blood
+ok listed=0 picked=36 executed=36 passed=36 failed=0 skipped=0 refused=0

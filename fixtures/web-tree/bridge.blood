@@ -13,6 +13,10 @@ priv linear struct WebState {
     parity: bool = false
     routing: bool = false
     editing: bool = false
+    semantics: bool = false
+    choice: bool = false
+    tab_two: bool = false
+    level: u64 = 5u64
     portal: bool = false
     modal: u32 = 0u32
     retired: bool = false
@@ -124,11 +128,43 @@ priv fn editor_nodes(s: WebState) -> Vec<Node> {
     move roots
 }
 
+priv fn semantic_nodes(s: WebState) -> Vec<Node> {
+    let id = group_id("sem")
+    let list = id.child("choices")
+    let tabs = id.child("tabs")
+    let panel = id.child("panel")
+    let children: Vec<Node> = [
+        Node { key: "label", kind: .Text { label: "Choose mode" }, layout: ui.Box.fixed(240.0, 24.0) },
+        Node { key: "first", kind: .Button { label: "First", action: 71u64 }, layout: ui.Box.fixed(240.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Option, selected: !s.choice }) },
+        Node { key: "disabled", kind: .Button { label: "Disabled option", action: 72u64, enabled: false }, layout: ui.Box.fixed(240.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Option }) }
+    ]
+    if !s.retired { children.push(Node { key: "second", kind: .Button { label: "Second", action: 73u64 }, layout: ui.Box.fixed(240.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Option, selected: s.choice }) }) }
+    let roots: Vec<Node> = [Node { key: "sem", kind: .Column, children: [
+        Node { key: "choices", kind: .Column, semantics: .Some(ui.CompositeSem { role: .ListBox, label: list.child("label"), active: list.child(if s.choice { "second" } else { "first" }) }), children: move children },
+        Node { key: "tabs", kind: .Row, semantics: .Some(ui.CompositeSem { role: .TabList, label: tabs.child("label"), active: tabs.child(if s.tab_two { "advanced" } else { "basic" }) }), children: [
+            Node { key: "label", kind: .Text { label: "Settings tabs" }, layout: ui.Box.fixed(100.0, 30.0) },
+            Node { key: "basic", kind: .Button { label: "Basic", action: 78u64 }, layout: ui.Box.fixed(120.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Tab, selected: !s.tab_two, controls: panel }) },
+            Node { key: "advanced", kind: .Button { label: "Advanced", action: 79u64 }, layout: ui.Box.fixed(120.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Tab, selected: s.tab_two, controls: panel }) }
+        ] },
+        Node { key: "panel", kind: .Column, semantics: .Some(ui.CompositeSem { role: .TabPanel, label: tabs.child(if s.tab_two { "advanced" } else { "basic" }) }), children: [
+            Node { key: "hint", kind: .Text { label: "Adjust amount" }, layout: ui.Box.fixed(240.0, 20.0) },
+            Node { key: "level", kind: .Button { label: "Amount", action: 74u64 }, layout: ui.Box.fixed(240.0, 35.0), semantics: .Some(ui.CompositeSem { role: .Range, description: panel.child("hint"), range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: s.level, step: 2u64 }) }) },
+            Node { key: "value", kind: .Text { label: if s.tab_two { "Advanced value: ${s.level}" } else { "Basic value: ${s.level}" } }, layout: ui.Box.fixed(240.0, 20.0) }
+        ] },
+        route_button("toggle", if s.retired { "Restore choice" } else { "Retire choice" }, 75u64, 240.0, 32.0),
+        route_button("dialog", "Open semantic modal", 76u64, 240.0, 32.0)
+    ] }]
+    if s.modal != 0u32 {
+        roots.push(Node { key: "semantic_dialog", kind: .Portal { spec: OverlaySpec { anchor: id.child("dialog"), modal: true, dismiss_action: 77u64 } }, layout: ui.Box.fixed(160.0, 80.0), children: [route_button("close","Close semantic modal",77u64,160.0,34.0)] })
+    }
+    move roots
+}
+
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
         let nodes: Vec<Node> = if s.asset.gen == 0u64 {
-            if s.editing { editor_nodes(s) } else if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
+            if s.semantics { semantic_nodes(s) } else if s.editing { editor_nodes(s) } else if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
         } else if s.asset.current is .Some(_) {
             [Node { key: "asset", kind: .Raster { slot: 1u32 }, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0) }]
         } else {
@@ -143,7 +179,7 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 }
+    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
@@ -234,7 +270,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         if id.is_none() && mods == ui.engine.A11Y_ACT_FOCUS {
             s.tree.input(.Focus { id })
         } else if s.tree.control(id) is .Some(pick) && s.composed == .Some(pick.stamp) {
-            if mods == ui.engine.A11Y_ACT_PRESS { s.tree.dispatch(pick) }
+            if mods == ui.engine.A11Y_ACT_PRESS {
+                if s.tree.displayed_composite(id) is .None { s.tree.dispatch(pick) }
+                else { let _ = s.tree.semantic_request(pick, .Activate) }
+            }
+            else if mods >= 4u32 && mods <= 7u32 {
+                let req: SemanticRequest = match mods { 4u32 => .Increment, 5u32 => .Decrement, 6u32 => .Minimum, _ => .Maximum }
+                let _ = s.tree.semantic_request(pick, req)
+            }
             else if mods == ui.engine.A11Y_ACT_FOCUS { s.tree.input(.Focus { id }) }
         }
     } else if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN ||
@@ -247,6 +290,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
         if ev.input(s.pointer_x, s.pointer_y) is .Some(input) { s.tree.input(input) }
     }
+    let semantic = s.tree.take_semantic_action()
     if s.tree.take_action() is .Some(action) {
         let changed = true
         if action == 11u64 { s.flipped = !s.flipped }
@@ -254,6 +298,28 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             if s.actions == std.u64.MAX { s.poisoned = true; return 0u32 }
             s.actions += 1u64
             if action == 45u64 { s.portal = false }
+        } else if s.semantics {
+            match semantic {
+                .Some(.Select { id, action }) => {
+                    if id == group_id("sem").child("choices").child("first") && action == 71u64 { s.choice = false }
+                    else if id == group_id("sem").child("choices").child("second") && action == 73u64 && !s.retired { s.choice = true }
+                    else if id == group_id("sem").child("tabs").child("basic") && action == 78u64 { s.tab_two = false }
+                    else if id == group_id("sem").child("tabs").child("advanced") && action == 79u64 { s.tab_two = true }
+                    else { changed = false }
+                },
+                .Some(.SetRange { id, action, value }) => {
+                    if id == group_id("sem").child("panel").child("level") && action == 74u64 { s.level = value }
+                    else { changed = false }
+                },
+                _ => {
+                    match action {
+                        75u64 => { s.retired = !s.retired; if s.retired { s.choice = false } },
+                        76u64 => { s.modal = 1u32 },
+                        77u64 => { s.modal = 0u32 },
+                        _ => { changed = false }
+                    }
+                }
+            }
         } else if s.editing {
             match action {
                 60u64 => { s.retired = !s.retired },
@@ -402,6 +468,40 @@ pub fn web_field_metric(handle: u64, epoch: u64, index: u32, id: u64, metric: u3
         }
     }
     -1.0
+}
+
+// Web-only semantic metadata. Values are copied by the loader while reading the
+// same projected frame; actions still require the exact composed Pick.
+@export("web_semantic_word")
+pub fn web_semantic_word(handle: u64, epoch: u64, id: u64, word: u32) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || !s.tree.environment().visible { return 0u64 }
+    let .Some(node) = s.tree.scene.a11y.node(ui.Id { bits: id }) else { return 0u64 }
+    if word == 10u32 { return node.label_at.to_u64() }
+    if word == 11u32 { return node.label_len.to_u64() }
+    if word == 12u32 { return node.parent.bits }
+    let .Some(sem) = node.composite else {
+        if word == 0u32 && node.role == .Label { return 11u64 }
+        return 0u64
+    }
+    match word {
+        0u32 => {
+            let role = match sem.role { .ListBox => 1u64, .Option => 2u64, .TabList => 3u64, .Tab => 4u64, .TabPanel => 5u64, .Range => 6u64, .Checkbox => 7u64, .Radio => 8u64, .Alert => 9u64, .TextEntry => 10u64 }
+            let check = match sem.checked { .Unset => 0u64, .Off => 1u64, .On => 2u64, .Mixed => 3u64 }
+            role | (check << 8u64) | (if sem.selected { 1024u64 } else { 0u64 }) | (if sem.expanded { 2048u64 } else { 0u64 })
+        },
+        1u32 => sem.label.bits,
+        2u32 => sem.description.bits,
+        3u32 => sem.error.bits,
+        4u32 => sem.controls.bits,
+        5u32 => sem.active.bits,
+        6u32 => if sem.range is .Some(r) { r.min } else { 0u64 },
+        7u32 => if sem.range is .Some(r) { r.max } else { 0u64 },
+        8u32 => if sem.range is .Some(r) { r.value } else { 0u64 },
+        9u32 => if sem.range is .Some(r) { r.step } else { 0u64 },
+        _ => 0u64
+    }
 }
 
 @export("read_surface_text")
