@@ -40,7 +40,7 @@ cat > "$out/ws/workspace.blood" <<'WORKSPACE'
 Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "assets", "pkg/image", "pkg/svg", "pkg/xml", "pkg/color", "fixtures/static-assets", "fixtures/async-assets", "fixtures/identity", "fixtures/gif-assets", "fixtures/svg-motion"] }
 WORKSPACE
 cd "$out/ws"
-for f in fixtures/static-assets/static_tests.blood fixtures/identity/identity_tests.blood fixtures/async-assets/async_tests.blood fixtures/gif-assets/gif_tests.blood fixtures/svg-motion/motion_tests.blood; do
+for f in fixtures/static-assets/static_tests.blood fixtures/identity/identity_tests.blood fixtures/async-assets/async_tests.blood fixtures/gif-assets/gif_tests.blood fixtures/svg-motion/motion_tests.blood fixtures/svg-motion/cross_format_tests.blood; do
     echo "TEST $f" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$f" | tee -a "$out/tests.txt"
 done
