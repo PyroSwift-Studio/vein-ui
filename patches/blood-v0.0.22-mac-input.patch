@@ -1,0 +1,142 @@
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 02291aa..560ae6a 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -1405,6 +1405,44 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
+     [super mouseDown:e];
+ }
+ 
++- (void)rightMouseDown:(NSEvent *)e {
++    {
++        BORROW_SHELL(s, self.shellHandle);
++        if (s && !s->is_panel) {
++            s->pointer_on_sibling = false;
++            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
++            NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
++            inbox_push(s, (HostEvent){
++                .kind = 4u,
++                .mods = translate_mods(e.modifierFlags) | UI_BUTTON_RIGHT,
++                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
++                .t_ns = shell_now_ns(s),
++            });
++        }
++    }
++    [super rightMouseDown:e];
++}
++
++- (void)otherMouseDown:(NSEvent *)e {
++    if (e.buttonNumber == 2) {
++        BORROW_SHELL(s, self.shellHandle);
++        if (s && !s->is_panel) {
++            s->pointer_on_sibling = false;
++            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
++            NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
++            inbox_push(s, (HostEvent){
++                .kind = 4u,
++                .mods = translate_mods(e.modifierFlags) | UI_BUTTON_MIDDLE,
++                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
++                .t_ns = shell_now_ns(s),
++            });
++        }
++    }
++    [super otherMouseDown:e];
++}
++
+ - (void)updateTrackingAreas {
+     [super updateTrackingAreas];
+     if (_trackingArea) {
+@@ -3078,8 +3116,73 @@ static uint64_t blood_ui_poll_impl(
+                                 .t_ns = ts,
+                             });
+                         }
+-                    } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
+-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
++                    } else if (t == NSEventTypeRightMouseDown || (t == NSEventTypeOtherMouseDown && e.buttonNumber == 2)) {
++                        uint32_t btn_bits = (t == NSEventTypeRightMouseDown) ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE;
++                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
++                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
++                        if (over_overlay) {
++                            dst->pointer_on_sibling = false;
++                            if (dst->metal_view) {
++                                NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | btn_bits, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            }
++                            NSWindow *win = dst->window;
++                            NSView *mv = dst->metal_view;
++                            bool need_key = !dst->is_panel && win && !win.isKeyWindow;
++                            bool need_resign = win && mv && win.firstResponder != mv
++                                && [win.firstResponder isKindOfClass:[NSView class]]
++                                && hosted_sibling_for_view(dst, (NSView *)win.firstResponder);
++                            if (need_key || need_resign) {
++                                end_shell_borrow(dst);
++                                dst = NULL;
++                                tl_live_poll.in_appkit_send = true;
++                                if (need_key) [win makeKeyAndOrderFront:nil];
++                                if (need_resign) [win makeFirstResponder:mv];
++                                tl_live_poll.in_appkit_send = false;
++                            }
++                        } else {
++                            bool hit_sibling = has_sibling && hosted_sibling_root(dst, hit_v) != nil;
++                            if (dst->is_panel && !hit_sibling && dst->metal_view) {
++                                dst->pointer_on_sibling = false;
++                                NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                                inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags) | btn_bits, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            }
++                            end_shell_borrow(dst);
++                            dst = NULL;
++                            tl_live_poll.in_appkit_send = true;
++                            [NSApp sendEvent:e];
++                            tl_live_poll.in_appkit_send = false;
++                        }
++                    } else if (t == NSEventTypeRightMouseUp || (t == NSEventTypeOtherMouseUp && e.buttonNumber == 2)) {
++                        uint32_t btn_bits = (t == NSEventTypeRightMouseUp) ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE;
++                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
++                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
++                        bool hit_sibling = !over_overlay && has_sibling && hosted_sibling_for_view(dst, hit_v);
++                        if (!hit_sibling && dst->metal_view) {
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            inbox_push(dst, (HostEvent){ .kind = 5u, .mods = translate_mods(e.modifierFlags) | btn_bits, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            if (!NSPointInRect(pt, dst->metal_view.bounds)) {
++                                inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
++                            } else {
++                                dst->pointer_on_sibling = false;
++                            }
++                        }
++                        if (!over_overlay) {
++                            end_shell_borrow(dst);
++                            dst = NULL;
++                            tl_live_poll.in_appkit_send = true;
++                            [NSApp sendEvent:e];
++                            tl_live_poll.in_appkit_send = false;
++                        }
++                    } else if (t == NSEventTypeRightMouseDragged || (t == NSEventTypeOtherMouseDragged && e.buttonNumber == 2)) {
++                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
++                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
++                        bool hit_sibling = !over_overlay && has_sibling && hosted_sibling_for_view(dst, hit_v);
++                        if (!hit_sibling && dst->metal_view) {
++                            dst->pointer_on_sibling = false;
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            inbox_push(dst, (HostEvent){ .kind = 3u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                        }
+                         if (!over_overlay) {
+                             end_shell_borrow(dst);
+                             dst = NULL;
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index fda1a03..2d2f9e9 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -149,6 +149,12 @@
+ // (kind == 16) events generated by OS key auto-repeat (never on UI_EV_MODS, UI_EV_KEY_UP,
+ // EV_SCROLL (kind == 6), composed UI_EV_COMMIT, or blood_ui_register_hotkey).
+ #define UI_MOD_REPEAT 16u
++// EV_DOWN / EV_UP button packing inside HostEvent.mods (bits 16..17, matching ui.engine.BUTTON_*).
++#define UI_BUTTON_SHIFT  16u
++#define UI_BUTTON_MASK   (0x3u << UI_BUTTON_SHIFT)
++#define UI_BUTTON_LEFT   0u
++#define UI_BUTTON_RIGHT  (1u << UI_BUTTON_SHIFT)
++#define UI_BUTTON_MIDDLE (2u << UI_BUTTON_SHIFT)
+ // Non-zero return code from `blood_ui_close` (`0` = closed, deferred, or already closed/unknown).
+ // Enforced by macOS (windowed surfaces closed off the main thread) and Windows (windowed surfaces
+ // closed off their owning UI thread; Windows also sets ERROR_ACCESS_DENIED): both return
