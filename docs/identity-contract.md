@@ -9,8 +9,9 @@ source investigation are preserved in [historical evidence](../evidence/ticket-5
 ## Public seam
 
 The consumer assembles owned `Vec<Group>` values. A group is a named parent with
-an ordered vector of `Row { key, label, action, animate = false, enabled = true }` values. The current raw-node
-vocabulary is intentionally only a parent column and actionable text rows; adding
+an ordered vector of `Row { key, label, action, animate = false, enabled = true }` values,
+followed by optional `fields: Vec<TextInput>`. The current raw-node vocabulary is a
+parent column, actionable text rows, and single-line editable text; adding
 a new supported node kind requires extending the validator and single internal
 lowering together. No alternate layout tree, paint/semantic projection, state
 mutation engine, callback expression, arbitrary layout values or custom widgets
@@ -49,7 +50,9 @@ not authorize its outstanding Permit to another Tree, even at equal revision.
 Use read/mut borrows or move the unique owner; do not clone it. Tree uses Blood's
 process-unique ID generator for each new lifetime. Input and dispatch
 are internal fixed-function calls: delivered actions do not mutate the source
-declaration, and consumers submit later desired changes through the same gate.
+structure, and consumers submit later desired changes through the same gate.
+The internal, admitted text-edit callback is allowed to update only its field
+value, advancing the same model revision so older permits cannot overwrite it.
 The live Scene is private. The compile-negative fixture checks that callback,
 live Scene, forged permit and mutable permit bypasses in historical tests are
 rejected. The current gate additionally requires compiler refusal of Tree and
@@ -63,9 +66,9 @@ Blood draw for the logical rebuild. The fixed renderer does not query hover,
 memo, clock, or external state for declaration identity or bindings. Consumers can
 legitimately observe hover via `Tree.hovered()`, use it to build their proposed
 owned data, and submit that exact data, not a second callback invocation.
-No alternate geometry or accessibility tree is stored; only the immutable
-source model is retained so Blood's input-driven refresh can emit the same
-validated declaration. The action output is a single last-delivered message slot
+No alternate geometry or accessibility tree is stored; the validated source
+model is retained so Blood's input-driven refresh can emit the same structure
+with current field values. The action output is a single last-delivered message slot
 for the supported fixture, not a general event queue.
 
 A consumer failure while constructing its desired value has no transaction to
@@ -160,13 +163,52 @@ Escape policy, native key and accessibility behavior, and display-qualified
 input still require the remaining tickets. The deterministic replay uses
 synthetic frame acknowledgments, not native display or actual keyboard input.
 
+## Single-line text values and structured edits
+
+A group can include keyed editable fields after its rows:
+
+```blood
+let desired = [vein_ui_engine.Group { key: "content", rows: [], fields: [
+    vein_ui_engine.TextInput { key: "name", label: "Name", value: "cat" }
+] }]
+tree.commit(tree.revision(), move desired, mut backend, ui.OutlineText {})?
+```
+
+Field and row keys share the same global derived-ID validator. A field's initial
+or externally replaced value must already be normalized by Blood's
+`ui.field_single_line` (the typed transaction rejects a non-normalized value).
+Blood's native `View.field` retains directional UTF-8 selection, grapheme-safe
+edits and bounded undo/redo state; no second editor or text history is created.
+Only its fixed internal value callback writes the admitted field's logical
+value. `Tree.value_of(id)` returns an owned copy of that current logical value.
+A value change increments the model revision and invalidates pre-edit permits;
+selection-only changes and later redraws do not. Revision exhaustion is
+terminal for new input/model mutations rather than allowing counter wrap.
+
+The host may use normalized `Tree.input` keyboard events. For structured field
+edits (Select, Paste, Undo, Redo, etc.), retrieve a current admitted
+`Tree.control(id)` Pick and focused `Tree.field_route(id)`. Pass that Pick and
+a `ui.FieldChange` with `basis: .Some(route.text_rev)` to `Tree.edit_field`.
+The wrapper rejects an unfocused, foreign, superseded or removed/reinserted
+route, and Blood rejects offsets stamped against an older actual text revision.
+Offsets are UTF-8 byte offsets, not Unicode scalar or UTF-16 indices.
+A false result does not grant edit authority. No native clipboard, accessibility,
+font shaping or IME session is inferred from a synthetic structured edit.
+
+This is the deterministic single-line text-value/selection prerequisite of #9.
+The replay covers select/paste of a joined emoji, undo/redo, grapheme deletion,
+revision/permit and old-owner rejection. Native IME, clipboard integration,
+bidi shaping/measurement, selection queries against displayed geometry, and
+candidate positioning remain unqualified.
+
 ## Keys, generations, revisions
 
-- Stable group and row keys derive via `ui.key(parent).child(key)`. A repeated
+- Stable group, row and field keys derive via `ui.key(parent).child(key)`. A repeated
   local key under distinct parents is legal; moving between parents changes
   identity. Duplicate parent IDs and duplicate derived IDs, including hash
   collisions, are rejected globally. Ordering does not contribute to identity.
-- Tree revision increments only after an accepted logical declaration. It is a
+- Tree revision increments after an accepted logical declaration or an admitted
+  field value change. It is a
   consumer revision, not an authority frame stamp. The permit additionally binds
   it to the exact Tree lifetime.
 - `Tree.control(id)` exposes an upstream admitted Pick with window, route stamp,

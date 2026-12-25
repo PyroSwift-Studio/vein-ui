@@ -485,3 +485,90 @@ test "focus restoration requires the same live owner in the current confirmed ro
     confirm(mut other, 1u64)
     assert !other.restore_focus(replacement) && other.focused().is_none()
 }
+
+fn text_groups(value: str) -> Vec<vein_ui_engine.Group> {
+    [vein_ui_engine.Group { key: "content", rows: [], fields: [
+        vein_ui_engine.TextInput { key: "name", label: "Name", value: value.clone() }
+    ] }]
+}
+
+test "single-line text selection and paste update the owned value and retire stale permits" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    let name = ui.key("content").child("name")
+    scene.commit(0u64, text_groups("cat"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let .Some(pick) = scene.control(name) else { assert false; return }
+    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0u64, caret: 3u64 }, basis: .Some(0u64) }
+    assert !scene.edit_field(pick, select)
+    scene.input(.Focus { id: name })
+    let .Some(route) = scene.field_route(name) else { assert false; return }
+    let selection = ui.FieldSelection { anchor: 0u64, caret: 3u64 }
+    assert scene.edit_field(pick, ui.FieldChange { operation: .Select, selection, basis: .Some(route.text_rev) })
+    assert scene.value_of(name) == .Some("cat") && scene.revision() == 1u64
+    let stale = scene.prepare(1u64, text_groups("Overwrite"))?
+    let changed = scene.edit_field(pick, ui.FieldChange { operation: .Paste, selection, text: "👩‍💻", basis: .Some(route.text_rev) })
+    if !changed { vein_ui_engine.Permit.cancel(move stale); assert false; return }
+    assert scene.value_of(name) == .Some("👩‍💻") && scene.revision() == 2u64
+    let rejected = try {
+        scene.accept(move stale, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert rejected
+    assert !scene.edit_field(pick, ui.FieldChange { operation: .Paste, selection, text: "stale", basis: .Some(route.text_rev) })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut scene, 2u64)
+    let .Some(new_pick) = scene.control(name) else { assert false; return }
+    let .Some(new_route) = scene.field_route(name) else { assert false; return }
+    assert new_route.text_rev != route.text_rev && new_pick.target.owner == pick.target.owner
+    assert !scene.edit_field(pick, ui.FieldChange { operation: .Undo, selection: ui.FieldSelection {}, basis: .Some(new_route.text_rev) })
+    assert scene.edit_field(new_pick, ui.FieldChange { operation: .Undo, selection: ui.FieldSelection { anchor: 11u64, caret: 11u64 }, basis: .Some(new_route.text_rev) })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut scene, 3u64)
+    assert scene.value_of(name) == .Some("cat") && scene.revision() == 3u64
+    let .Some(undo_pick) = scene.control(name) else { assert false; return }
+    let .Some(undo_route) = scene.field_route(name) else { assert false; return }
+    assert scene.edit_field(undo_pick, ui.FieldChange { operation: .Redo, selection, basis: .Some(undo_route.text_rev) })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut scene, 4u64)
+    assert scene.value_of(name) == .Some("👩‍💻") && scene.revision() == 4u64
+    scene.input(.Key { key: .Backspace })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    assert scene.value_of(name) == .Some("") && scene.revision() == 5u64
+    assert scene.take_action() is .None
+}
+
+test "typed field declarations reject cross-kind duplicates and stale owners without changing the live value" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    let name = ui.key("content").child("name")
+    scene.commit(0u64, text_groups("Original"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    scene.input(.Focus { id: name })
+    let .Some(old_pick) = scene.control(name) else { assert false; return }
+    let .Some(old_route) = scene.field_route(name) else { assert false; return }
+    let duplicate = text_groups("Duplicate")
+    duplicate[0].rows.push(vein_ui_engine.Row { key: "name", label: "Button", action: 11u64 })
+    let rejected = try {
+        scene.commit(1u64, move duplicate, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert rejected
+    let bad_value = try {
+        scene.commit(1u64, text_groups("New\nline"), mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert bad_value && scene.value_of(name) == .Some("Original") && scene.revision() == 1u64
+    scene.commit(1u64, [], mut shell, ui.OutlineText {})?
+    confirm(mut scene, 2u64)
+    assert scene.value_of(name) is .None
+    scene.commit(2u64, text_groups("Replacement"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 3u64)
+    scene.input(.Focus { id: name })
+    let .Some(replacement) = scene.control(name) else { assert false; return }
+    assert replacement.target.owner.gen != old_pick.target.owner.gen
+    assert !scene.edit_field(old_pick, ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: "stale", basis: .Some(old_route.text_rev) })
+    assert scene.value_of(name) == .Some("Replacement") && scene.revision() == 3u64
+}
