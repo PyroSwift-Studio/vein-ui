@@ -34,6 +34,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 "$repo/scripts/stage-constraint-flow.sh" "$out/ws" | tee "$out/constraint-flow-patch.txt"
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
+"$repo/scripts/stage-composite-semantics.sh" "$out/ws" | tee "$out/composite-semantics-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$repo/fixtures/anchored-overlays" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"
@@ -45,5 +46,5 @@ for file in fixtures/anchored-overlays/overlay_tests.blood fixtures/constraint-f
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/anchored-overlays.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/anchored-overlays.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

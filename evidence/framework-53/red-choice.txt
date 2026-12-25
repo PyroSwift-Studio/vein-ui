@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.SemanticAction.Select is not bound; did you mean std.simd.f16x2.select or std.simd.f16x4.select or std.simd.f16x8.select? (fixtures/composite-semantics/semantic_tests.blood) at fixtures/composite-semantics/semantic_tests.blood:47:43
+  --> fixtures/composite-semantics/semantic_tests.blood:47:43
+   |
+47 |  assert t.take_semantic_action() == .Some(vein_ui_engine.SemanticAction.Select { id: b, action: 3u64 })
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

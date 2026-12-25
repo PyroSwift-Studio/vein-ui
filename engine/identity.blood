@@ -81,6 +81,7 @@ pub struct Node {
     layout: ui.Box = ui.Box {}
     paint: NodePaint = NodePaint {}
     flow: Option<ui.FlowOptions> = .None
+    semantics: Option<ui.CompositeSem> = .None
     children: Vec<Node> = []
     /// Nearest matching ancestor shadows outer names, including invalid constraints.
     container_name: Option<str> = .None
@@ -160,7 +161,64 @@ priv fn draw_children(nodes: Vec<Node>, space: WidthSpace, mut names: Vec<NamedW
     for child in nodes { draw_node(child, space, mut names, mut v) }
 }
 
+@derive(Copy)
+priv struct Nav { prev: ui.Id = ui.Id.none(), next: ui.Id = ui.Id.none(), first: ui.Id = ui.Id.none(), last: ui.Id = ui.Id.none() }
+
+priv fn choice_child(n: Node, group: ui.CompositeRole) -> bool {
+    if n.kind is .Button { enabled, .. } && enabled {
+        if n.semantics is .Some(sem) {
+            return (group == .ListBox && sem.role == .Option) || (group == .TabList && sem.role == .Tab)
+        }
+    }
+    false
+}
+priv fn draw_group_children(nodes: Vec<Node>, semantics: Option<ui.CompositeSem>, space: WidthSpace, mut names: Vec<NamedWidth>, mut v: ui.View<Message>) {
+    if semantics is .Some(sem) && (sem.role == .ListBox || sem.role == .TabList) {
+        let eligible: Vec<ui.Id> = []
+        for child in nodes {
+            if choice_child(child, sem.role) { eligible.push(v.scope_id().child(child.key)) }
+        }
+        let k: u64 = 0u64
+        for child in nodes {
+            if choice_child(child, sem.role) {
+                let count = eligible.len()
+                assert count > 0u64
+                draw_node_nav(child, space, mut names, mut v, Nav {
+                    prev: eligible[if k == 0u64 { count - 1u64 } else { k - 1u64 }],
+                    next: eligible[if k + 1u64 == count { 0u64 } else { k + 1u64 }],
+                    first: eligible[0], last: eligible[count - 1u64]
+                })
+                k += 1u64
+            } else { draw_node(child, space, mut names, mut v) }
+        }
+    } else { for child in nodes { draw_node(child, space, mut names, mut v) } }
+}
+@derive(Copy, Eq)
+pub enum SemanticAction {
+    Select { id: ui.Id, action: u64 }
+    SetChecked { id: ui.Id, action: u64, checked: ui.CheckState }
+    SetRange { id: ui.Id, action: u64, value: u64 }
+    Activate { id: ui.Id, action: u64 }
+}
+priv fn semantic_activate(id: ui.Id, action: u64, sem: ui.CompositeSem) -> SemanticAction {
+    match sem.role {
+        .Option | .Tab | .Radio => .Select { id, action }
+        .Checkbox => .SetChecked { id, action, checked: if sem.checked == .On { .Off } else { .On } }
+        _ => .Activate { id, action }
+    }
+}
+priv fn range_keys(id: ui.Id, action: u64, r: ui.RangeSem, mut v: ui.View<Message>) {
+    let down = if r.value - r.min < r.step { r.min } else { r.value - r.step }
+    let up = if r.max - r.value < r.step { r.max } else { r.value + r.step }
+    for key in [ui.KeyIn.Left, ui.KeyIn.Down] { v.on_key(key, ui.Mods {}, .Semantic { action, event: .SetRange { id, action, value: down } }) }
+    for key in [ui.KeyIn.Right, ui.KeyIn.Up] { v.on_key(key, ui.Mods {}, .Semantic { action, event: .SetRange { id, action, value: up } }) }
+    v.on_key(.Home, ui.Mods {}, .Semantic { action, event: .SetRange { id, action, value: r.min } })
+    v.on_key(.End, ui.Mods {}, .Semantic { action, event: .SetRange { id, action, value: r.max } })
+}
 priv fn draw_node(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mut v: ui.View<Message>) {
+    draw_node_nav(n, space, mut names, mut v, Nav {})
+}
+priv fn draw_node_nav(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mut v: ui.View<Message>, nav: Nav) {
     let desired = ui.Style {
         bg: n.paint.bg, color: n.paint.color, radius: n.paint.radius,
         animate: n.paint.animate, clip_children: n.paint.clip_children, pad: n.layout.pad
@@ -181,43 +239,54 @@ priv fn draw_node(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mut v:
     match n.kind {
         .Row => {
             let g = v.open_row(n.key, box)
-            draw_children(n.children, child_space, mut names, mut v)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
         }
         .Column => {
             let g = v.open_col(n.key, box)
-            draw_children(n.children, child_space, mut names, mut v)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
         }
         .Stack => {
             let g = v.open_stack(n.key, box)
-            draw_children(n.children, child_space, mut names, mut v)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
         }
         .Responsive { .. } => {
             let g = v.open_col(n.key, box)
             if wide {
-                draw_children(n.wide_children, child_space, mut names, mut v)
-            } else { draw_children(n.children, child_space, mut names, mut v) }
+                draw_group_children(n.wide_children, n.semantics, child_space, mut names, mut v)
+            } else { draw_group_children(n.children, n.semantics, child_space, mut names, mut v) }
             v.end(move g)
         }
         .Grid { plan } => {
             let g = v.open_planned_grid(n.key, box, plan.capacity())
-            draw_children(n.children, child_space, mut names, mut v)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
             assert v.grid_plan(plan.clone())
         }
         .Scroll => {
             let g = v.open_scroll(n.key, box)
-            draw_children(n.children, child_space, mut names, mut v)
+            draw_group_children(n.children, n.semantics, child_space, mut names, mut v)
             v.end(move g)
         }
         .Portal { .. } => () // root-only; lowered by draw_model
         .Rect => { v.rect(n.key, box); v.decorative() }
         .Text { label } => v.text_box(n.key, label, box.w, box.h, style)
         .Button { label, action, enabled } => {
-            v.button_box(n.key, label, box.w, box.h, style, Message.Action { action })
+            let id = v.scope_id().child(n.key)
+            let msg = if n.semantics is .Some(sem) { Message.Semantic { action, event: semantic_activate(id, action, sem) } } else { Message.Action { action } }
+            v.button_box(n.key, label, box.w, box.h, style, msg)
             if !enabled { v.describe(ui.DISABLED, "") }
+            else if n.semantics is .Some(sem) {
+                if sem.range is .Some(r) { range_keys(id, action, r, mut v) }
+                else if !nav.next.is_none() {
+                    for key in [ui.KeyIn.Down, ui.KeyIn.Right] { v.on_key(key, ui.Mods {}, .Navigate { id: nav.next }) }
+                    for key in [ui.KeyIn.Up, ui.KeyIn.Left] { v.on_key(key, ui.Mods {}, .Navigate { id: nav.prev }) }
+                    v.on_key(.Home, ui.Mods {}, .Navigate { id: nav.first })
+                    v.on_key(.End, ui.Mods {}, .Navigate { id: nav.last })
+                }
+            }
         }
         .Field { label, value } => {
             let id = v.scope_id().child(n.key)
@@ -226,10 +295,11 @@ priv fn draw_node(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mut v:
     }
     if n.container_name is .Some(_) { names.truncate(names.len() - 1u64) }
     if n.flow is .Some(opts) { assert v.flow_options(opts) }
+    if n.semantics is .Some(sem) { v.describe_composite(sem) }
 }
 
-enum Message { Action { action: u64 }, Text { id: ui.Id, value: str } }
-struct Model { nodes: Vec<Node> = [], delivered: Option<u64> = .None, rev: u64 = 0u64 }
+enum Message { Action { action: u64 }, Text { id: ui.Id, value: str }, Semantic { action: u64, event: SemanticAction }, Navigate { id: ui.Id } }
+struct Model { nodes: Vec<Node> = [], delivered: Option<u64> = .None, semantic: Option<SemanticAction> = .None, navigate: ui.Id = ui.Id.none(), rev: u64 = 0u64 }
 
 /// The underlying retained scene never escapes. Only a validated owned declaration
 /// can change its structure; admitted text edits may change a field value.
@@ -320,7 +390,9 @@ priv fn update_node_field(mut nodes: Vec<Node>, parent: ui.Id, target: ui.Id, va
 
 priv fn deliver(mut m: Model, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match move msg {
-        .Action { action } => m.delivered = .Some(action)
+        .Action { action } => { m.delivered = .Some(action); m.semantic = .None }
+        .Semantic { action, event } => { m.delivered = .Some(action); m.semantic = .Some(event) }
+        .Navigate { id } => m.navigate = id
         .Text { id, value } => {
             if m.rev != std.u64.MAX && update_node_field(mut m.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id, value) {
                 m.rev += 1u64
@@ -370,7 +442,7 @@ pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Perm
 pub const MAX_NODES: u64 = 16384u64
 pub const MAX_DEPTH: u64 = 64u64
 pub const MAX_DECL_BYTES: u64 = 16777216u64
-priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, overlays: u64 = 0u64, tracks: u64 = 0u64 }
+priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, overlays: u64 = 0u64, tracks: u64 = 0u64, composite: bool = false }
 
 priv fn validate_points(pt: f32) fails { KeyError } {
     if !std.f32.is_finite(pt) || pt < 0.0 || pt > 1000000.0 { fail KeyError.Invalid }
@@ -460,6 +532,24 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         validate_points(spec.margin)?
         if spec.anchor == id || spec.anchor == cp { fail KeyError.Invalid }
     }
+    if n.semantics is .Some(sem) {
+        budget.composite = true
+        let admissible = match sem.role {
+            .Option | .Tab | .Range | .Checkbox | .Radio => n.kind is .Button { .. }
+            .ListBox | .TabList | .TabPanel => n.kind is .Row | .Column | .Stack | .Scroll | .Responsive { .. } | .Grid { .. }
+            .Alert => n.kind is .Text { .. } | .Row | .Column | .Stack
+            .TextEntry => n.kind is .Field { .. }
+        }
+        if !admissible { fail KeyError.Invalid }
+        if sem.selected && !(sem.role is .Option | .Tab | .Radio) { fail KeyError.Invalid }
+        if sem.checked != .Unset && !(sem.role is .Checkbox | .Radio) { fail KeyError.Invalid }
+        if sem.checked == .Mixed && sem.role == .Radio { fail KeyError.Invalid }
+        if !sem.active.is_none() && !(sem.role is .ListBox | .TabList) { fail KeyError.Invalid }
+        if sem.role == .Range {
+            let .Some(r) = sem.range else { fail KeyError.Invalid }
+            if r.min > r.max || r.value < r.min || r.value > r.max || r.step == 0u64 || r.max > 1000000000u64 { fail KeyError.Invalid }
+        } else if sem.range is .Some(_) { fail KeyError.Invalid }
+    }
     let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack || n.kind is .Scroll || n.kind is .Portal { .. } || n.kind is .Responsive { .. } || n.kind is .Grid { .. }
     if !container && n.children.len() != 0u64 { fail KeyError.Invalid }
     // These Blood leaves expose size and Style only: reject unused box settings
@@ -507,6 +597,46 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
     if n.container_name is .Some(_) { names.truncate(names.len() - 1u64) }
 }
 
+/// One transient index of admitted semantic candidates. A hidden target may
+/// disappear from the logical projection; the projected record clears it.
+priv struct RelationTarget { parent: ui.Id, role: Option<ui.CompositeRole> = .None, enabled: bool = true }
+priv fn index_relations(nodes: Vec<Node>, parent: ui.Id, mut index: std.Map<u64, RelationTarget>) {
+    for n in nodes {
+        let p = parent_for(n, parent)
+        let id = p.child(n.key)
+        let cp = child_parent(n, id)
+        if !(n.kind is .Rect) {
+            let enabled = if n.kind is .Button { enabled, .. } { enabled } else { true }
+            let role: Option<ui.CompositeRole> = if n.semantics is .Some(sem) { .Some(sem.role) } else { .None }
+            index.insert(cp.bits, RelationTarget { parent: p, role, enabled })
+        }
+        index_relations(n.children, cp, mut index)
+        index_relations(n.wide_children, cp, mut index)
+    }
+}
+priv fn validate_relations(nodes: Vec<Node>, parent: ui.Id, index: std.Map<u64, RelationTarget>) fails { KeyError } {
+    for n in nodes {
+        let p = parent_for(n, parent)
+        let id = p.child(n.key)
+        if n.semantics is .Some(sem) {
+            for target in [sem.label, sem.description, sem.error, sem.controls, sem.active] {
+                if !target.is_none() && (target == id || index.get_cloned(target.bits) is .None) { fail KeyError.Invalid }
+            }
+            if sem.role == .Tab && !sem.controls.is_none() {
+                let .Some(target) = index.get_cloned(sem.controls.bits) else { fail KeyError.Invalid }
+                if target.role != .Some(ui.CompositeRole.TabPanel) { fail KeyError.Invalid }
+            }
+            if !sem.active.is_none() {
+                let .Some(target) = index.get_cloned(sem.active.bits) else { fail KeyError.Invalid }
+                let role = if sem.role == .ListBox { ui.CompositeRole.Option } else { ui.CompositeRole.Tab }
+                if target.parent != id || target.role != .Some(role) || !target.enabled { fail KeyError.Invalid }
+            }
+        }
+        validate_relations(n.children, child_parent(n, id), index)?
+        validate_relations(n.wide_children, child_parent(n, id), index)?
+    }
+}
+
 pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> Permit fails { KeyError } {
     if expected_rev != t.model.rev || t.model.rev == std.u64.MAX { fail KeyError.Stale }
     let seen = std.Set.new<u64>()
@@ -519,6 +649,11 @@ pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> 
     index_prior(t.model.nodes, content, mut prior)
     let names: Vec<NamedWidth> = []
     for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen, prior, .Cross { room: .Some(1.0) }, mut names)? }
+    if budget.composite {
+        let index = std.Map.new<u64, RelationTarget>()
+        index_relations(nodes, content, mut index)
+        validate_relations(nodes, content, index)?
+    }
     Permit { nodes: move nodes, window: t.window, revision: t.model.rev }
 }
 
@@ -570,6 +705,46 @@ pub fn Tree.logical_semantic_parent(t: Tree, id: ui.Id) -> Option<ui.Id> {
 /// The semantic tree is generated from the same Shown as route preparation.
 /// Until that exact generated frame is confirmed, its parent geometry is not
 /// exposed as displayed. Native accessibility delivery remains a separate gate.
+/// Extended roles/relations/actions have not been mapped to native host ABI.
+pub fn native_composite_supported() -> bool { false }
+
+@derive(Copy, Eq)
+pub enum SemanticRequest { Activate, Increment, Decrement, Minimum, Maximum }
+/// Replay an explicitly supported typed request through the ordinary confirmed
+/// control and focus-owned keyboard bindings. No action may manufacture a Pick.
+pub fn Tree.semantic_request(mut t: Tree, pick: ui.authority.Pick, request: SemanticRequest) -> bool {
+    if !t.scene.overlay_semantics_current() || t.model.rev == std.u64.MAX { return false }
+    let id = ui.Id { bits: pick.target.owner.key }
+    if t.scene.control(id) != .Some(pick) { return false }
+    let .Some(node) = t.scene.a11y.node(id) else { return false }
+    if (node.flags & ui.DISABLED) != 0u8 { return false }
+    let .Some(sem) = node.composite else { return false }
+    if request == .Activate {
+        if !(sem.role is .Option | .Tab | .Checkbox | .Radio) { return false }
+        t.dispatch(pick)
+        return true
+    }
+    if sem.role != .Range || sem.range is .None { return false }
+    t.input(.Focus { id })
+    if t.focused() != id { return false }
+    let key = match request {
+        .Increment => ui.KeyIn.Right
+        .Decrement => ui.KeyIn.Left
+        .Minimum => ui.KeyIn.Home
+        .Maximum => ui.KeyIn.End
+        .Activate => ui.KeyIn.Enter
+    }
+    t.input(.Key { key })
+    true
+}
+pub fn Tree.displayed_composite(t: Tree, id: ui.Id) -> Option<ui.CompositeSem> {
+    if !t.scene.overlay_semantics_current() { return .None }
+    if t.scene.a11y.node(id) is .Some(sem) { sem.composite } else { .None }
+}
+pub fn Tree.composite_changed(t: Tree, id: ui.Id) -> bool {
+    for sem in t.scene.a11y.update.nodes { if sem.id == id { return true } }
+    false
+}
 pub fn Tree.displayed_semantic_parent(t: Tree, id: ui.Id) -> Option<ui.Id> {
     if !t.scene.overlay_semantics_current() { return .None }
     t.logical_semantic_parent(id)
@@ -670,7 +845,15 @@ pub fn Tree.input(mut t: Tree, ev: ui.Input) {
         t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver)
         return
     }
+    t.model.navigate = ui.Id.none()
     t.scene.input_with(mut t.model, ev, draw_model, deliver)
+    let destination = t.model.navigate
+    t.model.navigate = ui.Id.none()
+    if !destination.is_none() && t.scene.control(destination) is .Some(_) {
+        t.scene.input_with(mut t.model, .Focus { id: destination }, draw_model, deliver)
+    }
 }
 pub fn Tree.dispatch(mut t: Tree, p: ui.authority.Pick) { t.scene.dispatch_pick_with(mut t.model, p, draw_model, deliver) }
 pub fn Tree.take_action(mut t: Tree) -> Option<u64> { std.mem.replace(mut t.model.delivered, .None) }
+
+pub fn Tree.take_semantic_action(mut t: Tree) -> Option<SemanticAction> { std.mem.replace(mut t.model.semantic, .None) }
