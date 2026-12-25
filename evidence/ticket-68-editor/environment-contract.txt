@@ -1,0 +1,1 @@
+{"raw":"invalid scale/font/flags, foreign/pending/old/hidden/closed route refused; resume/out-of-order accepted; stale shared clock hide atomic refusal","baseline":{"ink":"rgba(244,244,245,1)","size":13},"enlarged":{"ink":"rgba(24,24,27,1)","size":26}}

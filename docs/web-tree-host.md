@@ -178,7 +178,7 @@ The host does not restore a saved DOM ID independently. A successful
 next frame only after accepting the receipt. The 32-word ABI header and
 64-byte native accessibility-node stride remain unchanged. Overlay-control
 flags are now admitted for plain buttons; editor/IME and richer semantic
-roles are separately scoped to #68.
+roles are separately scoped to #68 (single-line editor slice below; composite projection remains open).
 
 Both actual Chrome Canvas2D and nonfallback Apple Metal-3 WebGPU lanes
 exercise captured pointer reorder/resize, key activation, touch tap/cancel
@@ -290,12 +290,43 @@ hidden/visible events and reduced-motion poster; it does not manually step
 frames or introduce a separate scheduler.
 
 
+## Web 05 single-line editor (first #68 slice)
+
+The `editor.html` fixture opts into a keyed raw TextField from the same Tree.
+The existing pinned Projector filters its editable runs and paints its shape;
+the DOM `<input>` paints text, selection, and preedit. No second committed text
+model exists. The Web-only adapter uses the native 64-byte control plane, with
+a checked role witness to reject a corrupted button-to-field projection.
+Neither the native role ordinals nor the native ABI are widened.
+
+Every structured edit carries the exact composed frame stamp, surface epoch,
+full 64-bit field ID and focused admitted text revision. The adapter requires
+the current Tree field route and Pick, checks bounds, valid UTF-8 and whole
+grapheme boundaries, caps bytes at 1 MiB and refuses line breaks/NUL in this
+single-line scope. DOM selections translate from UTF-16 at grapheme
+boundaries. A composition remains browser-owned until a committed edit.
+Real Chromium composition events require explicit event listeners; relying
+on the previous `oncompositionstart` property reproduced premature Paste
+admission on actual preedit. Hidden/resize/retired owners cancel composition,
+and rejected changes reconcile the browser value against the retained value.
+
+Run `WEB_PREVIEW_EDITOR=1` for actual Chromium Canvas2D and WebGPU lanes. The
+actual Chromium CDP IME pathway exercises preedit, one committed replacement,
+cancellation, changed-version rejection, hidden-tab cancellation, modal and
+retired fields, plus a DOM clipboard event with fixture-owned data. An exact
+Wasm opcode/result witness observes actual accepted edits without replacing
+the application model. Chrome's accessibility tree exposes the textbox and
+value. Physical OS IME, real user clipboard, screen-reader interoperability,
+multiline text, composite choice/tab/range roles, relations and extended
+actions remain **unqualified**; #68 remains open for composite projection and
+these separate qualifications.
+
 ## Full local browser gate
 
 Run `scripts/web-preview.sh /path/to/pinned-blood --vein-tree-full` before
 merging changes that touch the shared browser host or its pinned patch stack.
 This uses the same one-build path, raw contracts, legacy browser proof, parity,
-routing, environment and bounded assets/host deadline lanes. It refuses build-only
+routing, environment, bounded assets/host deadline, and native editor lanes. It refuses build-only
 mode rather than silently omitting browser checks. For an isolated red/green
 iteration, use the existing `--vein-tree` and focused lane options. Evaluate
 only the exact integrated artifact and source manifests; independent isolated
