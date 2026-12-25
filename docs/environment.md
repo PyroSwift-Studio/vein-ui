@@ -27,12 +27,19 @@ rejected without touching the model, receipt or pending frame.
   are refused before changing the Tree.
 - **Exact frame lifecycle:** use the complete host snapshot to atomically
   update logical viewport and backing extent. A raw Resize notification
-  (including same-logical-size backing changes) cancels capture and prevents
-  frame submission until a fresh complete environment is supplied. Do not
-  forward Resize after the complete snapshot; it is already applied. A
-  subsequent theme/direction/visibility update carries forward the backing
-  snapshot (e.g. `Tree.environment()`); switching an exact Tree back to
-  nominal is refused. For device coordinates use
+  (including same-logical-size backing changes) cancels capture and creates
+  an opaque per-Tree `backing_request()`. The host observes the actual target
+  for that notification and calls `observe_backing(request, geometry, scale)`.
+  Only the latest unused request for this owner with matching logical extent
+  can release the gate; even then a fresh frame receipt is required.
+  A subsequent Resize, even with identical dimensions, supersedes the previous
+  request. Theme/direction/visibility/font updates while waiting preserve the
+  request and cannot release the gate or replace its geometry. An adapter may
+  instead directly supply the coherent environment when there is no outstanding
+  Resize request. In either case do not forward Resize after applying the
+  complete snapshot; it is already applied. Nongeometry updates carry forward
+  the backing snapshot (e.g. `Tree.environment()`); switching an exact Tree
+  back to nominal is refused. For device coordinates use
   `Tree.pixel_to_logical(confirmed_stamp, x, y)` against the current confirmed
   frame before forwarding the resulting logical input. It rejects nominal,
   stale, foreign, hidden, in-flight and nonfinite input; finite outside

@@ -479,7 +479,9 @@ test "exact surface notification with unchanged logical viewport gates old input
     assert t.frame_work().layouts == 0u64
     t.input(.Up { x: 10.0, y: 10.0 })
     assert t.take_action() is .None
-    assert t.set_environment(backing_env(2.0, 202u32, 206u32))
+    let .Some(req) = t.backing_request() else { assert false; return }
+    let .Some(b) = backing_env(2.0, 202u32, 206u32).backing else { assert false; return }
+    assert t.observe_backing(req, b, 2.0)
     assert t.step_frame(mut shell, ui.OutlineText {}) == .Paint
     assert t.frame_work().builds == 0u64 && t.frame_work().layouts == 0u64
     confirm(mut t, 2u64)
@@ -589,9 +591,10 @@ test "bad geometry cannot mutate receipt, stale submissions cannot publish a new
     assert !t.wants_frame_now() && t.prepared_stamp() is .None
     assert t.pixel_to_logical(pick.stamp, 100.0, 100.0) is .None
     assert t.step_frame(mut shell, ui.OutlineText {}) == .Idle
-    assert t.set_environment(vein_ui_engine.Environment { backing_scale: 2.0, backing: .Some(vein_ui_engine.BackingGeometry {
+    let .Some(req) = t.backing_request() else { assert false; return }
+    assert t.observe_backing(req, vein_ui_engine.BackingGeometry {
         logical_width: 99.0, logical_height: 101.0, pixel_width: 198u32, pixel_height: 202u32
-    }) })
+    }, 2.0)
     let _ = t.step_frame(mut shell, ui.OutlineText {})
     assert t.frame_work().layouts > 0u64
     confirm(mut t, 4u64)
@@ -634,4 +637,83 @@ test "hidden and retired exact surface stamps cannot normalize a new lifetime" {
     assert t.pixel_to_logical(retired, 10.0, 10.0) is .None
     assert t.pixel_to_logical(pick.stamp, 10.0, 10.0) is .None
     assert t.pixel_to_logical(fresh.stamp, 126.0, 129.0) == .Some(ui.canvas.Pt { x: 101.0, y: 103.0 })
+}
+
+test "nongeometry changes cannot release pending backing, and only latest matching observation recovers" {
+    let t = vein_ui_engine.Tree.open(32, 101.0, 103.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let id = vein_ui_engine.group_id("panel").child("b")
+    assert t.set_environment(backing_env(1.25, 126u32, 129u32))
+    t.commit_nodes(0u64, backing_nodes(), mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(old) = t.control(id) else { assert false; return }
+    t.input(.Resize { width: 99.0, height: 101.0 })
+    let .Some(req) = t.backing_request() else { assert false; return }
+
+    assert t.set_environment(vein_ui_engine.Environment { theme: .Light, ..t.environment() })
+    assert !t.wants_frame_now() && t.step_frame(mut shell, ui.OutlineText {}) == .Idle
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, font_scale: 2.0, ..t.environment() })
+    assert t.set_environment(vein_ui_engine.Environment { visible: true, ..t.environment() })
+    assert t.backing_request() == .Some(req)
+    assert !t.wants_frame_now() && t.prepared_stamp() is .None && t.pixel_rect(id) is .None
+    assert t.pixel_to_logical(old.stamp, 10.0, 10.0) is .None
+    t.input(.Activate { id })
+    assert t.take_action() is .None
+
+    let .Some(stale) = t.environment().backing else { assert false; return }
+    assert !t.observe_backing(req, stale, 1.25)
+    let fresh = vein_ui_engine.BackingGeometry {
+        logical_width: 99.0, logical_height: 101.0, pixel_width: 198u32, pixel_height: 202u32
+    }
+    assert !t.set_environment(vein_ui_engine.Environment { backing_scale: 2.0, backing: .Some(fresh), ..t.environment() })
+    // A second same-size callback can still represent a backing change.
+    t.input(.Resize { width: 99.0, height: 101.0 })
+    let .Some(latest) = t.backing_request() else { assert false; return }
+    assert latest != req && !t.observe_backing(req, fresh, 2.0)
+    assert !t.observe_backing(latest, fresh, 1.25) && t.backing_request() == .Some(latest)
+    assert !t.wants_frame_now()
+    assert t.observe_backing(latest, fresh, 2.0)
+    assert t.backing_request() is .None && !t.observe_backing(latest, fresh, 2.0)
+    assert t.environment().theme == vein_ui_engine.ThemeMode.Light && t.environment().font_scale == 2.0
+    assert t.pixel_rect(id) is .None
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    assert t.frame_work().layouts > 0u64
+    confirm(mut t, 2u64)
+    let .Some(pick) = t.control(id) else { assert false; return }
+    assert t.pixel_to_logical(pick.stamp, 198.0, 202.0) == .Some(ui.canvas.Pt { x: 99.0, y: 101.0 })
+}
+
+test "same exact size still requires fresh owner-scoped observation and fresh frame" {
+    let a = vein_ui_engine.Tree.open(32, 101.0, 103.0)
+    let b = vein_ui_engine.Tree.open(32, 101.0, 103.0)
+    defer vein_ui_engine.Tree.close(move a)
+    defer vein_ui_engine.Tree.close(move b)
+    let ash = ui.FakeShell {}
+    let bsh = ui.FakeShell {}
+    let env = backing_env(1.25, 126u32, 129u32)
+    let .Some(geometry) = env.backing else { assert false; return }
+    let id = vein_ui_engine.group_id("panel").child("b")
+    assert a.set_environment(env) && b.set_environment(env)
+    a.commit_nodes(0u64, backing_nodes(), mut ash, ui.OutlineText {})?
+    b.commit_nodes(0u64, backing_nodes(), mut bsh, ui.OutlineText {})?
+    confirm(mut a, 1u64)
+    confirm(mut b, 1u64)
+    let .Some(old) = a.control(id) else { assert false; return }
+    a.input(.Resize { width: 101.0, height: 103.0 })
+    b.input(.Resize { width: 101.0, height: 103.0 })
+    let .Some(prior) = a.backing_request() else { assert false; return }
+    let .Some(foreign) = b.backing_request() else { assert false; return }
+    assert !a.observe_backing(foreign, geometry, 1.25)
+    a.input(.Resize { width: 101.0, height: 103.0 })
+    let .Some(latest) = a.backing_request() else { assert false; return }
+    assert !a.observe_backing(prior, geometry, 1.25)
+    assert a.set_environment(a.environment()) && !a.wants_frame_now()
+    assert a.observe_backing(latest, geometry, 1.25)
+    assert a.pixel_rect(id) is .None && a.step_frame(mut ash, ui.OutlineText {}) == .Paint
+    confirm(mut a, 2u64)
+    let .Some(fresh) = a.control(id) else { assert false; return }
+    assert a.pixel_to_logical(old.stamp, 126.0, 129.0) is .None
+    assert a.pixel_to_logical(fresh.stamp, 126.0, 129.0) == .Some(ui.canvas.Pt { x: 101.0, y: 103.0 })
+    assert b.backing_request() == .Some(foreign) && !b.wants_frame_now()
 }
