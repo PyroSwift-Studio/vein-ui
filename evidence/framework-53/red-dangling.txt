@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_composite_semantics_test.invalid relations and semantic kinds fail before changing prior receipt (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_composite_semantics_replay:vein_composite_semantics_test.invalid relations and semantic kinds fail before changing prior receipt#023bb790203f (fixtures/composite-semantics/semantic_tests.blood:126)
+
+  rerun: blood test 'vein_composite_semantics_test.invalid relations and semantic kinds fail before changing prior receipt' --engine native
+listed=0 picked=4 executed=4 passed=3 failed=1 skipped=0 refused=0

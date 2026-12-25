@@ -34,6 +34,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify pkg/image pkg/s
 "$repo/scripts/stage-constraint-flow.sh" "$out/ws" | tee "$out/constraint-flow-patch.txt"
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
+"$repo/scripts/stage-composite-semantics.sh" "$out/ws" | tee "$out/composite-semantics-patch.txt"
 "$repo/scripts/stage-gif-accessors.sh" "$out/ws" | tee "$out/gif-accessor-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/static-assets" "$repo/fixtures/async-assets" "$repo/fixtures/identity" "$repo/fixtures/gif-assets" "$repo/fixtures/webp-assets" "$out/ws/fixtures/"

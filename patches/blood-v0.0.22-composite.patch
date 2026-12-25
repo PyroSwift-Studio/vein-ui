@@ -1,0 +1,168 @@
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -76,6 +76,39 @@
+ 
+ namespace ui
+ 
++/// Portable semantic extension. Never alter the host ABI role ordinals or flags.
++@derive(Copy, Eq)
++pub enum CompositeRole { ListBox, Option, TabList, Tab, TabPanel, Range, Checkbox, Radio, Alert, TextEntry }
++@derive(Copy, Eq)
++pub enum CheckState { Unset, Off, On, Mixed }
++@derive(Copy, Eq)
++pub struct RangeSem { min: u64, max: u64, value: u64, step: u64 }
++@derive(Copy, Eq)
++pub struct CompositeSem {
++    role: ui.CompositeRole
++    label: ui.Id = ui.Id.none()
++    description: ui.Id = ui.Id.none()
++    error: ui.Id = ui.Id.none()
++    controls: ui.Id = ui.Id.none()
++    active: ui.Id = ui.Id.none()
++    selected: bool = false
++    expanded: bool = false
++    checked: ui.CheckState = .Unset
++    range: Option<ui.RangeSem> = .None
++}
++@budget(max_heap_allocs: 0)
++pub fn CompositeSem.signature(s: ui.CompositeSem) -> u64 {
++    let role = match s.role { .ListBox => 1u64, .Option => 2u64, .TabList => 3u64, .Tab => 4u64, .TabPanel => 5u64, .Range => 6u64, .Checkbox => 7u64, .Radio => 8u64, .Alert => 9u64, .TextEntry => 10u64 }
++    let checked = match s.checked { .Unset => 0u64, .Off => 1u64, .On => 2u64, .Mixed => 3u64 }
++    let h = role | (checked << 8u64) | (if s.selected { 1024u64 } else { 0u64 }) | (if s.expanded { 2048u64 } else { 0u64 })
++    for x in [s.label.bits, s.description.bits, s.error.bits, s.controls.bits, s.active.bits] { h = (h ^ x).wrapping_mul(std.hash.FNV_PRIME) }
++    if s.range is .Some(r) {
++        h = (h ^ 1u64).wrapping_mul(std.hash.FNV_PRIME)
++        for x in [r.min, r.max, r.value, r.step] { h = (h ^ x).wrapping_mul(std.hash.FNV_PRIME) }
++    }
++    h
++}
++
+ /// Bits of `Sem.flags`, which `View.describe` sets on a node.
+ pub const CHECKED: u8 = 1u8
+ pub const EXPANDED: u8 = 2u8
+@@ -106,12 +139,13 @@
+     pos_in_set: u64
+     set_size: u64
+     bounds: ui.Rect
++    composite: Option<ui.CompositeSem> = .None
+ }
+ 
+ @budget(max_heap_allocs: 0)
+ priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
+     a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags
+-        && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
++        && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds && a.composite == b.composite
+ }
+ 
+ /// FNV-1a over `len` bytes of `bytes` from `at`: what the diff compares labels and values by.
+@@ -896,6 +930,20 @@
+     }
+ }
+ 
++priv fn prune_composite_relations(mut t: ui.engine.SemTree) {
++    for j in 0..t.nodes.len() {
++        if t.nodes[j].composite is .Some(value) {
++            let c = value
++            if !c.label.is_none() && t.find(c.label) is .None { c.label = ui.Id.none() }
++            if !c.description.is_none() && t.find(c.description) is .None { c.description = ui.Id.none() }
++            if !c.error.is_none() && t.find(c.error) is .None { c.error = ui.Id.none() }
++            if !c.controls.is_none() && t.find(c.controls) is .None { c.controls = ui.Id.none() }
++            if !c.active.is_none() && t.find(c.active) is .None { c.active = ui.Id.none() }
++            t.nodes[j].composite = .Some(c)
++        }
++    }
++}
++
+ /// Pass 2: this frame's nodes in declaration order, then the VoiceOver row when it is no longer
+ /// declared: it stays as it was last committed, so scrolling never pulls the cursor away.
+ /// Returns the same FNV-1a visibility signature as `visibility_signature`.
+@@ -916,6 +964,7 @@
+     let origins = A11yOriginStack {}
+     let saw_voice = false
+     let disabled_until: u64 = 0
++    let has_composite = false
+     let m: u64 = 0
+     for i in 0..decl.len() {
+         let k = decl.kind[i]
+@@ -925,6 +974,7 @@
+         let is_input_handler = false
+         let field_label = Option<(u32, u32)>.None
+         let flags: u8 = 0u8
++        let composite: Option<ui.CompositeSem> = .None
+         let vat: u32 = 0u32
+         let vlen: u32 = 0u32
+         m = loop (q: u64 = m) {
+@@ -940,6 +990,7 @@
+                 is_input_handler = is_input_handler || mk.input_handler
+                 if mk.field_label is .Some(_) { field_label = mk.field_label }
+                 flags = flags | mk.flags
++                if mk.composite is .Some(_) { composite = mk.composite; has_composite = true }
+                 if mk.value_len > 0u32 {
+                     vat = mk.value_at
+                     vlen = mk.value_len
+@@ -1088,6 +1139,7 @@
+                 flags
+                 pos_in_set: pos
+                 set_size: of
++                composite
+                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
+             })
+             let sem_ix = a.curr.nodes.len() - 1u64
+@@ -1156,18 +1208,21 @@
+     if !voice.is_none() && !saw_voice {
+         if a.was.find(voice) is .Some(value) && value < a.was.nodes.len() {
+             let s = a.was.nodes[value]
+-            if !offscreen_row(decl, shown, a.curr, s) { seal(mut a.curr); return vis }
++            if !offscreen_row(decl, shown, a.curr, s) { seal(mut a.curr); if has_composite { prune_composite_relations(mut a.curr) }; return vis }
+             let (lat, llen) = put_text(mut a.curr, a.was.bytes, s.label_at, s.label_len)
+             let (vat, vlen) = put_text(mut a.curr, a.was.bytes, s.value_at, s.value_len)
+             s.label_at = lat
+             s.label_len = llen
+             s.value_at = vat
+             s.value_len = vlen
++            // The native retained offscreen row is not a realized composite control.
++            s.composite = .None
+             a.curr.ids.push(voice)
+             a.curr.nodes.push(s)
+         }
+     }
+     seal(mut a.curr)
++    if has_composite { prune_composite_relations(mut a.curr) }
+     vis
+ }
+ 
+@@ -1249,6 +1304,7 @@
+                 h = (h ^ text_hash(decl.bytes, lat, llen)).wrapping_mul(std.hash.FNV_PRIME)
+             }
+         }
++        if mark.composite is .Some(c) { h = (h ^ c.signature()).wrapping_mul(std.hash.FNV_PRIME) }
+         if mark.value_len != 0 {
+             h = (h ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
+         }
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -2994,6 +2994,7 @@
+     flags: u8
+     value_at: u32
+     value_len: u32
++    composite: Option<ui.CompositeSem> = .None
+ }
+ 
+ namespace ui
+@@ -3052,6 +3053,16 @@
+     let at = v.decl.bytes.len().to_u32()
+     v.decl.bytes.push_bytes(digits[0u64..len])
+     push_describe_mark(mut v, node, flags, at, len.to_u32())
++}
++
++/// Attach typed portable semantics without changing the native ABI record.
++pub fn View.describe_composite<Msg>(mut v: ui.View<Msg>, sem: ui.CompositeSem) {
++    let .Some(node) = last_scoped_node(v) else { return }
++    let flags: u8 = (if sem.selected { ui.SELECTED | ui.SELECTABLE } else if sem.role is .Option | .Tab { ui.SELECTABLE } else { 0u8 })
++        | (if sem.expanded { ui.EXPANDED } else { 0u8 })
++        | (if sem.checked == .On { ui.CHECKED } else { 0u8 })
++    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, flags, value_at: 0u32, value_len: 0u32, composite: .Some(sem) })
++    v.memo_edit(node.to_u64())
+ }
+ 
+ /// Compact seven-slot color palette for standalone views and defaults.

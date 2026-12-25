@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: ui.CompositeSem (fixtures/composite-semantics/semantic_tests.blood) at fixtures/composite-semantics/semantic_tests.blood:15:137
+  --> fixtures/composite-semantics/semantic_tests.blood:15:137
+   |
+15 |     vein_ui_engine.Node { key: "a", kind: .Button { label: "First", action: 1u64 }, layout: ui.Box.fixed(100.0, 30.0), semantics: .Some(ui.CompositeSem { role: .Option, selected: true, label: list.child("label") }) }
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1
