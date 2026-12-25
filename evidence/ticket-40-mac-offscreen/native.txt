@@ -1,0 +1,113 @@
+DEVICE Apple M5 Max; profile=R8 grayscale coverage + BGRA color glyph; RGB/subpixel-AA unsupported; no display receipt
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	LucidaGrande	/System/Library/Fonts/LucidaGrande.ttc
+METRIC face=16 pt=12 advance=84.18705 ascent=11.42395 descent=2.55597 leading=0.33600 cap=8.56800 latin_end=39.88800 rtl_start=19.62305 mixed_stops=12
+CARET face=16 pt=12 mixed_pts=0.00000,7.50000,14.55600,17.89200,29.89200,41.89200,45.22800,61.22800,64.56400,76.44682,69.69096,84.18705 rtl_pts=19.62305,11.88281,5.12695,0.00000
+GEOMETRY scale=1.00 pt=12 baseline_pt=20.43399 actual_bounds_px=8,10,110,21 max_error_px=1.66199
+RASTER scale=1.00 face=16 pt=12 size=360x44 ink=491 alpha_edges=480 emoji_chroma=87 fresh_equal=1 gray_fringe=0
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	LucidaGrande	/System/Library/Fonts/LucidaGrande.ttc
+METRIC face=16 pt=14 advance=98.55155 ascent=13.32794 descent=2.98196 leading=0.39200 cap=9.99600 latin_end=46.53600 rtl_start=22.89355 mixed_stops=12
+CARET face=16 pt=14 mixed_pts=0.00000,8.75000,16.98200,20.87400,34.87400,48.87400,52.76600,71.76600,75.65800,89.52128,81.63944,98.55155 rtl_pts=22.89355,13.86328,5.98145,0.00000
+GEOMETRY scale=1.00 pt=14 baseline_pt=21.17299 actual_bounds_px=8,10,127,22 max_error_px=0.93899
+RASTER scale=1.00 face=16 pt=14 size=360x44 ink=614 alpha_edges=583 emoji_chroma=118 fresh_equal=1 gray_fringe=0
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	HelveticaNeue	/System/Library/Fonts/HelveticaNeue.ttc
+FONT	LucidaGrande	/System/Library/Fonts/LucidaGrande.ttc
+METRIC face=16 pt=16 advance=111.91606 ascent=15.23193 descent=3.40796 leading=0.44800 cap=11.42400 latin_end=53.18400 rtl_start=26.16406 mixed_stops=12
+CARET face=16 pt=16 mixed_pts=0.00000,10.00000,19.40800,23.85600,39.85600,55.85600,60.30400,81.30400,85.75200,101.59575,92.58794,111.91606 rtl_pts=26.16406,15.84375,6.83594,0.00000
+GEOMETRY scale=1.00 pt=16 baseline_pt=21.91199 actual_bounds_px=8,9,144,23 max_error_px=1.21599
+RASTER scale=1.00 face=16 pt=16 size=360x44 ink=796 alpha_edges=690 emoji_chroma=143 fresh_equal=1 gray_fringe=0
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	CourierNewPSMT	/System/Library/Fonts/Supplemental/Courier New.ttf
+METRIC face=17 pt=12 advance=97.72656 ascent=11.13867 descent=2.83008 leading=0.00000 cap=8.74805 latin_end=65.02148 rtl_start=21.60352 mixed_stops=12
+CARET face=17 pt=12 mixed_pts=0.00000,7.22461,14.44922,21.67383,33.67383,45.67383,52.89844,68.89844,76.12305,90.52539,83.32422,97.72656 rtl_pts=21.60352,14.40234,7.20117,0.00000
+GEOMETRY scale=1.00 pt=12 baseline_pt=20.15430 actual_bounds_px=8,10,145,21 max_error_px=1.00195
+RASTER scale=1.00 face=17 pt=12 size=360x44 ink=544 alpha_edges=506 emoji_chroma=87 fresh_equal=1 gray_fringe=0
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	CourierNewPSMT	/System/Library/Fonts/Supplemental/Courier New.ttf
+METRIC face=17 pt=14 advance=114.34766 ascent=12.99512 descent=3.30176 leading=0.00000 cap=10.20605 latin_end=75.85840 rtl_start=25.20410 mixed_stops=12
+CARET face=17 pt=14 mixed_pts=0.00000,8.42871,16.85742,25.28613,39.28613,53.28613,61.71484,80.71484,89.14355,105.94629,97.54492,114.34766 rtl_pts=25.20410,16.80273,8.40137,0.00000
+GEOMETRY scale=1.00 pt=14 baseline_pt=20.84668 actual_bounds_px=8,10,167,22 max_error_px=0.95508
+RASTER scale=1.00 face=17 pt=14 size=360x44 ink=705 alpha_edges=633 emoji_chroma=118 fresh_equal=1 gray_fringe=0
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	PingFangSC-Regular	/System/Library/AssetsV2/com_apple_MobileAsset_Font8/86ba2c91f017a3749571a82f2c6d890ac7ffb2fb.asset/AssetData/PingFang.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	AppleColorEmoji	/System/Library/Fonts/Apple Color Emoji.ttc
+FONT	Menlo-Regular	/System/Library/Fonts/Menlo.ttc
+FONT	CourierNewPSMT	/System/Library/Fonts/Supplemental/Courier New.ttf
+METRIC face=17 pt=16 advance=129.96875 ascent=14.85156 descent=3.77344 leading=0.00000 cap=11.66406 latin_end=86.69531 rtl_start=28.80469 mixed_stops=12
+CARET face=17 pt=16 mixed_pts=0.00000,9.63281,19.26562,28.89844,44.89844,60.89844,70.53125,91.53125,101.16406,120.36719,110.76562,129.96875 rtl_pts=28.80469,19.20312,9.60156,0.00000
+GEOMETRY scale=1.00 pt=16 baseline_pt=21.53906 actual_bounds_px=8,9,190,23 max_error_px=1.23438
+RASTER scale=1.00 face=17 pt=16 size=360x44 ink=878 alpha_edges=736 emoji_chroma=143 fresh_equal=1 gray_fringe=0
+PHASE scale=1.00 phase_uploads=1 same_fresh=1 same_pixels_as_rest=1
+CACHE scale=1.00 scale_atlas_regenerated=1 repeat_no_upload=1 phase_distinct=1 fractional_shift_distinct=1 face_rebound=1 updates=143
+GEOMETRY scale=1.25 pt=12 baseline_pt=20.43399 actual_bounds_px=10,14,137,27 max_error_px=1.21751
+RASTER scale=1.25 face=16 pt=12 size=450x55 ink=685 alpha_edges=644 emoji_chroma=129 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.25 pt=14 baseline_pt=21.17299 actual_bounds_px=10,13,159,27 max_error_px=0.67374
+RASTER scale=1.25 face=16 pt=14 size=450x55 ink=882 alpha_edges=747 emoji_chroma=173 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.25 pt=16 baseline_pt=21.91199 actual_bounds_px=10,12,180,28 max_error_px=0.76998
+RASTER scale=1.25 face=16 pt=16 size=450x55 ink=1125 alpha_edges=880 emoji_chroma=215 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.25 pt=12 baseline_pt=20.15430 actual_bounds_px=10,13,181,26 max_error_px=0.75244
+RASTER scale=1.25 face=17 pt=12 size=450x55 ink=769 alpha_edges=666 emoji_chroma=129 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.25 pt=14 baseline_pt=20.84668 actual_bounds_px=10,12,209,27 max_error_px=0.71118
+RASTER scale=1.25 face=17 pt=14 size=450x55 ink=986 alpha_edges=795 emoji_chroma=173 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.25 pt=16 baseline_pt=21.53906 actual_bounds_px=10,11,237,28 max_error_px=0.79297
+RASTER scale=1.25 face=17 pt=16 size=450x55 ink=1246 alpha_edges=919 emoji_chroma=215 fresh_equal=1 gray_fringe=0
+PHASE scale=1.25 phase_uploads=1 same_fresh=1 same_pixels_as_rest=1
+CACHE scale=1.25 scale_atlas_regenerated=1 repeat_no_upload=1 phase_distinct=1 fractional_shift_distinct=1 face_rebound=1 updates=146
+GEOMETRY scale=2.00 pt=12 baseline_pt=20.43399 actual_bounds_px=16,23,220,42 max_error_px=0.74802
+RASTER scale=2.00 face=16 pt=12 size=720x88 ink=1444 alpha_edges=1018 emoji_chroma=298 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=2.00 pt=14 baseline_pt=21.17299 actual_bounds_px=16,21,254,43 max_error_px=0.87798
+RASTER scale=2.00 face=16 pt=14 size=720x88 ink=1852 alpha_edges=1194 emoji_chroma=407 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=2.00 pt=16 baseline_pt=21.91199 actual_bounds_px=16,20,288,45 max_error_px=0.66403
+RASTER scale=2.00 face=16 pt=16 size=720x88 ink=2379 alpha_edges=1365 emoji_chroma=529 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=2.00 pt=12 baseline_pt=20.15430 actual_bounds_px=16,21,289,41 max_error_px=1.00391
+RASTER scale=2.00 face=17 pt=12 size=720x88 ink=1683 alpha_edges=1125 emoji_chroma=298 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=2.00 pt=14 baseline_pt=20.84668 actual_bounds_px=16,20,334,43 max_error_px=0.91016
+RASTER scale=2.00 face=17 pt=14 size=720x88 ink=2179 alpha_edges=1292 emoji_chroma=407 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=2.00 pt=16 baseline_pt=21.53906 actual_bounds_px=16,18,380,44 max_error_px=0.67188
+RASTER scale=2.00 face=17 pt=16 size=720x88 ink=2789 alpha_edges=1492 emoji_chroma=529 fresh_equal=1 gray_fringe=0
+PHASE scale=2.00 phase_uploads=1 same_fresh=1 same_pixels_as_rest=1
+CACHE scale=2.00 scale_atlas_regenerated=1 repeat_no_upload=1 phase_distinct=1 fractional_shift_distinct=1 face_rebound=1 updates=142
+GEOMETRY scale=1.00 pt=12 baseline_pt=20.43399 actual_bounds_px=8,10,110,21 max_error_px=1.66199
+RASTER scale=1.00 face=16 pt=12 size=360x44 ink=491 alpha_edges=480 emoji_chroma=87 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.00 pt=14 baseline_pt=21.17299 actual_bounds_px=8,10,127,22 max_error_px=0.93899
+RASTER scale=1.00 face=16 pt=14 size=360x44 ink=614 alpha_edges=583 emoji_chroma=118 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.00 pt=16 baseline_pt=21.91199 actual_bounds_px=8,9,144,23 max_error_px=1.21599
+RASTER scale=1.00 face=16 pt=16 size=360x44 ink=796 alpha_edges=690 emoji_chroma=143 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.00 pt=12 baseline_pt=20.15430 actual_bounds_px=8,10,145,21 max_error_px=1.00195
+RASTER scale=1.00 face=17 pt=12 size=360x44 ink=544 alpha_edges=506 emoji_chroma=87 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.00 pt=14 baseline_pt=20.84668 actual_bounds_px=8,10,167,22 max_error_px=0.95508
+RASTER scale=1.00 face=17 pt=14 size=360x44 ink=705 alpha_edges=633 emoji_chroma=118 fresh_equal=1 gray_fringe=0
+GEOMETRY scale=1.00 pt=16 baseline_pt=21.53906 actual_bounds_px=8,9,190,23 max_error_px=1.23438
+RASTER scale=1.00 face=17 pt=16 size=360x44 ink=878 alpha_edges=736 emoji_chroma=143 fresh_equal=1 gray_fringe=0
+PHASE scale=1.00 phase_uploads=1 same_fresh=1 same_pixels_as_rest=1
+CACHE scale=1.00 scale_atlas_regenerated=1 repeat_no_upload=1 phase_distinct=1 fractional_shift_distinct=1 face_rebound=1 updates=143
+METALLIB precompiled=1
+PASS actual headless Metal specimens and native CoreText metrics; physical device/IME/AT BLOCKED
