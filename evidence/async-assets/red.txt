@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_assets.Handoff is not bound; did you mean ui.engine.Handoff? (fixtures/async-assets/async_tests.blood) at fixtures/async-assets/async_tests.blood:7:13
+ --> fixtures/async-assets/async_tests.blood:7:13
+  |
+7 |     let h = vein_assets.Handoff.new()
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

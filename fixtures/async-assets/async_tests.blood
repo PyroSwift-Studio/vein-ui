@@ -1,0 +1,128 @@
+namespace vein_async_assets
+
+
+test "a saturated consumer drops the old preparation and publishes only the latest replacement and resize" {
+    let h = vein_assets.Handoff.new()
+    h.request(stamp(1u64, 256u64), .Svg, icon())?
+    let .Some(first) = h.take() else { assert false; return }
+    h.request(stamp(2u64, 256u64), .Svg, icon())?
+    h.request(stamp(2u64, 128u64), .Svg, icon())?
+    assert h.pending_count() == 1u64 && h.take() is .None
+    assert h.finish(stamp(2u64, 128u64), vein_assets.prepare_job(move first)) is .None
+    let .Some(latest) = h.take() else { assert false; return }
+    let .Some(raster) = h.finish(stamp(2u64, 128u64), vein_assets.prepare_job(move latest)) else { assert false; return }
+    assert raster.w == 128u32 && raster.h == 128u32
+    assert raster.pixels[0u64..4u64].eq([255u8,0u8,0u8,255u8])
+    assert h.pending_count() == 0u64 && !h.busy()
+}
+
+test "foreign completion cannot free the slot; close invalidates pending and running results; recovery accepts a fresh device" {
+    let a = vein_assets.Handoff.new()
+    let b = vein_assets.Handoff.new()
+    a.request(stamp(1u64, 256u64), .Svg, icon())?
+    b.request(stamp(1u64, 256u64), .Svg, icon())?
+    let .Some(aj) = a.take() else { assert false; return }
+    let .Some(bj) = b.take() else { assert false; return }
+    assert a.finish(stamp(1u64, 256u64), vein_assets.prepare_job(move bj)) is .None && a.busy()
+    a.request(stamp(2u64, 128u64), .Svg, icon())?
+    a.cancel()
+    assert a.state() == .Cancelled && a.pending_count() == 0u64
+    assert a.finish(stamp(2u64, 128u64), vein_assets.prepare_job(move aj)) is .None && !a.busy()
+    let fresh = stamp(3u64, 64u64)
+    fresh.owner = 2u64
+    fresh.device_gen = 2u64
+    a.request(fresh, .Svg, icon())?
+    let .Some(next) = a.take() else { assert false; return }
+    assert a.finish(fresh, vein_assets.prepare_job(move next)) is .Some(_)
+    assert a.state() == .Prepared && a.dropped() == 2u64 && a.superseded() == 1u64
+    assert !a.busy() && a.pending_count() == 0u64
+}
+
+test "invalid or oversized decode is typed and does not publish; a valid retry recovers" {
+    let h = vein_assets.Handoff.new()
+    assert try { h.request(stamp(1u64, 257u64), .Svg, icon())?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert h.state() == .Rejected(.Budget) && h.pending_count() == 0u64
+    h.request(stamp(1u64, 256u64), .Svg, "<svg><script/></svg>")?
+    let .Some(bad) = h.take() else { assert false; return }
+    assert h.finish(stamp(1u64, 256u64), vein_assets.prepare_job(move bad)) is .None
+    assert h.state() is .Rejected(_)
+    h.request(stamp(2u64, 16u64), .Svg, icon())?
+    let .Some(good) = h.take() else { assert false; return }
+    assert h.finish(stamp(2u64, 16u64), vein_assets.prepare_job(move good)) is .Some(_)
+}
+
+test "a live owner changed independently of a request cannot accept the old result" {
+    let h = vein_assets.Handoff.new()
+    let old = stamp(1u64, 256u64)
+    h.request(old, .Svg, icon())?
+    let .Some(job) = h.take() else { assert false; return }
+    let live = old
+    live.device_gen = 2u64
+    assert h.finish(live, vein_assets.prepare_job(move job)) is .None
+    assert !h.busy() && h.state() == .Cancelled
+}
+
+test "one retained consumer distinguishes requested, prepared, submitted, completion and synthetic display" {
+    let h = vein_assets.Handoff.new()
+    let scene = ui.Scene.open<bool>(16u64, 300.0, 320.0)
+    defer scene.close()
+    scene.auto_confirm = false
+    let sh = ui.Window.headless(.Dark)
+    let model = Model {}
+    let _ = scene.step(model, mut sh, ui.OutlineText {})
+    let key = ui.key("root").child("input")
+    let .Some(initial) = scene.prepared_stamp() else { assert false; return }
+    let baseline = ui.authority.Submission { stamp: initial, device_gen: 1u64, fence: 1u64 }
+    // All receipt construction in this test is synthetic; no native API.
+    assert scene.submit_present(baseline) && scene.confirm_present(baseline, .Displayed)
+    let before = scene.control(key)
+    h.request(stamp(1u64, 256u64), .Svg, big_icon())?
+    assert h.state() == .Requested && !scene.wants_frame_now()
+    let .Some(job) = h.take() else { assert false; return }
+    let .Some(px) = h.finish(stamp(1u64, 256u64), vein_assets.prepare_job(move job)) else { assert false; return }
+    assert h.state() == .Prepared && px.w == 256u32
+    assert scene.control(key) == before && !scene.wants_frame_now()
+    let slot = ui.ExternalSlot { raw: 1u32 }
+    let .Some(tex) = sh.core.gpu.bind_external(slot) else { assert false; return }
+    // A synthetic external slot exercises the exact upstream RenderQueue/LeaseTracker.
+    model.image = ui.ImageId.external(slot)
+    model.side = 128.0
+    scene.invalidate()
+    assert scene.wants_frame_now()
+    let _ = scene.step(model, mut sh, ui.OutlineText {})
+    let .Some(prepared) = scene.prepared_stamp() else { assert false; return }
+    let receipt = ui.authority.Submission { stamp: prepared, device_gen: 1u64, fence: 2u64 }
+    assert prepared != initial
+    let .Some(gpu) = sh.core.begin_frame() else { assert false; return }
+    assert scene.submit_present(receipt) && scene.control(key) == before
+    assert sh.core.gpu.retire_external(tex) && sh.core.gpu.reclaim_external() is .None
+    let foreign = ui.engine.RenderQueue.new(1u64)
+    foreign.plan.passes = [.Color, .Present(ui.render_plan.PassId { index: 0u32 })]
+    let wrong = foreign.submit()?
+    assert !sh.core.gpu.complete(wrong) && sh.core.gpu.reclaim_external() is .None
+    assert sh.core.gpu.complete(gpu) && sh.core.gpu.reclaim_external() == .Some(tex)
+    assert !sh.core.gpu.complete(gpu)
+    assert scene.control(key) == before
+    assert !scene.confirm_present(baseline, .Displayed)
+    assert scene.confirm_present(receipt, .Displayed)
+    assert scene.control(key) != before
+    h.cancel()
+    model.mounted = false
+    scene.invalidate()
+    let _ = scene.step(model, mut sh, ui.OutlineText {})
+    assert sh.core.fb.images.len() == 0u64 && !scene.wants_frame_now()
+    assert scene.next_deadline_ns() is .None && !h.busy()
+}
+
+
+test "failed new admission cancels an older running result even when caller reuses the stamp" {
+    let h = vein_assets.Handoff.new()
+    let live = stamp(1u64, 256u64)
+    h.request(live, .Svg, icon())?
+    let .Some(job) = h.take() else { assert false; return }
+    let bytes = Vec.with_capacity_u8(65537u64)
+    for _ in 0u64..65537u64 { bytes.push(65u8) }
+    assert try { h.request(live, .Svg, bytes.view_of())?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert h.finish(live, vein_assets.prepare_job(move job)) is .None
+    assert h.state() == .Rejected(.Budget) && !h.busy()
+}

@@ -1,0 +1,204 @@
+namespace vein_async_assets
+
+@derive(Copy)
+struct PrepTiming { thread: u64, ns: u64 }
+struct WorkerResult { timing: PrepTiming, result: vein_assets.Completion }
+
+fn worker(inbox: std.sync.Channel<vein_assets.Job>, outbox: std.sync.Channel<WorkerResult>) -> bool needs { std.sys.Clock } {
+    let job = match move inbox.recv_timeout(5_000_000_000u64) {
+        .Ok(j) => j
+        .Err(_) => return false
+    }
+    let start = std.sys.Clock.now()
+    let result = vein_assets.prepare_job(move job)
+    let timing = PrepTiming { thread: std.perf.thread_id(), ns: std.sys.Clock.now() - start }
+    outbox.try_send(WorkerResult { timing, result: move result }) is .Ok(_)
+}
+
+@derive(Copy)
+struct Model { image: ui.ImageId = ui.ImageId.none(), mounted: bool = true, clicks: u64 = 0u64, side: f32 = 256.0 }
+impl ui.App<bool> for Model {
+    fn draw(m: Model, mut v: ui.View<bool>) {
+        v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+            v.button_box("input", "Input", .Fixed(100.0), .Fixed(32.0), ui.StyleId.none(), true)
+            if m.mounted {
+                if m.image.is_none() {
+                    v.spacer_styled("asset", .Fixed(m.side), .Fixed(m.side), v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8,0u8,255u8,1.0)) }))
+                } else { v.image("asset", ui.Size { w: m.side, h: m.side }, m.image) }
+            }
+        }
+    }
+    fn on(mut m: Model, msg: bool, mut _cmds: ui.Cmds<bool>) { if msg { m.clicks += 1u64 } }
+}
+
+fn big_icon() -> str {
+    let doc = "<svg width='256' height='256'>"
+    for i in 0u64..16u64 {
+        let x = i * 16u64
+        doc = "$doc<rect x='$x' y='0' width='16' height='256' fill='#ff0000'/>"
+    }
+    "$doc</svg>"
+}
+
+priv fn exercise() -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { vein_assets.Failure } {
+    let h = vein_assets.Handoff.new()
+    let scene = ui.Scene.open<bool>(16u64, 300.0, 320.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let model = Model {}
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    let key = ui.key("root").child("input")
+    scene.input(mut model, .Focus { id: key })
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    let host = std.perf.thread_id()
+    let doc = big_icon()
+    let prep_samples: Vec<u64> = []
+    let input_samples: Vec<u64> = []
+    let peak = 0u64
+    let peak_jobs = 0u64
+    let peak_encoded = 0u64
+    for i in 1u64..41u64 {
+        h.request(stamp(i, 256u64), .Svg, doc)?
+        let .Some(job) = h.take() else { return 21u8 }
+        let inbox = std.sync.Channel.new<vein_assets.Job>(1u64)
+        let outbox = std.sync.Channel.new<WorkerResult>(1u64)
+        let ok = scope {
+            let f = fork { worker(inbox, outbox) }
+            let sent = inbox.try_send(move job) is .Ok(_)
+            // Saturate the actual running slot on alternate iterations. The host
+            // coalesces replacements while the worker independently runs.
+            let live = stamp(i, 256u64)
+            if i % 2u64 == 0u64 {
+                live.source_gen += 100u64
+                live.w = 128u64
+                live.h = 128u64
+                let queued = try { h.request(live, .Svg, doc)?; h.request(live, .Svg, doc)?; true } catch { _ => false }
+                if !queued { std.sys.Stdio.eprintln("unexpected admission rejection") }
+            }
+            let jobs = (if h.busy() { 1u64 } else { 0u64 }) + h.pending_count()
+            if jobs > peak_jobs { peak_jobs = jobs }
+            let reserved = jobs * doc.len
+            if reserved > peak_encoded { peak_encoded = reserved }
+            // Host services a fixed-clock real retained input while the CPU job
+            // is dispatched. No join before the synthetic input.
+            let t = std.sys.Clock.now()
+            scene.input(mut model, .Tick { now_ns: i * 16_666_667u64 })
+            scene.input(mut model, .Key { key: .Space })
+            let _ = scene.step(model, mut shell, ui.OutlineText {})
+            input_samples.push(std.sys.Clock.now() - t)
+            let result = outbox.recv_timeout(5_000_000_000u64)
+            let done = std.tasks.Task.join<bool, std.tasks.NoError>(move f).ok() ?? false
+            match move result {
+                .Ok(r) => {
+                    let WorkerResult { timing, result } = move r
+                    prep_samples.push(timing.ns)
+                    let raster = h.finish(live, move result)
+                    match move raster {
+                        .Some(px) => {
+                            if px.pixels.len() > peak { peak = px.pixels.len() }
+                            if i % 2u64 != 0u64 {
+                                model.image = ui.ImageId { raw: 7u32 } // hostless logical upload only
+                                scene.invalidate()
+                                let _ = scene.step(model, mut shell, ui.OutlineText {})
+                            }
+                            done && sent && timing.thread != host && i % 2u64 != 0u64 && px.w == 256u32 && px.pixels[0u64..4u64].eq([255u8,0u8,0u8,255u8])
+                        }
+                        .None => done && sent && timing.thread != host && i % 2u64 == 0u64 && h.pending_count() == 1u64
+                    }
+                }
+                .Err(_) => false
+            }
+        }
+        inbox.close_drain(|move _: vein_assets.Job| {})
+        outbox.close_drain(|move _: WorkerResult| {})
+        if i % 2u64 == 0u64 {
+            // Cancel a superseding pending resize before the next request;
+            // exact acceptance/recovery of the pending resize is tested separately.
+            h.cancel()
+        }
+        if !ok || model.clicks != i { std.sys.Stdio.eprintln("worker/input failure iteration=$i clicks=${model.clicks}"); return 22u8 }
+    }
+    prep_samples.sort()
+    input_samples.sort()
+    let pn = prep_samples.len()
+    let prep95 = prep_samples[(pn * 95u64 + 99u64) / 100u64 - 1u64]
+    let prep99 = prep_samples[(pn * 99u64 + 99u64) / 100u64 - 1u64]
+    let input95 = input_samples[(pn * 95u64 + 99u64) / 100u64 - 1u64]
+    let input99 = input_samples[(pn * 99u64 + 99u64) / 100u64 - 1u64]
+    std.sys.Stdio.eprintln("actual CPU worker thread differs from host; n=$pn input_events=${model.clicks} preparation_ns_p95=$prep95 preparation_ns_p99=$prep99 logical_input_ns_p95=$input95 logical_input_ns_p99=$input99 observed_result_bytes_peak=$peak active_plus_pending_peak=$peak_jobs encoded_payload_reserved_peak=$peak_encoded stale_completions=${h.dropped()} superseded_pending=${h.superseded()}")
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    if scene.wants_frame_now() || h.busy() || h.pending_count() != 0u64 { return 23u8 }
+    0u8
+}
+
+priv fn offscreen() -> u8 needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, ui.WindowHost } fails { vein_assets.Failure } {
+    let sh = ui.Window.open(300.0, 320.0, "Async asset fixture", .Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("BLOCKED: native Headless Window.open returned closed; no GPU completion or pixel evidence")
+        return 10u8
+    }
+    let scene = ui.Scene.open<bool>(16u64, 300.0, 320.0)
+    defer scene.close()
+    scene.auto_confirm = false
+    let h = vein_assets.Handoff.new()
+    let model = Model {}
+    let doc = big_icon()
+    let live = stamp(1u64, 256u64)
+    h.request(live, .Svg, doc)?
+    let .Some(job) = h.take() else { return 31u8 }
+    let inbox = std.sync.Channel.new<vein_assets.Job>(1u64)
+    let outbox = std.sync.Channel.new<WorkerResult>(1u64)
+    let host = std.perf.thread_id()
+    let ok = scope {
+        let f = fork { worker(inbox, outbox) }
+        let sent = inbox.try_send(move job) is .Ok(_)
+        let _ = scene.step(model, mut sh, ui.OutlineText {})
+        let result = outbox.recv_timeout(5_000_000_000u64)
+        let done = std.tasks.Task.join<bool, std.tasks.NoError>(move f).ok() ?? false
+        match move result {
+            .Ok(r) => {
+                let WorkerResult { timing, result } = move r
+                match move h.finish(live, move result) {
+                    .Some(px) => {
+                        model.image = sh.upload_image(px.pixels.view_of(), px.w.to_u64(), px.h.to_u64())
+                        sent && done && timing.thread != host && !model.image.is_none() && !model.image.is_external()
+                    }
+                    .None => false
+                }
+            }
+            .Err(_) => false
+        }
+    }
+    inbox.close_drain(|move _: vein_assets.Job| {})
+    outbox.close_drain(|move _: WorkerResult| {})
+    if !ok { return 32u8 }
+    let texture = model.image
+    defer sh.release_image(texture)
+    scene.invalidate()
+    let _ = scene.step(model, mut sh, ui.OutlineText {})
+    let empty: [u8; 0] = []
+    let _ = sh.flush_offscreen(empty, .Paint, false)
+    let n = 300u64 * 320u64 * 4u64
+    let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, n)) != n { return 33u8 }
+    let at = (100u64 * 300u64 + 100u64) * 4u64
+    if !(px[at] <= 2u8 && px[at+1u64] <= 2u8 && px[at+2u64] >= 253u8 && px[at+3u64] == 255u8) { return 34u8 }
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model, mut sh, ui.OutlineText {})
+    let _ = sh.flush_offscreen(empty, .Paint, false)
+    if sh.core.fb.images.len() != 0u64 { return 35u8 }
+    std.sys.Stdio.eprintln("PASS genuine offscreen async upload BGRA readback; not a display receipt")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost } {
+        try { let code = exercise()?; if code != 0u8 { code } else { offscreen()? } } catch { _ => 3u8 }
+    }
+}
