@@ -1,0 +1,1 @@
+PASS: shared board retained Alert + empty native TextEntry revision, typed edit and stale/retired refusal; forged binding mismatch refused before compose

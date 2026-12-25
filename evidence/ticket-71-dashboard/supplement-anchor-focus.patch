@@ -1,0 +1,51 @@
+--- a/fixtures/web-tree/browser-dashboard.mjs
++++ b/fixtures/web-tree/browser-dashboard.mjs
+@@ -59,8 +59,15 @@
+   await button('Complete request');assert.equal((await snap()).words[5],4)
+   await button('Request record 55555')
+   await until(async()=> (await snap()).words[5]===1,'pending actual list request')
+-  await button('Inspect');await until(async()=>await evaluate("[...document.querySelectorAll('#access-overlay button')].some(n=>n.ariaLabel==='Open detail')"),'anchored menu')
+-  await button('Open detail');await until(async()=>await val()==='','modal editor entered')
++  await focus('#access [aria-label=Inspect]');await key('Enter',13);await ready();await until(async()=>await evaluate("[...document.querySelectorAll('#access-overlay button')].some(n=>n.ariaLabel==='Open detail')"),'anchored menu')
++  const pair=()=>evaluate(`(()=>{const find=n=>[...document.querySelectorAll('#surface button')].find(x=>x.ariaLabel===n).getBoundingClientRect();const a=find('Inspect'),b=find('Open detail');return {x:a.x+a.width/2,y:a.y+a.height/2,anchor:a.y,menu:b.y}})()`)
++  const oldPair=await pair()
++  await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:oldPair.x,y:oldPair.y})
++  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:oldPair.x,y:oldPair.y,deltaX:0,deltaY:30})
++  await until(async()=>{const next=await pair();const dy=oldPair.anchor-next.anchor;return dy>0&&Math.abs((oldPair.menu-next.menu)-dy)<=1},'anchored menu shares actual delivered scroll displacement');
++  await ready()
++  const newPair=await pair(), anchorDelta=oldPair.anchor-newPair.anchor, menuDelta=oldPair.menu-newPair.menu
++  await focus('#access-overlay [aria-label="Open detail"]');await key('Enter',13);await ready();await until(async()=>await val()==='','modal editor entered')
+   assert.equal(await evaluate("document.querySelector('#access').inert"),true)
+   assert.equal((await snap()).words[4],0)
+   const dialog=await ax(), textbox=role(dialog,'textbox','Query'), slider=role(dialog,'slider','Threshold'), alert=role(dialog,'alert')
+@@ -85,19 +92,19 @@
+   await evaluate("document.querySelector('#access-overlay').append(window.savedHint)")
+   await key('ArrowRight',39)
+   await until(()=>evaluate("document.querySelector('#access-overlay [role=slider]').getAttribute('aria-valuenow')==='8'"),'typed range movement')
+-  await button('Options')
++  await focus('#access-overlay [aria-label=Options]');await key('Enter',13);await ready()
+   const nested=await ax();assert.ok(role(nested,'listbox'));assert.ok(role(nested,'option','Second'))
+   await focus('#access-overlay [role=option][aria-label=First]');await key('ArrowDown',40)
+   await until(async()=>await active()==='Second','nested keyboard skips disabled')
+   await key('Enter',13);await until(()=>evaluate("document.querySelector('#access-overlay [aria-label=Second]').getAttribute('aria-selected')==='true'"),'real nested choice')
+   await key('Escape',27);await ready()
+-  assert.equal(await val(),'日本','same Tree editor survives nested closure')
+-  await key('Escape',27);await ready();assert.equal(await val(),null)
++  assert.equal(await val(),'日本','same Tree editor survives nested closure');assert.equal(await active(),'Options')
++  await key('Escape',27);await ready();assert.equal(await val(),null);assert.equal(await active(),'Open detail')
+   const editsBefore=(await snap()).edits.length
+   await evaluate("oldQuery.value='stale';oldQuery.dispatchEvent(new InputEvent('input',{data:'stale',inputType:'insertText',bubbles:true}))")
+   assert.equal((await snap()).edits.length,editsBefore,'retired modal editor cannot route')
+   await key('Escape',27);await ready()
+-  assert.equal(await evaluate("document.querySelector('#access').inert"),false)
++  assert.equal(await evaluate("document.querySelector('#access').inert"),false);assert.equal(await active(),'Inspect')
+   await button('Complete request');assert.equal((await snap()).words[5],4)
+   await button('Request record 55555');await button('Complete request')
+   await until(async()=> (await snap()).words[4]===55555,'fresh actual keyed activation after modal canceled old request')
+@@ -131,5 +138,5 @@
+   assert.ok(after.words[1]<=32&&after.counts[0]<=128&&after.counts[1]<=512&&after.counts[2]<=128)
+   assert.ok(after.peak<=256*1024*1024&&after.peak-initial.bytes<=16*1024*1024)
+   await delay(200);assert.equal((await snap()).steps,after.steps,'settled idle')
+-  console.log(JSON.stringify({lane,initial,after,cold,p95,scrolls,baseAX:true,modalAX:true,edit:'native IME',nestedChoice:true,touchEmulated:true,physicalAT:'BLOCKED'}))
++  console.log(JSON.stringify({lane,initial,after,cold,p95,scrolls,anchorDelta,menuDelta,focusRestored:['Options','Open detail','Inspect'],baseAX:true,modalAX:true,edit:'native IME',nestedChoice:true,touchEmulated:true,physicalAT:'BLOCKED'}))
+ }

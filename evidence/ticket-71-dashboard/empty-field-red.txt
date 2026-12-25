@@ -1,0 +1,14 @@
+file://WORKTREE/build/web-preview.r3gXe7/preview/window.js:454
+          if (!focusRev || anchor>bytes.length || caret>bytes.length) throw Error("Invalid field selection")
+                                                                            ^
+
+Error: Invalid field selection
+    at file://WORKTREE/build/web-preview.r3gXe7/preview/window.js:454:77
+    at guard (file://WORKTREE/build/web-preview.r3gXe7/preview/window.js:57:14)
+    at Object.step (file://WORKTREE/build/web-preview.r3gXe7/preview/window.js:268:20)
+    at act (file://WORKTREE/fixtures/web-tree/dashboard-contract.mjs:13:77)
+    at file://WORKTREE/fixtures/web-tree/dashboard-contract.mjs:24:1
+
+Node.js v22.23.2
+exit=1
+8ea8ad05c08b69817ce1df8fd6db1c028df0fc3448da08ddba9e93a9284eae4d  build/web-preview.r3gXe7/preview/surface.wasm

@@ -37,7 +37,7 @@ Browser lanes: Chromium actual Canvas2D and non-fallback WebGPU; emulated
 viewport/DPR are not physical devices. The managed collection's direct
 mobile touch, Home/End/typeahead, full dashboard editor/modal/alert
 combination, other browser engines, native physical AT and phone tests
-remain unqualified. #71 stays open; #56 native exam is independent. The
+were unqualified by this first tracer; the second tranche below adds the dashboard and emulated touch. #56 native exam remains independent. The
 additional keyboard and clipped-edge functional regressions do not change
 the originally frozen resource/latency envelopes.
 

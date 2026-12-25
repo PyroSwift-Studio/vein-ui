@@ -417,4 +417,4 @@ second model. Initial empty fields legitimately have text revision 0, so the
 loader compares the header revision to that exact retained FieldBinding.
 Zero therefore neither bypasses stale-owner/receipt checks nor poisons a
 fresh editor. The full gate now includes two actual Chromium dashboard lanes
-and a forged-empty-revision/alert-owner raw negative.
+and a forged-empty-revision/alert-owner raw negative. See [integrated exact evidence and qualification matrix](../evidence/ticket-71-dashboard/README.md).
