@@ -1,0 +1,16 @@
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: {"exceptionId":1,"text":"Uncaught (in promise) Error: SVG strict rects alpha 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 != 255,0,0,255,0,0,0,0,255,0,0,255,0,0,255,255","lineNumber":0,"columnNumber":0,"exception":{"type":"object","subtype":"error","className":"Error","description":"Error: SVG strict rects alpha 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 != 255,0,0,255,0,0,0,0,255,0,0,255,0,0,255,255\n    at check (<anonymous>:6:57)\n    at verify (<anonymous>:9:229)\n    at async <anonymous>:16:28","objectId":"-5016100466294526486.2.1"}}
+    at evaluate (repo/fixtures/web-tree/assets-browser.mjs:54:12)
+    at async repo/fixtures/web-tree/assets-browser.mjs:77:16 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.23.2

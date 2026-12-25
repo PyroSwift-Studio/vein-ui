@@ -1,0 +1,21 @@
+PASS: real asset ABI foreign/generation/extent/pending/close refusals, memory.grow invalidates view, dropped exact receipt cannot promote route, fresh retained asset recovers
+PASS: actual transfer at 256x256 ceiling, all 65,536 literal RGBA texels
+PASS: out-of-order asset policy refused without changing hidden state; exact timestamp resumes
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: replacement must preserve latest clock stamp
+
+true !== false
+
+    at repo/fixtures/web-tree/assets-contract.mjs:84:10 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.23.2

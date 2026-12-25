@@ -1,0 +1,5 @@
+query-v2 test scope=reaching
+vein_keyed_collection.KeyedList cannot become Copy (depth 0, Direct) unprepared
+refused vein_keyed_collection.KeyedList cannot become Copy: [contract] rejected invalid_copy: field `value` holds a type not declared `@derive(Copy)`, which never copies: drop `Copy` from the type's `@derive(...)`, or change the field (CopiedList) (in fixtures/keyed-collection/collection_tests.blood:2:1)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2

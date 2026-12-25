@@ -1,0 +1,8 @@
+candidate=1729794d73980eb0e476d1523237b81c7df79159 tree=3fda4f940657c09b3db6af212d3d42d9f4fd7a95
+patch_sha256=a0eaa14c8874607d1f86bbf59b9419808ec2bb82aa8f359d2ca2bd268f214b6d
+before:
+85562f4d5a25ed643759ce6660c1f237d41e9db2f7e95ffed79e18380d1fe97c  pkg/ui/web/js/window.js
+bba0012a48511412b3d0c272fc6dfc7f27f4f3daa0a1516960c39f5c923901ae  pkg/ui/web/js/render.js
+after:
+69efbd76d4ed7ad6698d54fbaab41e68511f54875afda6bf4f4225ff396d57c4  pkg/ui/web/js/window.js
+6e751004f7b0893353a77a46b3cfa9ec305bfd31a2999ceb8612a61b4ddaf9c2  pkg/ui/web/js/render.js

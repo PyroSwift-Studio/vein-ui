@@ -1,0 +1,13 @@
+query-v2 test scope=reaching
+vein_keyed_collection.KeyedList must close (depth 0, Direct) unprepared
+refused vein_keyed_collection.KeyedList must close: [access] rejected linear_not_consumed: linear value `l` must be consumed before scope exit (vein_keyed_collection:vein_keyed_collection.KeyedList must close) at fixtures/keyed-collection/collection_tests.blood:4:12 (expr 9)
+ --> fixtures/keyed-collection/collection_tests.blood:4:12
+  |
+4 |     assert l.count() == 0u64
+ at fixtures/keyed-collection/collection_tests.blood:3:13 (expr 2): `l` bound here
+ --> fixtures/keyed-collection/collection_tests.blood:3:13
+  |
+3 |     let l = vein_ui_engine.KeyedList.open([], 240.0, 200.0, 40.0)?
+  hint: consume `l` on every exit path (e.g. `close(move l)` or return it)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2

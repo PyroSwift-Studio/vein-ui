@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import {runRouting} from './browser-routing.mjs'
+import {checkEnvironment} from './browser-environment.mjs'
+import {checkAssetHost} from './browser-asset-host.mjs'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { open, readFile, mkdtemp } from 'node:fs/promises'
@@ -6,10 +9,10 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const [dir, chrome, evidence, lane = "legacy"] = process.argv.slice(2)
-const parity = lane !== "legacy"
-assert.ok(["legacy","canvas","gpu","fallback"].includes(lane))
-const files = new Set(['index.html','parity.html','abi.js','editor.js','host.js','render.js','surface.wasm','trap.js','ui.wgsl','view.txt','window.js'])
-const mime = { '.js': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.wgsl': 'text/plain', '.txt': 'text/plain' }
+const parity = ["canvas","gpu","fallback"].includes(lane)
+assert.ok(["legacy","canvas","gpu","fallback","routing","routing-gpu","environment","environment-gpu","asset-host","asset-host-gpu"].includes(lane))
+const files = new Set(['index.html','parity.html','routing.html','asset-host.html','fixture.gif','abi.js','editor.js','host.js','render.js','surface.wasm','trap.js','ui.wgsl','view.txt','window.js'])
+const mime = { '.js': 'text/javascript', '.html': 'text/html', '.wasm': 'application/wasm', '.wgsl': 'text/plain', '.txt': 'text/plain', '.gif':'image/gif' }
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://127.0.0.1').pathname
   const name = path === '/' ? 'index.html' : path.slice(1)
@@ -27,7 +30,7 @@ async function until(fn, label, timeout = 15000) {
   throw Error('Timed out: ' + label)
 }
 try {
-  child = spawn(chrome, ['--headless=new', ...((lane === 'gpu'||lane==='fallback') ? ['--enable-unsafe-webgpu'] : ['--disable-gpu']),'--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--disable-extensions','--metrics-recording-only','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--no-proxy-server','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=900,700','about:blank'], { stdio: ['ignore', log.fd, log.fd] })
+  child = spawn(chrome, ['--headless=new', ...((lane === 'gpu'||lane==='fallback'||lane==='routing-gpu'||lane==='environment-gpu'||lane==='asset-host-gpu') ? ['--enable-unsafe-webgpu'] : ['--disable-gpu']),'--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--disable-extensions','--metrics-recording-only','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1','--no-proxy-server','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'--window-size=900,700','about:blank'], { stdio: ['ignore', log.fd, log.fd] })
   const port = await until(async () => +(await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chrome launch')
   const list = (await (await fetch('http://127.0.0.1:'+port+'/json/list')).json()).filter(t => t.type === 'page')
   assert.equal(list.length, 1)
@@ -53,7 +56,11 @@ try {
     assert.ok(!r.exceptionDetails, JSON.stringify(r.exceptionDetails))
     return r.result.value
   }
-  if (parity) {
+  if (["asset-host","asset-host-gpu"].includes(lane)) {
+    await checkAssetHost({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,target:list[0].id})
+  } else if (["environment","environment-gpu"].includes(lane)) {
+    await checkEnvironment({cdp,evaluate,until,url:"http://127.0.0.1:"+server.address().port,lane,dir,target:list[0].id})
+  } else if (parity) {
     await cdp('Page.enable')
     if (lane === 'gpu') await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`if(navigator.gpu){const original=navigator.gpu.requestAdapter.bind(navigator.gpu);navigator.gpu.requestAdapter=async (...a)=>{const adapter=await original(...a);if(adapter){const request=adapter.requestDevice.bind(adapter);adapter.requestDevice=async (...b)=>{const d=await request(...b);window.testDevice=d;window.testAdapter={vendor:adapter.info.vendor,architecture:adapter.info.architecture,device:adapter.info.device,description:adapter.info.description,isFallbackAdapter:adapter.info.isFallbackAdapter};return d}}return adapter}}`})
     if (lane === 'fallback') await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`if(navigator.gpu){navigator.gpu.requestAdapter=async()=>{window.testFallback=true;return null}}`})
@@ -105,6 +112,8 @@ try {
       }
     }
     console.log(JSON.stringify({lane,result,browserComposed:true,physicalScanout:false}))
+  } else if (lane === 'routing' || lane === 'routing-gpu') {
+    await runRouting({lane,server,cdp,evaluate,until,list})
   } else {
   await cdp('Page.navigate', {url:'http://127.0.0.1:'+server.address().port+'/'})
   try { await until(() => evaluate("document.querySelectorAll('#access button').length === 2 && document.querySelector('#counter').textContent.includes('at rest')"), 'two buttons, idle') }

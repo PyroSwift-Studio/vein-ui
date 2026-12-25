@@ -1,0 +1,3 @@
+PASS actual CPU worker distinct from host; retained normalized source, red/midpoint/loop/end pixels, unchanged finish not rerasterized
+PASS genuine Headless offscreen readback four timed pose colors/positions, remove image; no display receipt
+native_exit=0 maxrss_bytes=24887296

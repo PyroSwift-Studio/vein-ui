@@ -1,0 +1,13 @@
+[check] rejected type_mismatch: expected `std.Vec<vein_ui_engine.Node>`, found `[vein_ui_engine.Node; 1]` (vein_ui_engine.WebState.rebuild) at engine/web_bridge.blood:48:92 (expr 18)
+  --> engine/web_bridge.blood:48:92
+   |
+48 |     let nodes = if s.asset.gen == 0u64 { demo_nodes(s.flipped, s.actions, s.parity) } else if s.asset.current is .Some(_) {
+49 |         [Node { key: "asset", kind: .Raster { slot: 1u32 }, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0) }]
+50 |     } else {
+51 |         [Node { key: "asset", kind: .Rect, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0), paint: NodePaint { bg: .Some(ui.Color.from_rgb(if s.asset.rejected { 0xff00ffu32 } else { 0x000000u32 }, 0.0)) } }]
+52 |     }
+[check] rejected dot_call: no method `.admit` on `vein_ui_engine.WebAsset` (vein_ui_engine.step_surface) at engine/web_bridge.blood:129:5 (expr 243)
+   --> engine/web_bridge.blood:129:5
+    |
+129 |     s.asset.admit(epoch)
+error: 2 definition(s) refused
