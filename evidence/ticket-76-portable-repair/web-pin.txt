@@ -12,5 +12,5 @@ Thread model: posix
 InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
 LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)
 v22.23.2
-Google Chrome 159.0.8154.113 
+Google Chrome 159.0.8154.113
 clang_sha256=179301dcb41ea78accc3fa0048a7e6f6710d891945a751a34addd622020c1818 linker_sha256=ee71ee849251934ddb5e6fca1532d5c7522802ab42a6381d75aaa1bf9b1c6043

@@ -1,0 +1,2 @@
+TEST fixtures/environment/environment_tests.blood
+ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0
