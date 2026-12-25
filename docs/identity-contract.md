@@ -9,7 +9,7 @@ source investigation are preserved in [historical evidence](../evidence/ticket-5
 ## Public seam
 
 The consumer assembles owned `Vec<Group>` values. A group is a named parent with
-an ordered vector of `Row { key, label, action }` values. The current raw-node
+an ordered vector of `Row { key, label, action, animate = false }` values. The current raw-node
 vocabulary is intentionally only a parent column and actionable text rows; adding
 a new supported node kind requires extending the validator and single internal
 lowering together. No alternate layout tree, paint/semantic projection, state
@@ -98,13 +98,43 @@ on behalf of a native host. The existing one-in-flight latch still owns
 backpressure; an outstanding submission is not replaced by subsequent input
 or a redraw. Only the exact completion can release that submission.
 
-This is the frame-service prerequisite of #16, not its full acceptance:
-no native scheduling/visibility policy, reduced-motion or retained animation
-qualification, actual compositor receipt, or geometry-visible claim is made.
-The current row vocabulary has no consumer timer or animation API.
 The logical replay checks idle, hover paint, resize, and outstanding receipt
-backpressure, including 120 fixed-clock idle ticks. The backend is FakeShell
-and the receipt is synthetic, not evidence of Metal display timing.
+backpressure, including 120 fixed-clock idle ticks.
+
+## Opt-in retained motion
+
+Set `Row.animate = true` in the desired declaration for a row to use Blood's
+existing retained position transition. A host calls
+`Tree.prefer_motion(ui.MotionPref.Full)` to allow motion; the default is still
+`.Instant`, and rows that omit the opt-in snap even under `.Full`. A host may
+switch to `.Reduced` while moving; the position transition settles on the
+next frame without a new logical commit. The host supplies the platform
+preference, not the application model.
+
+Example:
+
+```blood
+tree.prefer_motion(.Full)
+tree.input(.Tick { now_ns: 1000000000u64 })
+let desired = [vein_ui_engine.Group { key: "content", rows: [
+    vein_ui_engine.Row { key: "a", label: "Alpha", action: 11u64, animate: true },
+    vein_ui_engine.Row { key: "b", label: "Beta", action: 22u64, animate: true }
+] }]
+tree.commit(tree.revision(), move desired, mut backend, ui.OutlineText {})?
+```
+
+A later keyed reorder keeps the owner generation and samples the existing
+retained transition as the host drives monotonic `.Tick` events and
+`step_frame`. Current logical pose from `rect_of` may be between the old and
+target positions. That is not receipt-qualified displayed geometry. A redraw
+does not change the declaration revision, confirm presentation, or grant new
+routing authority. No consumer timers or custom transition engine are added.
+
+This implements the deterministic frame-service and row-reorder motion slices
+of #16. Native scheduling/visibility policy, platform reduced-motion setting
+integration, other animation channels, actual compositor receipts and visible
+geometry remain unqualified. FakeShell and synthetic receipts prove logical
+behavior only, not Metal display timing or physical refresh rate.
 
 ## Keys, generations, revisions
 

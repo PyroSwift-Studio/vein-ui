@@ -9,7 +9,7 @@ priv fn validate_name(key: str) fails { KeyError } {
 }
 
 /// Immutable-by-ownership desired row. No callbacks, renderer handles or layout state.
-pub struct Row { key: str, label: str, action: u64 }
+pub struct Row { key: str, label: str, action: u64, animate: bool = false }
 pub struct Group { key: str, rows: Vec<Row> }
 
 struct Model { groups: Vec<Group> = [], delivered: Option<u64> = .None }
@@ -41,7 +41,8 @@ priv fn draw_model(m: Model, mut v: ui.View<u64>) {
     for group in m.groups {
         v.col(group.key, ui.Box { gap: 4.0 }) { mut v =>
             for row in group.rows {
-                v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), row.action)
+                let style = if row.animate { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
+                v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), style, row.action)
             }
         }
     }
@@ -93,6 +94,9 @@ pub fn Tree.accept<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mo
     let _ = t.step_frame(mut shell, text)
     t.rev = t.rev + 1u64
 }
+
+/// The host's current motion preference. The default is .Instant; row motion is opt-in.
+pub fn Tree.prefer_motion(mut t: Tree, pref: ui.MotionPref) { t.scene.prefer(pref) }
 
 /// A host requests a refresh only when the existing Blood Scene has frame work.
 /// This does not certify that a frame was displayed.

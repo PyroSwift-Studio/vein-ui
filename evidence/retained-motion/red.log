@@ -1,0 +1,20 @@
+Evidence directory: <isolated-stage>
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+query-v2 test scope=reaching
+vein_identity_replay.opt-in keyed reorder advances an independent fixed-clock pose and settles to idle (depth 0, Direct) unprepared
+refused vein_identity_replay.opt-in keyed reorder advances an independent fixed-clock pose and settles to idle: [check] rejected dot_call: prefer_motion (vein_identity_replay.opt-in keyed reorder advances an independent fixed-clock pose and settles to idle) at fixtures/identity/identity_tests.blood:324:5 (expr 11)
+   --> fixtures/identity/identity_tests.blood:324:5
+    |
+324 |     scene.prefer_motion(.Full)
+listed=0 picked=7 executed=6 passed=6 failed=0 skipped=0 refused=1
