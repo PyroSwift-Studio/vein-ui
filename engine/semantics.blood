@@ -1,0 +1,801 @@
+namespace vein_ui_engine
+
+/// Typed failure reasons for receipt-confirmed semantic queries and semantic actions (`#13`).
+@derive(Copy, Eq, Show)
+pub enum SemanticError {
+    NotPresented
+    NotMounted
+    Stale
+    Hidden
+    Occluded
+    Disabled
+    NotActionable
+    UnsupportedAction
+    ReplacedOwner
+    ForeignWindow
+}
+
+/// Projected semantic role from the confirmed `PresentedSnapshot`, combining Blood's
+/// `ui.engine.Role` and `ui.CompositeRole`.
+@derive(Copy, Eq, Show)
+pub enum SemanticRole {
+    Group
+    Grid
+    ScrollView
+    List
+    ListItem
+    Heading
+    Label
+    Button
+    TextField
+    Switch
+    Dialog
+    Embed
+    ListBox
+    Option
+    TabList
+    Tab
+    TabPanel
+    Range
+    Checkbox
+    Radio
+    Alert
+    TextEntry
+}
+
+/// Accessibility-relevant environment preferences exposed from the confirmed `Tree`.
+@derive(Copy, Eq)
+pub struct EnvironmentA11y {
+    high_contrast: bool
+    backing_scale: f32
+    font_scale: f32
+    reduced_motion: bool
+    motion_pref: ui.MotionPref
+    theme: ThemeMode
+    direction: Direction
+    visible: bool
+}
+
+/// Semantic state flags and range metadata for a node in a confirmed `SemanticSnapshot`.
+@derive(Copy, Eq)
+pub struct SemanticState {
+    focused: bool = false
+    disabled: bool = false
+    selected: bool = false
+    selectable: bool = false
+    expanded: bool = false
+    checked: ui.CheckState = .Unset
+    read_only: bool = false
+    overlay: bool = false
+    modal_occluded: bool = false
+    range: Option<ui.RangeSem> = .None
+}
+
+/// Single node in a `#27`-confirmed `SemanticSnapshot`, tying role, label, value, state,
+/// relations, and geometry to the exact same `PresentedSnapshot` used for hit-testing and paint.
+@derive(Eq)
+pub struct SemanticNode {
+    id: ui.Id
+    parent: ui.Id
+    role: SemanticRole
+    base_role: ui.engine.Role
+    label: str
+    value: str
+    spoken: str
+    state: SemanticState
+    rect: ui.Rect
+    visible_rect: ui.Rect
+    pixel_rect: PixelRect
+    clip: PresentedClip
+    pos_in_set: u64 = 0u64
+    set_size: u64 = 0u64
+    owner: Option<ui.authority.Owner> = .None
+    composite: Option<ui.CompositeSem> = .None
+    label_ref: ui.Id = ui.Id.none()
+    description_ref: ui.Id = ui.Id.none()
+    error_ref: ui.Id = ui.Id.none()
+    controls_ref: ui.Id = ui.Id.none()
+    active_ref: ui.Id = ui.Id.none()
+}
+
+/// Full semantic tree projected strictly from `Tree`'s `#27`-confirmed `PresentedSnapshot`.
+pub struct SemanticSnapshot {
+    window: u64
+    stamp: ui.authority.Stamp
+    receipt: Option<FrameReceipt>
+    focus: ui.Id
+    modal_active: bool
+    environment: EnvironmentA11y
+    nodes: Vec<SemanticNode>
+    index: std.Map<u64, u64>
+}
+
+pub fn SemanticSnapshot.node(s: SemanticSnapshot, id: ui.Id) -> Option<SemanticNode> {
+    if id.is_none() { return .None }
+    let .Some(ix) = s.index.get_cloned(id.bits) else { return .None }
+    if ix >= s.nodes.len() { return .None }
+    .Some(s.nodes[ix].clone_node())
+}
+
+pub fn SemanticSnapshot.focused_node(s: SemanticSnapshot) -> Option<SemanticNode> {
+    s.node(s.focus)
+}
+
+pub fn SemanticSnapshot.children_of(s: SemanticSnapshot, parent_id: ui.Id) -> Vec<SemanticNode> {
+    let out: Vec<SemanticNode> = []
+    for n in s.nodes {
+        if n.parent == parent_id {
+            out.push(n.clone_node())
+        }
+    }
+    out
+}
+
+pub fn SemanticSnapshot.hit_test(s: SemanticSnapshot, x: f32, y: f32) -> Option<SemanticNode> {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return .None }
+    for pass in 0u64..2u64 {
+        let want_ov = pass == 0u64
+        let i = s.nodes.len()
+        while i > 0u64 {
+            i -= 1u64
+            let n = s.nodes[i]
+            if n.state.overlay != want_ov { continue }
+            if !rect_contains_pt(n.rect, x, y) { continue }
+            if !n.clip.contains(x, y) { continue }
+            return .Some(n.clone_node())
+        }
+    }
+    .None
+}
+
+priv fn SemanticNode.clone_node(n: SemanticNode) -> SemanticNode {
+    SemanticNode {
+        id: n.id
+        parent: n.parent
+        role: n.role
+        base_role: n.base_role
+        label: n.label.clone()
+        value: n.value.clone()
+        spoken: n.spoken.clone()
+        state: n.state
+        rect: n.rect
+        visible_rect: n.visible_rect
+        pixel_rect: n.pixel_rect
+        clip: n.clip
+        pos_in_set: n.pos_in_set
+        set_size: n.set_size
+        owner: n.owner
+        composite: n.composite
+        label_ref: n.label_ref
+        description_ref: n.description_ref
+        error_ref: n.error_ref
+        controls_ref: n.controls_ref
+        active_ref: n.active_ref
+    }
+}
+
+/// Structural diff between two confirmed `SemanticSnapshot`s (`#13`).
+pub struct SemanticDiff {
+    from_stamp: ui.authority.Stamp
+    to_stamp: ui.authority.Stamp
+    added: Vec<ui.Id>
+    updated: Vec<ui.Id>
+    removed: Vec<ui.Id>
+    focus_changed: bool
+    old_focus: ui.Id
+    new_focus: ui.Id
+}
+
+pub fn SemanticDiff.is_empty(d: SemanticDiff) -> bool {
+    d.added.len() == 0u64 && d.updated.len() == 0u64 && d.removed.len() == 0u64 && !d.focus_changed
+}
+
+priv fn sem_node_equal(a: SemanticNode, b: SemanticNode) -> bool {
+    a.parent == b.parent
+        && a.role == b.role
+        && a.base_role == b.base_role
+        && a.label == b.label
+        && a.value == b.value
+        && a.state == b.state
+        && a.rect == b.rect
+        && a.visible_rect == b.visible_rect
+        && a.pos_in_set == b.pos_in_set
+        && a.set_size == b.set_size
+        && a.composite == b.composite
+        && a.label_ref == b.label_ref
+        && a.description_ref == b.description_ref
+        && a.error_ref == b.error_ref
+        && a.controls_ref == b.controls_ref
+        && a.active_ref == b.active_ref
+}
+
+pub fn semantic_diff(prev: SemanticSnapshot, next: SemanticSnapshot) -> SemanticDiff {
+    let added: Vec<ui.Id> = []
+    let updated: Vec<ui.Id> = []
+    let removed: Vec<ui.Id> = []
+    for n in next.nodes {
+        match prev.node(n.id) {
+            .None => added.push(n.id)
+            .Some(old) => if !sem_node_equal(old, n) { updated.push(n.id) }
+        }
+    }
+    for old in prev.nodes {
+        if next.node(old.id) is .None {
+            removed.push(old.id)
+        }
+    }
+    SemanticDiff {
+        from_stamp: prev.stamp
+        to_stamp: next.stamp
+        added: move added
+        updated: move updated
+        removed: move removed
+        focus_changed: prev.focus != next.focus
+        old_focus: prev.focus
+        new_focus: next.focus
+    }
+}
+
+/// Typed semantic action dispatched against a `#27`-confirmed `SemanticSnapshot`.
+@derive(Copy, Eq, Show)
+pub enum SemanticActionKind {
+    Press
+    Focus
+    Voice
+    Increment
+    Decrement
+    Minimum
+    Maximum
+}
+
+/// Verified outcome of dispatching an epoch-checked semantic action on `Tree`.
+@derive(Copy, Eq)
+pub struct SemanticActionOutcome {
+    stamp: ui.authority.Stamp
+    id: ui.Id
+    owner: Option<ui.authority.Owner>
+    kind: SemanticActionKind
+    action: Option<u64>
+    semantic_action: Option<SemanticAction>
+    focused: ui.Id
+}
+
+/// Exposes high-contrast, scale, reduced-motion, theme, and direction preferences from `Tree`.
+pub fn Tree.environment_a11y(t: Tree) -> EnvironmentA11y {
+    let env = t.model.environment
+    EnvironmentA11y {
+        high_contrast: env.contrast == .High
+        backing_scale: env.backing_scale
+        font_scale: env.font_scale
+        reduced_motion: !(env.motion is .Full)
+        motion_pref: env.motion
+        theme: env.theme
+        direction: env.direction
+        visible: env.visible
+    }
+}
+
+priv fn semantic_role_for(base: ui.engine.Role, comp: Option<ui.CompositeSem>) -> SemanticRole {
+    if comp is .Some(c) {
+        return match c.role {
+            .ListBox => .ListBox
+            .Option => .Option
+            .TabList => .TabList
+            .Tab => .Tab
+            .TabPanel => .TabPanel
+            .Range => .Range
+            .Checkbox => .Checkbox
+            .Radio => .Radio
+            .Alert => .Alert
+            .TextEntry => .TextEntry
+        }
+    }
+    match base {
+        .Group => .Group
+        .Grid => .Grid
+        .ScrollView => .ScrollView
+        .List => .List
+        .ListItem => .ListItem
+        .Heading => .Heading
+        .Label => .Label
+        .Button => .Button
+        .TextField => .TextField
+        .Switch => .Switch
+        .Dialog => .Dialog
+        .Embed => .Embed
+    }
+}
+
+priv fn infer_base_role(n: PresentedNode, spoken: str) -> ui.engine.Role {
+    if n.composite is .Some(c) {
+        match c.role {
+            .TextEntry => return .TextField
+            .Alert => if n.kind is .Text { return .Label } else { return .Group }
+            .ListBox => if n.kind is .List { .. } { return .List } else { return .Group }
+            .TabList | .TabPanel => return .Group
+            .Option | .Tab | .Range | .Checkbox | .Radio => return .Button
+        }
+    }
+    if n.overlay && n.blocks_input { return .Dialog }
+    match n.kind {
+        .Row | .Col { .. } | .Stack => .Group
+        .Grid { .. } => .Grid
+        .Scroll => .ScrollView
+        .List { .. } => .List
+        .Text => {
+            if spoken.contains(", heading") { .Heading } else { .Label }
+        }
+        .Surface { .. } => .Embed
+        .Button => {
+            if spoken.contains(", text field") { .TextField }
+            else if spoken.contains(", switch") { .Switch }
+            else { .Button }
+        }
+        _ => .Group
+    }
+}
+
+priv fn strip_suffix_end(s: str, end: u64, suf: str) -> (u64, bool) {
+    if end < suf.len { return (end, false) }
+    let off = end - suf.len
+    if s[off..end] == suf { (off, true) } else { (end, false) }
+}
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn strip_set_suffix_end(s: str, end: u64) -> u64 {
+    if end == 0u64 { return end }
+    let i = end
+    while i > 0u64 && is_ascii_digit(s.byte(i - 1u64)) { i -= 1u64 }
+    if i == end || i < 4u64 { return end }
+    if s[i - 4u64..i] != " of " { return end }
+    let j = i - 4u64
+    let k = j
+    while k > 0u64 && is_ascii_digit(s.byte(k - 1u64)) { k -= 1u64 }
+    if k == j || k < 2u64 { return end }
+    if s[k - 2u64..k] != ", " { return end }
+    k - 2u64
+}
+
+priv fn parse_spoken_label_value(spoken: str, role: ui.engine.Role) -> (str, str, u8) {
+    let end = strip_set_suffix_end(spoken, spoken.len)
+    let flags: u8 = 0u8
+    let (e1, ro) = strip_suffix_end(spoken, end, ", read-only")
+    if ro { flags |= ui.READ_ONLY; end = e1 }
+    let (e2, dim) = strip_suffix_end(spoken, end, ", dimmed")
+    if dim { flags |= ui.DISABLED; end = e2 }
+    let (e3, sel) = strip_suffix_end(spoken, end, ", selected")
+    if sel { flags |= ui.SELECTED; end = e3 }
+    let (e4, exp) = strip_suffix_end(spoken, end, ", expanded")
+    if exp { flags |= ui.EXPANDED; end = e4 }
+    let (e5, chk) = strip_suffix_end(spoken, end, ", checked")
+    if chk { flags |= ui.CHECKED; end = e5 }
+
+    let cur = spoken[0u64..end]
+    let rname = role.name()
+    if cur == rname { return ("", "", flags) }
+    let sep = ", "
+    let needle: str = ""
+    needle.push(sep)
+    needle.push(rname)
+    let mid_len = needle.len
+    if cur.len >= mid_len {
+        for i in 0u64..(cur.len - mid_len + 1u64) {
+            if cur[i..i + mid_len] == needle {
+                let lbl = cur[0u64..i].clone()
+                let after = i + mid_len
+                let val: str = if after + 2u64 <= cur.len && cur[after..after + 2u64] == sep {
+                    cur[after + 2u64..cur.len].clone()
+                } else {
+                    ""
+                }
+                return (move lbl, move val, flags)
+            }
+        }
+    }
+    let lead_len = rname.len + 2u64
+    if cur.len > lead_len && cur[0u64..rname.len] == rname && cur[rname.len..lead_len] == sep {
+        return ("", cur[lead_len..cur.len].clone(), flags)
+    }
+    (cur.clone(), "", flags)
+}
+
+priv fn scene_synced_to_snapshot(t: Tree, snap: PresentedSnapshot) -> bool {
+    t.snapshots.prepared is .None
+        && t.snapshots.submitted is .None
+        && !t.env_pending
+        && (t.pending_backing is .None)
+        && t.scene.overlay_semantics_current()
+        && t.scene.latch.routes().stamp == snap.stamp
+}
+
+priv fn slice_utf8(bytes: [u8], at: u32, len: u32) -> str {
+    if len == 0u32 { return "" }
+    let lo = at.to_u64()
+    let hi = lo + len.to_u64()
+    if hi > bytes.len { return "" }
+    std.text.from_utf8_lossy(bytes[lo..hi])
+}
+
+priv fn snapshot_modal_active(snap: PresentedSnapshot) -> bool {
+    for n in snap.nodes {
+        if n.overlay && n.blocks_input && std.f32.is_finite(n.alpha) && n.alpha > 0.0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn filter_confirmed_ref(snap: PresentedSnapshot, target: ui.Id) -> ui.Id {
+    if target.is_none() { return ui.Id.none() }
+    let .Some(n) = snap.node(target) else { return ui.Id.none() }
+    if !n.has_sem || !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0) { return ui.Id.none() }
+    target
+}
+
+priv fn resolved_confirmed_focus(t: Tree, snap: PresentedSnapshot) -> ui.Id {
+    let live_foc = t.scene.focused()
+    if !live_foc.is_none() {
+        if snap.index.get_cloned(live_foc.bits) is .Some(ix) && ix < snap.nodes.len() {
+            let n = snap.nodes[ix]
+            if n.has_sem && !n.disabled && !snapshot_is_modal_occluded(snap, ix) {
+                return live_foc
+            }
+        }
+    }
+    let snap_foc = snap.focus
+    if !snap_foc.is_none() {
+        if snap.index.get_cloned(snap_foc.bits) is .Some(ix) && ix < snap.nodes.len() {
+            let n = snap.nodes[ix]
+            if n.has_sem && !n.disabled && !snapshot_is_modal_occluded(snap, ix) {
+                return snap_foc
+            }
+        }
+    }
+    ui.Id.none()
+}
+
+priv fn build_semantic_node(
+    t: Tree,
+    snap: PresentedSnapshot,
+    i: u64,
+    synced: bool,
+    focus_id: ui.Id,
+) -> Option<SemanticNode> {
+    let n = snap.nodes[i]
+    if !n.has_sem { return .None }
+    if !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0)
+        || !std.f32.is_finite(n.rect.x) || !std.f32.is_finite(n.rect.y)
+        || !std.f32.is_finite(n.rect.w) || !std.f32.is_finite(n.rect.h)
+        || !(n.rect.w > 0.0 && n.rect.h > 0.0) {
+        return .None
+    }
+    let occluded = snapshot_is_modal_occluded(snap, i)
+    if occluded { return .None }
+    let clip = build_presented_clip(n)
+    let visible_rect = if !clip.has_clip {
+        n.rect
+    } else if clip.clipped_out {
+        ui.Rect.zero()
+    } else {
+        ui.engine.clip_to(clip.rect, n.rect)
+    }
+    let pixel_rect = snapshot_pixel_rect(snap, n.rect) ?? PixelRect { left: 0i64, top: 0i64, right: 0i64, bottom: 0i64 }
+    let spoken = if i < snap.labels.len() { snap.labels[i].clone() } else { "" }
+
+    let base_role = infer_base_role(n, spoken)
+    let label = ""
+    let value = ""
+    let flags: u8 = 0u8
+    let pos_in_set: u64 = 0u64
+    let set_size: u64 = 0u64
+    if synced {
+        if t.scene.a11y.node(n.id) is .Some(sem) {
+            let raw = t.scene.a11y.curr.name_bytes()
+            base_role = sem.role
+            label = slice_utf8(raw, sem.label_at, sem.label_len)
+            value = slice_utf8(raw, sem.value_at, sem.value_len)
+            flags = sem.flags
+            pos_in_set = sem.pos_in_set
+            set_size = sem.set_size
+        } else {
+            let (l, v, f) = parse_spoken_label_value(spoken, base_role)
+            label = move l
+            value = move v
+            flags = f
+        }
+    } else {
+        let (l, v, f) = parse_spoken_label_value(spoken, base_role)
+        label = move l
+        value = move v
+        flags = f
+    }
+
+    let role = semantic_role_for(base_role, n.composite)
+    let checked: ui.CheckState = if n.composite is .Some(c) {
+        c.checked
+    } else if base_role == .Switch {
+        if (flags & ui.CHECKED) != 0u8 { .On } else if value == "mixed" { .Mixed } else { .Off }
+    } else {
+        .Unset
+    }
+    let selected = ((flags & ui.SELECTED) != 0u8) || (if n.composite is .Some(c) { c.selected } else { false })
+    let selectable = ((flags & ui.SELECTABLE) != 0u8) || (role is .Option | .Tab | .Radio)
+    let expanded = ((flags & ui.EXPANDED) != 0u8) || (if n.composite is .Some(c) { c.expanded } else { false })
+    let range: Option<ui.RangeSem> = if n.composite is .Some(c) { c.range } else { .None }
+    let parent = filter_confirmed_ref(snap, n.sem_parent)
+    let label_ref = if n.composite is .Some(c) { filter_confirmed_ref(snap, c.label) } else { ui.Id.none() }
+    let description_ref = if n.composite is .Some(c) { filter_confirmed_ref(snap, c.description) } else { ui.Id.none() }
+    let error_ref = if n.composite is .Some(c) { filter_confirmed_ref(snap, c.error) } else { ui.Id.none() }
+    let controls_ref = if n.composite is .Some(c) { filter_confirmed_ref(snap, c.controls) } else { ui.Id.none() }
+    let active_ref = if n.composite is .Some(c) { filter_confirmed_ref(snap, c.active) } else { ui.Id.none() }
+
+    .Some(SemanticNode {
+        id: n.id
+        parent
+        role
+        base_role
+        label: move label
+        value: move value
+        spoken: move spoken
+        state: SemanticState {
+            focused: !focus_id.is_none() && focus_id == n.id
+            disabled: n.disabled || (flags & ui.DISABLED) != 0u8
+            selected
+            selectable
+            expanded
+            checked
+            read_only: (flags & ui.READ_ONLY) != 0u8
+            overlay: n.overlay
+            modal_occluded: occluded
+            range
+        }
+        rect: n.rect
+        visible_rect
+        pixel_rect
+        clip
+        pos_in_set
+        set_size
+        owner: n.owner
+        composite: n.composite
+        label_ref
+        description_ref
+        error_ref
+        controls_ref
+        active_ref
+    })
+}
+
+/// Builds the full semantic tree strictly from `Tree`'s `#27`-confirmed `PresentedSnapshot`.
+pub fn Tree.semantic_snapshot(t: Tree) -> Result<SemanticSnapshot, SemanticError> {
+    if !t.has_presented() { return .Err(.NotPresented) }
+    if !t.model.environment.visible || !t.snapshots.confirmed.visible { return .Err(.Hidden) }
+    let snap = t.snapshots.confirmed
+    let synced = scene_synced_to_snapshot(t, snap)
+    let focus_id = resolved_confirmed_focus(t, snap)
+    let nodes: Vec<SemanticNode> = []
+    let index = std.Map.new<u64, u64>()
+    for i in 0u64..snap.nodes.len() {
+        if build_semantic_node(t, snap, i, synced, focus_id) is .Some(sn) {
+            let at = nodes.len()
+            index.insert(sn.id.bits, at)
+            nodes.push(move sn)
+        }
+    }
+    .Ok(SemanticSnapshot {
+        window: t.window
+        stamp: snap.stamp
+        receipt: snap.receipt
+        focus: focus_id
+        modal_active: snapshot_modal_active(snap)
+        environment: t.environment_a11y()
+        nodes: move nodes
+        index: move index
+    })
+}
+
+/// Queries one semantic node strictly from `Tree`'s `#27`-confirmed `PresentedSnapshot`.
+pub fn Tree.semantic_node(t: Tree, id: ui.Id) -> Result<SemanticNode, SemanticError> {
+    if !t.has_presented() { return .Err(.NotPresented) }
+    if !t.model.environment.visible || !t.snapshots.confirmed.visible { return .Err(.Hidden) }
+    if id.is_none() { return .Err(.NotMounted) }
+    let snap = t.snapshots.confirmed
+    let .Some(ix) = snap.index.get_cloned(id.bits) else {
+        if t.snapshots.has_pending_node(id)
+            || model_has_node(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id) {
+            return .Err(.NotPresented)
+        }
+        if t.snapshots.was_retired(id) { return .Err(.Stale) }
+        return .Err(.NotMounted)
+    }
+    if ix >= snap.nodes.len() { return .Err(.NotMounted) }
+    let n = snap.nodes[ix]
+    if snapshot_is_modal_occluded(snap, ix) { return .Err(.Occluded) }
+    let synced = scene_synced_to_snapshot(t, snap)
+    let focus_id = resolved_confirmed_focus(t, snap)
+    match build_semantic_node(t, snap, ix, synced, focus_id) {
+        .Some(sn) => .Ok(move sn)
+        .None => if n.disabled { .Err(.Disabled) } else { .Err(.Hidden) }
+    }
+}
+
+priv fn model_field_node(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> bool {
+    for n in nodes {
+        let id = parent_for(n, parent).child(n.key)
+        if id == target { return n.kind is .Field { .. } }
+        let cp = child_parent(n, id)
+        if model_field_node(n.children, cp, target) { return true }
+        if model_field_node(n.wide_children, cp, target) { return true }
+    }
+    false
+}
+
+/// Validates and dispatches a semantic action against the exact confirmed `expected_stamp`
+/// and optional `expected_owner` generation, rejecting unconfirmed/stale/removed/disabled/
+/// occluded/foreign/unsupported requests without mutating live `Tree` state.
+pub fn Tree.invoke_semantic_action(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    id: ui.Id,
+    expected_owner: Option<ui.authority.Owner>,
+    kind: SemanticActionKind,
+) -> Result<SemanticActionOutcome, SemanticError> {
+    if !t.model.environment.visible || !t.snapshots.confirmed.visible { return .Err(.Hidden) }
+    if !t.has_presented() || t.env_pending || (t.pending_backing is .Some(_)) {
+        return .Err(.NotPresented)
+    }
+    if t.snapshots.is_unconfirmed_stamp(expected_stamp) {
+        return .Err(.NotPresented)
+    }
+    let snap = t.snapshots.confirmed
+    if expected_stamp != snap.stamp {
+        return .Err(.Stale)
+    }
+    if expected_stamp.window != t.window {
+        return .Err(.ForeignWindow)
+    }
+    if id.is_none() { return .Err(.NotMounted) }
+    let .Some(ix) = snap.index.get_cloned(id.bits) else {
+        if t.snapshots.has_pending_node(id) { return .Err(.NotPresented) }
+        if t.snapshots.was_retired(id) { return .Err(.Stale) }
+        return .Err(.NotMounted)
+    }
+    if ix >= snap.nodes.len() { return .Err(.NotMounted) }
+    let n = snap.nodes[ix]
+    if expected_owner is .Some(want_own) {
+        if n.owner != .Some(want_own) { return .Err(.ReplacedOwner) }
+    }
+    if snapshot_is_modal_occluded(snap, ix) { return .Err(.Occluded) }
+    if !n.has_sem || !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0)
+        || !std.f32.is_finite(n.rect.w) || !std.f32.is_finite(n.rect.h)
+        || !(n.rect.w > 0.0 && n.rect.h > 0.0) {
+        return .Err(.Hidden)
+    }
+    if n.disabled && !(kind is .Voice) { return .Err(.Disabled) }
+
+    match kind {
+        .Voice => {
+            t.input(.Voice { id })
+            return .Ok(SemanticActionOutcome {
+                stamp: snap.stamp
+                id
+                owner: n.owner
+                kind
+                action: .None
+                semantic_action: .None
+                focused: t.focused()
+            })
+        }
+        .Focus => {
+            if !(n.kind is .Button) { return .Err(.NotActionable) }
+            let .Some(pick) = t.control(id) else {
+                return .Err(if n.disabled { .Disabled } else { .Occluded })
+            }
+            if expected_owner is .Some(want_own) && pick.target.owner != want_own {
+                return .Err(.ReplacedOwner)
+            }
+            t.input(.Focus { id })
+            if t.focused() != id { return .Err(.Occluded) }
+            return .Ok(SemanticActionOutcome {
+                stamp: snap.stamp
+                id
+                owner: .Some(pick.target.owner)
+                kind
+                action: .None
+                semantic_action: .None
+                focused: t.focused()
+            })
+        }
+        .Press => {
+            if !(n.kind is .Button) { return .Err(.NotActionable) }
+            if n.composite is .Some(c) && c.role == .Range {
+                return .Err(.UnsupportedAction)
+            }
+            if t.field_route(id) is .Some(_) || model_field_node(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id) {
+                return .Err(.NotActionable)
+            }
+            let .Some(pick) = t.control(id) else {
+                return .Err(if n.disabled { .Disabled } else { .Occluded })
+            }
+            if expected_owner is .Some(want_own) && pick.target.owner != want_own {
+                return .Err(.ReplacedOwner)
+            }
+            let _ = t.take_action()
+            let _ = t.take_semantic_action()
+            if n.composite is .Some(c) {
+                if !(c.role is .Option | .Tab | .Checkbox | .Radio) {
+                    return .Err(.UnsupportedAction)
+                }
+                if !t.semantic_request(pick, .Activate) {
+                    return .Err(.Stale)
+                }
+            } else {
+                t.dispatch(pick)
+            }
+            let act = t.take_action()
+            let sem_act = t.take_semantic_action()
+            return .Ok(SemanticActionOutcome {
+                stamp: snap.stamp
+                id
+                owner: .Some(pick.target.owner)
+                kind
+                action: act
+                semantic_action: sem_act
+                focused: t.focused()
+            })
+        }
+        .Increment | .Decrement | .Minimum | .Maximum => {
+            let .Some(c) = n.composite else { return .Err(.UnsupportedAction) }
+            if c.role != .Range || (c.range is .None) { return .Err(.UnsupportedAction) }
+            let .Some(pick) = t.control(id) else {
+                return .Err(if n.disabled { .Disabled } else { .Occluded })
+            }
+            if expected_owner is .Some(want_own) && pick.target.owner != want_own {
+                return .Err(.ReplacedOwner)
+            }
+            let req = match kind {
+                .Increment => SemanticRequest.Increment
+                .Decrement => SemanticRequest.Decrement
+                .Minimum => SemanticRequest.Minimum
+                .Maximum => SemanticRequest.Maximum
+                _ => SemanticRequest.Activate
+            }
+            let _ = t.take_action()
+            let _ = t.take_semantic_action()
+            if !t.semantic_request(pick, req) {
+                return .Err(.Stale)
+            }
+            let act = t.take_action()
+            let sem_act = t.take_semantic_action()
+            return .Ok(SemanticActionOutcome {
+                stamp: snap.stamp
+                id
+                owner: .Some(pick.target.owner)
+                kind
+                action: act
+                semantic_action: sem_act
+                focused: t.focused()
+            })
+        }
+    }
+}
+
+/// Epoch- and owner-generation-checked wrapper over `ui.authority.Pick` for `SemanticRequest`.
+pub fn Tree.invoke_semantic_pick(
+    mut t: Tree,
+    pick: ui.authority.Pick,
+    request: SemanticRequest,
+) -> Result<SemanticActionOutcome, SemanticError> {
+    if pick.target.window != t.window || pick.stamp.window != t.window {
+        return .Err(.ForeignWindow)
+    }
+    let kind = match request {
+        .Activate => SemanticActionKind.Press
+        .Increment => SemanticActionKind.Increment
+        .Decrement => SemanticActionKind.Decrement
+        .Minimum => SemanticActionKind.Minimum
+        .Maximum => SemanticActionKind.Maximum
+    }
+    let id = ui.Id { bits: pick.target.owner.key }
+    t.invoke_semantic_action(pick.stamp, id, .Some(pick.target.owner), kind)
+}
