@@ -53,7 +53,7 @@ python3 - "$out" <<'PYTHON' || status=$?
 import os, pathlib, subprocess, sys
 out = pathlib.Path(sys.argv[1])
 with (out / "native-run.txt").open("w") as log:
-    child = subprocess.Popen([str(out / "gif-assets")], stdout=log, stderr=subprocess.STDOUT)
+    child = subprocess.Popen([str(out / "webp-assets")], stdout=log, stderr=subprocess.STDOUT)
     _, wait_status, usage = os.wait4(child.pid, 0)
     child.returncode = os.waitstatus_to_exitcode(wait_status)
     log.write(f"native_exit={child.returncode} maxrss_bytes={usage.ru_maxrss}\n")
