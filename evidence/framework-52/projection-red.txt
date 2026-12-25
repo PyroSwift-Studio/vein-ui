@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.project anchor four corners and route matching geometry (depth 0, Direct) unprepared
+refused vein_anchor_projection_test.project anchor four corners and route matching geometry: [check] rejected dot_call: no method `.place_anchor` on `ui.View<vein_anchor_projection_test.Msg>` (vein_anchor_projection_test.draw) at fixtures/identity/identity_tests.blood:19:18 (expr 88)
+  --> fixtures/identity/identity_tests.blood:19:18
+   |
+19 |         let ok = v.place_anchor(target, ui.AnchorSpec { anchor: ui.PtRect.zero(), offset_main: 4 * 64, offset_cross: 0, margin: 4 * 64, placement: .BottomStart, flip: true, shift: true }, false)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

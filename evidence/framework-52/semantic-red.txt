@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.typed nested modal and submenu use confirmed dismiss routes and restore focus (depth 0, Direct) unprepared
+refused vein_anchor_projection_test.typed nested modal and submenu use confirmed dismiss routes and restore focus: [check] rejected dot_call: logical_semantic_parent (vein_anchor_projection_test.typed nested modal and submenu use confirmed dismiss routes and restore focus) at fixtures/identity/identity_tests.blood:101:12 (expr 126)
+   --> fixtures/identity/identity_tests.blood:101:12
+    |
+101 |     assert t.logical_semantic_parent(vein_ui_engine.overlay_id("menu")) == .Some(menu)
+listed=0 picked=6 executed=5 passed=5 failed=0 skipped=0 refused=1
