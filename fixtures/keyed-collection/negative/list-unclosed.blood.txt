@@ -1,0 +1,5 @@
+namespace vein_keyed_collection
+test "KeyedList must close" {
+    let l = vein_ui_engine.KeyedList.open([], 240.0, 200.0, 40.0)?
+    assert l.count() == 0u64
+}

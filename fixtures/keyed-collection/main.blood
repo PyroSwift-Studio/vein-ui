@@ -13,6 +13,7 @@ priv fn trial() -> u8 needs { std.sys.Stdio } fails { vein_ui_engine.KeyError } 
     let b0 = std.perf.heap_bytes()
     let a0 = std.perf.heap_allocs()
     let l = vein_ui_engine.KeyedList.open(move data, 240.0, 320.0, 80.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let open_ns = std.perf.now_ns() - start
     let open_bytes = std.perf.heap_bytes() - b0
     let open_alloc = std.perf.heap_allocs() - a0

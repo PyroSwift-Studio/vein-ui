@@ -47,6 +47,25 @@ for file in fixtures/keyed-collection/collection_tests.blood fixtures/environmen
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
+cp fixtures/keyed-collection/collection_tests.blood "$out/collection-positive.blood"
+for negative in fixtures/keyed-collection/negative/*.blood.txt; do
+    name=$(basename "$negative" .blood.txt)
+    case "$name" in
+        *-clone) expected=not_copyable ;;
+        *-copy) expected=invalid_copy ;;
+        *-unclosed) expected=linear_not_consumed ;;
+        *) echo "Unknown negative: $name" >&2; exit 1 ;;
+    esac
+    cp "$negative" fixtures/keyed-collection/collection_tests.blood
+    result=0
+    "$blood" --db "$out/db" test fixtures/keyed-collection/collection_tests.blood > "$out/$name.txt" 2>&1 || result=$?
+    cat "$out/$name.txt"
+    printf 'exit=%s\n' "$result" | tee -a "$out/$name.txt"
+    [[ "$result" == 2 ]]
+    grep -q "rejected $expected:" "$out/$name.txt"
+    grep -q 'picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1' "$out/$name.txt"
+done
+cp "$out/collection-positive.blood" fixtures/keyed-collection/collection_tests.blood
 "$blood" --db "$out/db" build vein_keyed_collection.main -o "$out/collection-bench" | tee "$out/bench-build.txt"
 python3 - "$out/collection-bench" <<'BENCH' | tee "$out/bench.txt"
 import resource
@@ -58,5 +77,5 @@ print(p.stderr, end="")
 print(f"process_peak_rss_bytes={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss} exit={p.returncode}")
 sys.exit(p.returncode)
 BENCH
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/environment/*.blood fixtures/keyed-collection/*.blood fixtures/composite-semantics/*.blood fixtures/responsive-grid/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* patches/blood-v0.0.22-composite* patches/blood-v0.0.22-planned-grid* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/stage-planned-grid.sh scripts/stage-composite-semantics.sh scripts/keyed-collection.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/environment/*.blood fixtures/keyed-collection/*.blood fixtures/keyed-collection/negative/*.blood.txt fixtures/composite-semantics/*.blood fixtures/responsive-grid/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* patches/blood-v0.0.22-composite* patches/blood-v0.0.22-planned-grid* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/stage-planned-grid.sh scripts/stage-composite-semantics.sh scripts/keyed-collection.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

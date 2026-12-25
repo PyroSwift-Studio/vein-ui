@@ -1,0 +1,10 @@
+namespace vein_keyed_collection
+@derive(Copy)
+struct CopiedList { value: vein_ui_engine.KeyedList }
+test "KeyedList cannot become Copy" {
+    let l = CopiedList { value: vein_ui_engine.KeyedList.open([], 240.0, 200.0, 40.0)? }
+    let a = l
+    let b = l
+    vein_ui_engine.KeyedList.close(move a.value)
+    vein_ui_engine.KeyedList.close(move b.value)
+}
