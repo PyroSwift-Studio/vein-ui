@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_identity_replay.nested field editing updates the owned value and expires prepared permit (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_identity_replay.nested field editing updates the owned value and expires prepared permit#eba90ff2510b (fixtures/identity/identity_tests.blood:667)
+
+  rerun: blood test 'vein_identity_replay.nested field editing updates the owned value and expires prepared permit' --engine native
+listed=0 picked=16 executed=16 passed=15 failed=1 skipped=0 refused=0

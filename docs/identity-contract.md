@@ -8,14 +8,14 @@ source investigation are preserved in [historical evidence](../evidence/ticket-5
 
 ## Public seam
 
-The consumer assembles owned `Vec<Group>` values. A group is a named parent with
-an ordered vector of `Row { key, label, action, animate = false, enabled = true }` values,
-followed by optional `fields: Vec<TextInput>`. The current raw-node vocabulary is a
-parent column, actionable text rows, and single-line editable text; adding
-a new supported node kind requires extending the validator and single internal
-lowering together. No alternate layout tree, paint/semantic projection, state
-mutation engine, callback expression, arbitrary layout values or custom widgets
-are accepted by this slice.
+Consumers may assemble recursive owned `Vec<Node>` values (ticket #49). The
+closed vocabulary supports Column, Row, Stack, Text, Rect, Button and Field.
+Containers carry children; leaves cannot. The original `Vec<Group>`/Row/TextInput
+surface remains a compatibility adapter into the **same** validated Node value,
+same Permit and same Scene. See [nested declaration contract](nested-declarations.md)
+for sizing restrictions, styles, ownership, validation limits and fixture scope.
+
+The legacy seam is still usable:
 
 ```blood
 let tree = vein_ui_engine.Tree.open(16, 320.0, 200.0)
@@ -72,7 +72,7 @@ with current field values. The action output is a single last-delivered message 
 for the supported fixture, not a general event queue.
 
 A consumer failure while constructing its desired value has no transaction to
-accept. Every **supported typed failure** (invalid key, duplicate, stale revision,
+accept. Every **supported typed failure** (invalid key or node, duplicate, stale revision,
 foreign permit, failed consumer data build) occurs before live mutation; old
 logical geometry, semantics, prepared stamp, live-admitted displayed routes and
 backend counters remain intact. A rejected request must not discard a pending

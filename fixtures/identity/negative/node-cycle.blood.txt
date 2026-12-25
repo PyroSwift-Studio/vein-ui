@@ -1,0 +1,6 @@
+namespace vein_identity_replay
+
+test "an owned node cannot be made its own child" {
+    let node = vein_ui_engine.Node { key: "cycle", kind: .Column }
+    node.children.push(move node)
+}
