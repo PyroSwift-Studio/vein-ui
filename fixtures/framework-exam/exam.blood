@@ -329,16 +329,23 @@ pub fn run_exam() -> ExamStats fails { vein_ui_engine.KeyError } {
     bounded(l, shell, mut stats)
     fence += 1u64
     assert l.measure(t) <= 32u64
+    assert l.request(55556u64, .Focus)
+    commit_board(mut l, mut t, mut shell, mut stats, 0u64, 10u64, "")?
+    confirm(mut t, fence)
+    bounded(l, shell, mut stats)
+    fence += 1u64
     let count = shell.presented
     assert t.set_environment(vein_ui_engine.Environment { visible: false, motion: .Full })
     assert !t.wants_frame_now() && t.control(refresh) is .None && t.pixel_rect(refresh) is .None
+    assert !l.complete_request(mut t) && l.measure(t) == 0u64
+    l.cancel_request()
     assert t.step_frame(mut shell, ui.OutlineText {}) == .Idle && shell.presented == count
     assert t.set_environment(vein_ui_engine.Environment { motion: .Reduced })
     let _ = t.step_frame(mut shell, ui.OutlineText {})
     confirm(mut t, fence)
     bounded(l, shell, mut stats)
     let .Some(restored) = t.control(refresh) else { assert false; return ExamStats {} }
-    assert restored.target.owner == old_refresh.target.owner
+    assert restored.target.owner == old_refresh.target.owner && !l.complete_request(mut t)
     let _ = t.step_frame(mut shell, ui.OutlineText {})
     let presents = shell.presented
     for i in 0u64..60u64 {
