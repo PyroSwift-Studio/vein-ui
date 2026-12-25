@@ -118,6 +118,6 @@ scripts/responsive-grid.sh /path/to/Blood-v0.0.22-pin
 ```
 
 The gate stages a fresh pinned source checkout plus reviewed flow patch and
-the exact verified planned-grid overlay, then runs public logical Tree/FakeShell
+the exact verified anchor and planned-grid overlays, in that order, then runs public logical Tree/FakeShell
 and existing layout/memo/identity fixtures. No actual native GPU, desktop
 presented pixels, OS input, IME, or screen-reader support is claimed here.
