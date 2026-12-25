@@ -1,0 +1,81 @@
+namespace vein_render_replay
+
+test "requested hardware or software is not an observed mode; absence and device loss are typed" {
+    assert vein_ui_engine.active_renderer(.Mac,.SoftwareDriverOnly,.Unavailable)==.Err(.Unsupported)
+    assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Mac,.Default,.Lost)==.Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Mac,.HardwareOnly,.Active(.Metal))==.Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Mac,.Default,.Active(.Metal))==.Ok(.Metal)
+    assert vein_ui_engine.active_renderer(.Windows,.SoftwareDriverOnly,.Unverified)==.Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Windows,.SoftwareDriverOnly,.Active(.D3D12Hardware))==.Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Windows,.Default,.Active(.D3D12Warp))==.Ok(.D3D12Warp)
+    assert vein_ui_engine.active_renderer(.Linux,.HardwareOnly,.Active(.VulkanLavapipe))==.Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Linux,.SoftwareDriverOnly,.Active(.VulkanLavapipe))==.Ok(.VulkanLavapipe)
+    assert vein_ui_engine.active_renderer(.Linux,.Default,.Active(.D3D12Warp))==.Err(.WrongMode)
+}
+
+test "logical replay snapshot is deterministic without fabricating presented receipts" {
+    let a=replay_snapshot()?
+    assert a!="missing" && a==replay_snapshot()? && a.contains("value=abc")
+}
+
+test "mixed retained replay refuses stale edit, wrong fence, missing present, old lease and foreign owner" {
+    let cache=vein_assets.Cache.new()
+    let stamp1=asset_stamp(1u64)
+    let prepared=cache.prepare(stamp1,.Svg,source())?
+    assert cache.current(stamp1,prepared).is_some()
+    let leases=ui.render_plan.LeaseTracker.new(2u64,1u64,2u64)
+    let .Some(tex)=leases.bind(1u32,1u64) else {assert false;return}
+    let fence=ui.render_plan.submit(mut leases,plan(tex,1u64))?
+    let shell=ui.FakeShell {}
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    t.input(.Tick {now_ns:1000000000u64})
+    t.commit_nodes(0u64,declarations(1u32,"abc"),mut shell,ui.OutlineText {})?
+    assert fixture_geometry(t)
+    let old=receipt(t,1u64,1u64)
+    assert t.submit_present(old)
+    assert !t.confirm_present(ui.authority.Submission {stamp:old.stamp,device_gen:1u64,fence:2u64},.Displayed)
+    assert t.control(id("run")).is_none() && t.control(id("field")).is_none()
+    assert t.confirm_present(old,.Displayed)
+    let .Some(pick)=t.control(id("run")) else {assert false;return}
+    t.dispatch(pick)
+    assert t.take_action()==.Some(7u64)
+    let .Some(field)=t.control(id("field")) else {assert false;return}
+    assert t.field_route(id("field")).is_none() // wrong/unfocused editor
+    t.input(.Focus {id:id("field")})
+    let .Some(route)=t.field_route(id("field")) else {assert false;return}
+    let edit=ui.FieldChange {operation:.Paste,selection:ui.FieldSelection {anchor:0u64,caret:3u64},text:"new",basis:.Some(route.text_rev)}
+    assert t.edit_field(field,edit) && t.value_of(id("field"))==.Some("new")
+    assert !t.edit_field(field,edit)
+    let _=t.step_frame(mut shell,ui.OutlineText {})
+    let dropped=receipt(t,1u64,2u64)
+    assert t.submit_present(dropped) && t.confirm_present(dropped,.Dropped)
+    assert !t.confirm_present(dropped,.Displayed)
+    assert vein_ui_engine.active_renderer(.Mac,.Default,.Lost)==.Err(.DeviceLost)
+    assert leases.retire(tex) && leases.reclaim().is_none()
+    assert cache.current(asset_stamp(2u64),prepared).is_none()
+    assert try {let _=ui.render_plan.submit(mut leases,plan(tex,1u64))?;false} catch {ui.render_plan.PlanError.StaleTexture=>true,_=>false}
+    assert ui.render_plan.complete(mut leases,fence) && leases.reclaim()==.Some(tex)
+    assert !ui.render_plan.complete(mut leases,fence) && leases.reclaim().is_none()
+    // No old-generation authority crosses the replacement Tree or lease.
+    let .Some(next)=leases.bind(1u32,2u64) else {assert false;return}
+    assert next!=tex && next.device_gen==2u64
+    let rebuilt=cache.prepare(asset_stamp(2u64),.Svg,source())?
+    assert cache.current(asset_stamp(2u64),rebuilt).is_some()
+    let fresh=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move fresh)
+    fresh.input(.Tick {now_ns:1000000000u64})
+    fresh.commit_nodes(0u64,declarations(1u32,"new"),mut shell,ui.OutlineText {})?
+    assert fixture_geometry(fresh) && !fresh.confirm_present(old,.Displayed)
+    fresh.dispatch(pick)
+    assert fresh.take_action().is_none() && !fresh.edit_field(field,edit)
+    let ok=receipt(fresh,2u64,1u64)
+    assert fresh.submit_present(ok) && fresh.confirm_present(ok,.Displayed)
+    let .Some(button)=fresh.control(id("run")) else {assert false;return}
+    fresh.dispatch(pick)
+    assert fresh.take_action().is_none()
+    fresh.dispatch(button)
+    assert fresh.take_action()==.Some(7u64)
+    assert fresh.value_of(id("field"))==.Some("new")
+}

@@ -1,0 +1,8 @@
+query-v2 test scope=reaching
+vein_render_replay.cannot forward one Tree's text into another Window (depth 0, Direct) unprepared
+refused vein_render_replay.cannot forward one Tree's text into another Window: [check] rejected dot_call: present_offscreen (vein_render_replay.cannot forward one Tree's text into another Window) at fixtures/render-replay/replay_tests.blood:10:36 (expr 35)
+  --> fixtures/render-replay/replay_tests.blood:10:36
+   |
+10 |     provide {ui.WindowHost} {let _=t.present_offscreen(mut b,stamp)}
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2

@@ -1,0 +1,44 @@
+namespace vein_ui_engine
+
+// Gate-only shared independent fixture model, not part of the engine package.
+pub fn render_fixture_declarations(slot:u32, value:str) -> Vec<vein_ui_engine.Node> {
+    [vein_ui_engine.Node { key:"panel",kind:.Column,layout:ui.Box {w:.Fill,h:.Hug,gap:4.0},children:[
+        vein_ui_engine.Node {key:"title",kind:.Text {label:"Render replay"},layout:ui.Box.fixed(128.0,20.0),paint:vein_ui_engine.NodePaint {color:.Some(ui.Color.srgb(255u8,255u8,255u8,1.0))}},
+        vein_ui_engine.Node {key:"asset",kind:.Raster {slot},layout:ui.Box.fixed(16.0,16.0)},
+        vein_ui_engine.Node {key:"run",kind:.Button {label:"Run",action:7u64},layout:ui.Box.fixed(72.0,24.0)},
+        vein_ui_engine.Node {key:"field",kind:.Field {label:"Name",value:value.clone()},layout:ui.Box.fixed(100.0,24.0)}
+    ] }]
+}
+priv fn render_fixture_id(key:str)->ui.Id { vein_ui_engine.node_id("panel",key) }
+pub fn render_fixture_geometry(t:vein_ui_engine.Tree)->bool {
+    let .Some(a)=t.rect_of(render_fixture_id("asset")) else {return false}
+    let .Some(title)=t.rect_of(render_fixture_id("title")) else {return false}
+    let .Some(button)=t.rect_of(render_fixture_id("run")) else {return false}
+    a.w==16.0 && a.h==16.0 && title.w==128.0 && title.h==20.0 && button.w==72.0 && button.h==24.0 &&
+        a.y>=title.y+title.h && button.y>=a.y+a.h && t.label(render_fixture_id("run")).contains("Run")
+}
+
+// Canonical ASCII logical snapshot intentionally omits process-unique window,
+// texture and fence identities. Those are checked as exact live receipts in
+// the replay, never compared across separate executions.
+priv fn render_fixture_rect_text(r:ui.Rect)->str { "${r.x},${r.y},${r.w},${r.h}" }
+pub fn render_fixture_snapshot(t:vein_ui_engine.Tree)->str {
+    let .Some(title)=t.rect_of(render_fixture_id("title")) else {return "missing"}
+    let .Some(asset)=t.rect_of(render_fixture_id("asset")) else {return "missing"}
+    let .Some(run)=t.rect_of(render_fixture_id("run")) else {return "missing"}
+    let .Some(field)=t.rect_of(render_fixture_id("field")) else {return "missing"}
+    let title_label=t.label(render_fixture_id("title"));let button_label=t.label(render_fixture_id("run"));let field_label=t.label(render_fixture_id("field"))
+    let value=t.value_of(render_fixture_id("field")) ?? "missing"
+    "schema=1 seed=constant clock_ns=1000000000 text=OutlineText dpr=1 viewport=160x120 title=${render_fixture_rect_text(title)} asset=${render_fixture_rect_text(asset)} run=${render_fixture_rect_text(run)} field=${render_fixture_rect_text(field)} title_label=$title_label button_label=$button_label field_label=$field_label value=$value"
+}
+pub fn render_fixture_replay_snapshot()->str fails {vein_ui_engine.KeyError} {
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell=ui.FakeShell {}
+    t.input(.Tick {now_ns:1000000000u64})
+    t.commit_nodes(0u64,render_fixture_declarations(1u32,"abc"),mut shell,ui.OutlineText {})?
+    assert render_fixture_geometry(t)
+    assert shell.quads<=32u64 && shell.runs<=16u64 && shell.hits<=16u64
+    assert t.control(render_fixture_id("run")).is_none()
+    render_fixture_snapshot(t)
+}

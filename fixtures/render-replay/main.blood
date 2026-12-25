@@ -1,0 +1,26 @@
+namespace vein_render_replay
+
+priv fn exercise() -> u8 needs {ui.WindowHost,std.sys.Stdio} fails {vein_ui_engine.KeyError,vein_assets.Failure} {
+    // At this pin Mac Headless uses Metal, not a CPU scene presentation path.
+    if vein_ui_engine.active_renderer(.Mac,.SoftwareDriverOnly,.Unavailable)!=.Err(.Unsupported) {return 20u8}
+    let c=vein_assets.Cache.new()
+    let stamp=asset_stamp(1u64)
+    let prepared=c.prepare(stamp,.Svg,source())?
+    let .Some(asset)=c.current(stamp,prepared) else {return 21u8}
+    let report=vein_ui_engine.render_fixture_native(asset.pixels.view_of(),replay_snapshot()?)?
+    if report.code==10u8 {
+        assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
+        std.sys.Stdio.eprintln("BLOCKED native_offscreen: unavailable; no observed renderer or pixels")
+        return 10u8
+    }
+    if report.code!=0u8 {return report.code}
+    if vein_ui_engine.active_renderer(.Mac,.Default,.Active(.Metal))!=.Ok(.Metal) {return 34u8}
+    std.sys.Stdio.eprintln("matched logical_snapshot ${report.trace}")
+    std.sys.Stdio.eprintln("PASS native_offscreen backend=Metal adapter_identity=unverified physical_display=false pixels=76800 title_ink_pixels=${report.bright} red_asset_interior_tolerance=2")
+    0u8
+}
+pub fn main()->u8 {
+    provide {ui.WindowHost,std.sys.SystemStdio} {
+        try {exercise()?} catch {_=>3u8}
+    }
+}

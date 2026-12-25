@@ -1,0 +1,4 @@
+Package {
+    name: "vein_render_replay"
+    deps: [Dep {name:"vein_ui_engine"}, Dep {name:"vein_assets"}, Dep {name:"ui", allow_ffi:true}, Dep {name:"ui.render_plan"}]
+}

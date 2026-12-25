@@ -1,0 +1,15 @@
+namespace vein_render_replay
+
+fn source() -> str { "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/></svg>" }
+fn asset_stamp(device:u64) -> vein_assets.Stamp { vein_assets.Stamp { owner:1u64, source_gen:1u64, device_gen:device, w:16u64, h:16u64 } }
+fn declarations(slot:u32, value:str)->Vec<vein_ui_engine.Node> {vein_ui_engine.render_fixture_declarations(slot,value)}
+fn id(key:str)->ui.Id {vein_ui_engine.node_id("panel",key)}
+fn plan(tex:ui.render_plan.Texture, device:u64)->ui.render_plan.RenderPlan {
+    ui.render_plan.RenderPlan {device_gen:device,passes:[.Color,.External {color:ui.render_plan.PassId {index:0u32},texture:tex},.Present {color:ui.render_plan.PassId {index:1u32}}]}
+}
+fn receipt(t:vein_ui_engine.Tree,device:u64,fence:u64)->ui.authority.Submission {
+    let .Some(stamp)=t.prepared_stamp() else {assert false;return ui.authority.Submission {stamp:ui.authority.Stamp {window:0u64,rev:0u64},device_gen:0u64,fence:0u64}}
+    ui.authority.Submission {stamp,device_gen:device,fence}
+}
+fn fixture_geometry(t:vein_ui_engine.Tree)->bool {vein_ui_engine.render_fixture_geometry(t)}
+fn replay_snapshot()->str fails {vein_ui_engine.KeyError} {vein_ui_engine.render_fixture_replay_snapshot()?}

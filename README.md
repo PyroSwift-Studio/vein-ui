@@ -65,3 +65,5 @@ flow/overlay/layout/identity regression fixtures against the same pinned source.
 The [keyed collection contract](docs/keyed-collections.md) binds Blood's
 existing variable-height list and sticky geometry to exact retained frame
 receipts, with a bounded synthetic collection gate.
+
+- [Mixed retained replay and explicit native renderer reporting](docs/render-replay.md) (logical + bounded offscreen; physical adapter qualification remains open).

@@ -1,0 +1,48 @@
+namespace vein_ui_engine
+
+// Only staged into the disposable replay gate; the production Tree has no
+// raw offscreen forwarding method. No caller obtains or lends a Window/Tree.
+pub struct FixtureOffscreen {code:u8=0u8, trace:str="", bright:u64=0u64}
+
+pub fn render_fixture_native(rgba:[u8],expected:str)->FixtureOffscreen needs {ui.WindowHost} fails {KeyError} {
+    if rgba.len()!=1024u64 {return FixtureOffscreen {code:20u8}}
+    let sh=ui.Window.open(160.0,120.0,"Render replay",.Dark,ui.SurfaceMode.Headless {scale:.Scale1x})
+    defer sh.close()
+    if !sh.is_open() {return FixtureOffscreen {code:10u8}}
+    let upload=sh.upload_image(rgba,16u64,16u64)
+    if upload.is_none() || upload.is_external() {return FixtureOffscreen {code:22u8}}
+    // This one routine owns both the exact native Window and retained model.
+    // It does not export either or take a pre-encoded Tree from the caller.
+    let t=Tree.open(32u64,160.0,120.0)
+    defer Tree.close(move t)
+    t.input(.Tick {now_ns:1000000000u64})
+    t.commit_nodes(0u64,render_fixture_declarations(upload.raw,"abc"),mut sh,ui.OutlineText {})?
+    if !render_fixture_geometry(t) || render_fixture_snapshot(t)!=expected {return FixtureOffscreen {code:23u8}}
+    let trace=render_fixture_snapshot(t)
+    if t.prepared_stamp().is_none() {return FixtureOffscreen {code:24u8}}
+    let _=sh.present_offscreen(mut t.scene,.Paint,false)
+    if t.control(render_fixture_id("run")).is_some() || t.display_current() {return FixtureOffscreen {code:27u8}}
+    let size=sh.pixel_size()
+    if size.w!=160u32 || size.h!=120u32 {return FixtureOffscreen {code:28u8}}
+    let pixels:buf<u8>=std.buf.filled<u8>(76800u64,0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels,0u64,76800u64))!=76800u64 {return FixtureOffscreen {code:29u8}}
+    let .Some(icon)=t.rect_of(render_fixture_id("asset")) else {return FixtureOffscreen {code:30u8}}
+    let at=((icon.y+8.0).to_u64()*160u64+(icon.x+8.0).to_u64())*4u64
+    if at+3u64>=76800u64 || pixels[at]>2u8 || pixels[at+1u64]>2u8 || pixels[at+2u64]<253u8 || pixels[at+3u64]!=255u8 {return FixtureOffscreen {code:31u8}}
+    let .Some(title)=t.rect_of(render_fixture_id("title")) else {return FixtureOffscreen {code:32u8}}
+    let bright=0u64
+    // Actual title ink presence, not a byte-exact font raster parity claim.
+    for y in title.y.to_u64()..(title.y+title.h).to_u64() {
+        for x in title.x.to_u64()..(title.x+title.w).to_u64() {
+            let i=(y*160u64+x)*4u64
+            if i+3u64<76800u64 && pixels[i]>200u8 && pixels[i+1u64]>200u8 && pixels[i+2u64]>200u8 {bright+=1u64}
+        }
+    }
+    if bright==0u64 {return FixtureOffscreen {code:33u8}}
+    // Unmount through the same model and flush before releasing native storage.
+    t.commit_nodes(t.revision(),[],mut sh,ui.OutlineText {})?
+    if t.prepared_stamp().is_none() {return FixtureOffscreen {code:35u8}}
+    let _=sh.present_offscreen(mut t.scene,.Paint,false)
+    sh.release_image(upload)
+    FixtureOffscreen {trace,bright}
+}

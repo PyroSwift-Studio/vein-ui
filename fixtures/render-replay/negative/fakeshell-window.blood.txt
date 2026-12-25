@@ -1,0 +1,11 @@
+namespace vein_render_replay
+
+test "cannot forward FakeShell-prepared Tree into native Window" {
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let fake=ui.FakeShell {}
+    let window=ui.Window.headless(.Dark)
+    t.commit_nodes(0u64,declarations(1u32,"abc"),mut fake,ui.OutlineText {})?
+    let .Some(stamp)=t.prepared_stamp() else {assert false;return}
+    provide {ui.WindowHost} {let _=t.present_offscreen(mut window,stamp)}
+}
