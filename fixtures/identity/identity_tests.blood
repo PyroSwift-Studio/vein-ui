@@ -310,3 +310,94 @@ test "input-driven frames are serviced without a new declaration and idle ticks 
     assert pick.stamp == resize_stamp && pick.target.owner == original.target.owner
     assert scene.revision() == 1u64
 }
+
+fn motion_rows(reversed: bool) -> Vec<vein_ui_engine.Group> {
+    let a = vein_ui_engine.Row { key: "a", label: "Alpha", action: 11u64, animate: true }
+    let b = vein_ui_engine.Row { key: "b", label: "Beta", action: 22u64, animate: true }
+    [vein_ui_engine.Group { key: "content", rows: if reversed { [move b, move a] } else { [move a, move b] } }]
+}
+
+test "opt-in keyed reorder advances an independent fixed-clock pose and settles to idle" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.prefer_motion(.Full)
+    scene.input(.Tick { now_ns: 1000000000u64 })
+    scene.commit(0u64, motion_rows(false), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let .Some(start) = scene.rect_of(a) else { assert false; return }
+    let .Some(target) = scene.rect_of(b) else { assert false; return }
+    let .Some(old_pick) = scene.control(a) else { assert false; return }
+    assert start.y < target.y && !scene.wants_frame_now()
+    scene.input(.Tick { now_ns: 1016666667u64 })
+    scene.commit(1u64, motion_rows(true), mut shell, ui.OutlineText {})?
+    let .Some(first) = scene.rect_of(a) else { assert false; return }
+    assert first.y == start.y && scene.wants_frame_now()
+    scene.input(.Tick { now_ns: 1033333334u64 })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    let .Some(middle) = scene.rect_of(a) else { assert false; return }
+    assert middle.y > start.y && middle.y < target.y
+    assert scene.revision() == 2u64 && scene.control(a) == .Some(old_pick)
+    scene.input(.Tick { now_ns: 3000000000u64 })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    let .Some(final_rect) = scene.rect_of(a) else { assert false; return }
+    assert final_rect.y == target.y && !scene.wants_frame_now()
+    confirm(mut scene, 2u64)
+    let .Some(final_pick) = scene.control(a) else { assert false; return }
+    assert final_pick.target.owner == old_pick.target.owner
+    assert scene.revision() == 2u64
+}
+
+test "switching to reduced motion mid-reorder settles position without a declaration edit" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.prefer_motion(.Full)
+    scene.input(.Tick { now_ns: 1000000000u64 })
+    scene.commit(0u64, motion_rows(false), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let .Some(start) = scene.rect_of(a) else { assert false; return }
+    let .Some(target) = scene.rect_of(b) else { assert false; return }
+    let pick = scene.control(a)
+    scene.input(.Tick { now_ns: 1016666667u64 })
+    scene.commit(1u64, motion_rows(true), mut shell, ui.OutlineText {})?
+    scene.input(.Tick { now_ns: 1033333334u64 })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    let .Some(middle) = scene.rect_of(a) else { assert false; return }
+    assert middle.y > start.y && middle.y < target.y
+    scene.prefer_motion(.Reduced)
+    assert scene.wants_frame_now()
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    let .Some(final_rect) = scene.rect_of(a) else { assert false; return }
+    assert final_rect.y == target.y && !scene.wants_frame_now()
+    assert scene.revision() == 2u64 && scene.control(a) == pick
+}
+
+test "instant default and non-opted-in rows retain the existing snap behavior" {
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.input(.Tick { now_ns: 1000000000u64 })
+    scene.commit(0u64, motion_rows(false), mut shell, ui.OutlineText {})?
+    let .Some(target) = scene.rect_of(b) else { assert false; return }
+    scene.input(.Tick { now_ns: 1016666667u64 })
+    scene.commit(1u64, motion_rows(true), mut shell, ui.OutlineText {})?
+    assert scene.rect_of(a) == .Some(target) && !scene.wants_frame_now()
+
+    let plain = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move plain)
+    let plain_shell = ui.FakeShell {}
+    plain.prefer_motion(.Full)
+    plain.input(.Tick { now_ns: 1000000000u64 })
+    plain.commit(0u64, rows(0u64), mut plain_shell, ui.OutlineText {})?
+    let .Some(plain_target) = plain.rect_of(b) else { assert false; return }
+    plain.input(.Tick { now_ns: 1016666667u64 })
+    plain.commit(1u64, rows(1u64), mut plain_shell, ui.OutlineText {})?
+    assert plain.rect_of(a) == .Some(plain_target) && !plain.wants_frame_now()
+}
