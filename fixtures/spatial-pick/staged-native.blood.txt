@@ -1,0 +1,140 @@
+namespace vein_ui_engine
+
+priv fn sp_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn sp_sample(pixels: buf<u8>, stride_w: u64, x: f32, y: f32) -> (u8, u8, u8, u8) {
+    let at = (y.to_u64() * stride_w + x.to_u64()) * 4u64
+    (pixels[at], pixels[at + 1u64], pixels[at + 2u64], pixels[at + 3u64])
+}
+
+priv fn sp_diff(a: (u8, u8, u8, u8), b: (u8, u8, u8, u8)) -> i64 {
+    let dr = a.0.to_i64() - b.0.to_i64()
+    let dg = a.1.to_i64() - b.1.to_i64()
+    let db = a.2.to_i64() - b.2.to_i64()
+    (if dr < 0 { -dr } else { dr }) + (if dg < 0 { -dg } else { dg }) + (if db < 0 { -db } else { db })
+}
+
+priv fn sp_scene() -> Vec<Node> {
+    let red = ui.Color.from_rgb(0xff0000u32, 1.0)
+    let blue = ui.Color.from_rgb(0x0088ffu32, 1.0)
+    let ink = SpatialInk { color: blue, width: 6.0 }
+    // Triangulate U-shaped concave polygon: [20..120]x[20..120] with notch [50..90]x[50..120]
+    let tris: Vec<SpatialTriangle> = [
+        // Left arm [20..50] x [20..120]
+        SpatialTriangle { a: sp_pt(20.0, 20.0), b: sp_pt(50.0, 20.0), c: sp_pt(20.0, 120.0), ink_a: red, ink_b: red, ink_c: red, sharp_bc: true },
+        SpatialTriangle { a: sp_pt(50.0, 20.0), b: sp_pt(50.0, 120.0), c: sp_pt(20.0, 120.0), ink_a: red, ink_b: red, ink_c: red, sharp_ca: true },
+        // Top bridge [50..90] x [20..50]
+        SpatialTriangle { a: sp_pt(50.0, 20.0), b: sp_pt(90.0, 20.0), c: sp_pt(50.0, 50.0), ink_a: red, ink_b: red, ink_c: red, sharp_bc: true },
+        SpatialTriangle { a: sp_pt(90.0, 20.0), b: sp_pt(90.0, 50.0), c: sp_pt(50.0, 50.0), ink_a: red, ink_b: red, ink_c: red, sharp_ca: true },
+        // Right arm [90..120] x [20..120]
+        SpatialTriangle { a: sp_pt(90.0, 20.0), b: sp_pt(120.0, 20.0), c: sp_pt(90.0, 120.0), ink_a: red, ink_b: red, ink_c: red, sharp_bc: true },
+        SpatialTriangle { a: sp_pt(120.0, 20.0), b: sp_pt(120.0, 120.0), c: sp_pt(90.0, 120.0), ink_a: red, ink_b: red, ink_c: red, sharp_ca: true }
+    ]
+    let strokes: Vec<SpatialStroke> = [
+        .Line { a: sp_pt(160.0, 20.0), b: sp_pt(260.0, 120.0), ink }
+    ]
+    [Node {
+        key: "root",
+        kind: .Row,
+        layout: ui.Box.fixed(400.0, 300.0),
+        children: [
+            Node {
+                key: "viewport",
+                kind: .Stack,
+                layout: ui.Box.fixed(300.0, 300.0),
+                paint: NodePaint { clip_children: true, fill_role: .Some(.Background) },
+                children: [Node {
+                    key: "canvas",
+                    kind: .Canvas { drawing: SpatialPaint { strokes, triangles: tris } },
+                    layout: ui.Box.fixed(300.0, 300.0)
+                }]
+            },
+            Node {
+                key: "rail",
+                kind: .Column,
+                layout: ui.Box.fixed(100.0, 300.0),
+                children: [
+                    Node { key: "zone_btn", kind: .Button { label: "Zone U", action: 101u64 }, layout: ui.Box.fixed(90.0, 30.0) },
+                    Node { key: "route_btn", kind: .Button { label: "Route D", action: 102u64 }, layout: ui.Box.fixed(90.0, 30.0) }
+                ]
+            }
+        ]
+    }]
+}
+
+priv struct NullBackend {}
+impl ui.engine.Backend for NullBackend {
+    fn present(mut sh: NullBackend, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {}
+    fn access(mut sh: NullBackend, a: ui.engine.Access) {}
+    fn fullscreen(mut sh: NullBackend) {}
+    fn projects_paint() -> bool { true }
+}
+
+/// Gate-local helper owns its native Window and Tree. Not shipped in the engine.
+pub fn spatial_pick_native_fixture() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { PickError } {
+    let sh = ui.Window.open(400.0, 300.0, "Spatial pick offscreen", .Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { return 10u8 }
+
+    let u_outer: Vec<ui.canvas.Pt> = [
+        sp_pt(20.0, 20.0), sp_pt(120.0, 20.0), sp_pt(120.0, 120.0), sp_pt(90.0, 120.0),
+        sp_pt(90.0, 50.0), sp_pt(50.0, 50.0), sp_pt(50.0, 120.0), sp_pt(20.0, 120.0)
+    ]
+    let ink = SpatialInk { color: ui.Color.from_rgb(0x0088ffu32, 1.0), width: 6.0 }
+    let zone_owner = group_id("root").child("rail").child("zone_btn")
+    let route_owner = group_id("root").child("rail").child("route_btn")
+    let picker = ShapePicker.open([
+        PickShapeSpec { key: 101u64, owner_id: zone_owner, z_order: 1, geometry: .Polygon(PolygonShape { outer: u_outer }) },
+        PickShapeSpec { key: 102u64, owner_id: route_owner, z_order: 2, geometry: .Stroke { stroke: .Line { a: sp_pt(160.0, 20.0), b: sp_pt(260.0, 120.0), ink }, caps: .Round } }
+    ], 320.0, 64u64)?
+    defer ShapePicker.close(move picker)
+
+    let t = Tree.open(128u64, 400.0, 300.0)
+    defer Tree.close(move t)
+    t.input(.Tick { now_ns: 1000000000u64 })
+    try { t.commit_nodes(0u64, sp_scene(), mut sh, ui.OutlineText {})? } catch { _ => return 19u8 }
+    let vp_id = group_id("root").child("viewport")
+    picker.stage_frame(t, vp_id, Camera2D {}, 1.0)?
+
+    let _ = sh.present_offscreen(mut t.scene, .Paint, false)
+    if t.display_current() || t.control(zone_owner).is_some() { return 21u8 }
+    let zero_tol = PickTolerance {}
+    let unconf = try { let _ = picker.pick_logical(t, 35.0, 80.0, zero_tol)?; false } catch { PickError.UnconfirmedFrame => true, _ => false }
+    if !unconf { return 22u8 }
+
+    let size = sh.pixel_size()
+    if size.w != 400u32 || size.h != 300u32 { return 23u8 }
+    let byte_len = 400u64 * 300u64 * 4u64
+    let pixels: buf<u8> = std.buf.filled<u8>(byte_len, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels, 0u64, byte_len)) != byte_len { return 24u8 }
+
+    let bg = sp_sample(pixels, 400u64, 5.0, 5.0)
+    let arm_px = sp_sample(pixels, 400u64, 35.0, 80.0)
+    let notch_px = sp_sample(pixels, 400u64, 70.0, 90.0)
+    let route_px = sp_sample(pixels, 400u64, 210.0, 70.0)
+    let off_route_px = sp_sample(pixels, 400u64, 240.0, 30.0)
+    if sp_diff(arm_px, bg) < 80 || arm_px.2 < 240u8 { return 25u8 }
+    if sp_diff(notch_px, bg) > 5 { return 26u8 }
+    if sp_diff(route_px, bg) < 80 || route_px.0 < 240u8 { return 27u8 }
+    if sp_diff(off_route_px, bg) > 5 { return 28u8 }
+
+    // Now correlate against an explicitly confirmed Tree carrying the identical scene
+    let ct = Tree.open(128u64, 400.0, 300.0)
+    defer Tree.close(move ct)
+    let nb = NullBackend {}
+    try { ct.commit_nodes(0u64, sp_scene(), mut nb, ui.OutlineText {})? } catch { _ => return 29u8 }
+    picker.stage_frame(ct, vp_id, Camera2D {}, 1.0)?
+    let .Some(stamp) = ct.prepared_stamp() else { return 30u8 }
+    let sub = ui.authority.Submission { stamp, device_gen: 1u64, fence: 1u64 }
+    if !ct.submit_present(sub) || !ct.confirm_present(sub, .Displayed) { return 31u8 }
+
+    let .Some(h_arm) = picker.pick_logical(ct, 35.0, 80.0, zero_tol)? else { return 32u8 }
+    if h_arm.key != 101u64 { return 33u8 }
+    if picker.pick_logical(ct, 70.0, 90.0, zero_tol)?.is_some() { return 34u8 }
+    let .Some(h_route) = picker.pick_logical(ct, 210.0, 70.0, zero_tol)? else { return 35u8 }
+    if h_route.key != 102u64 { return 36u8 }
+    if picker.pick_logical(ct, 240.0, 30.0, zero_tol)?.is_some() { return 37u8 }
+
+    std.sys.Stdio.eprintln("offscreen pick correlation: arm_bgra=(${arm_px.0},${arm_px.1},${arm_px.2}) notch_diff=${sp_diff(notch_px, bg)} route_bgra=(${route_px.0},${route_px.1},${route_px.2}) off_route_diff=${sp_diff(off_route_px, bg)}")
+    0u8
+}

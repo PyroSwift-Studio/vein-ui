@@ -1,0 +1,13 @@
+namespace vein_spatial_pick
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let code = try { vein_ui_engine.spatial_pick_native_fixture()? } catch { _ => 3u8 }
+        if code == 0u8 {
+            std.sys.Stdio.eprintln("PASS native_offscreen Metal 400x300 BGRA: concave U-polygon arm hit / notch miss and diagonal route hit / AABB-off miss; offscreen grants no displayed authority")
+        }
+        if code == 10u8 {
+            std.sys.Stdio.eprintln("BLOCKED native_offscreen unavailable; no pixel evidence")
+        }
+        code
+    }
+}
