@@ -4,8 +4,11 @@
 #56 closure, GPU/compositor presentation, native input/IME/accessibility,
 true device/monitor recovery or real native performance claim.
 
-The exact combined #54/#55 source was ad819dc4ba1d4e417fd096a273c7168f26a28d14;
-the fixture source was last changed at 8733d45678735b2f671ac99be01729bbf6cb16cc.
+The exact repaired #54/#55 source was 09d60978bdc8535f92eb63a432631ecaa0b9edb9;
+the fixture source was last changed at 5f3ec002277da34167a83a5b4639c85926c42221.
+The prior portable run remains in history at 248188d16a28da4638dadffdeed5a828a5cfd68a.
+This fresh rerun uses the linear KeyedList owner with explicit scoped close,
+following independent review of clone/replay risk; unchanged workload and budgets.
 The recorded test/benchmark ran from the clean merged source recorded in
 git.txt. The separate evidence-only commits do not change these source hashes.
 
