@@ -1,0 +1,227 @@
+namespace vein_linux_rendering
+
+test "#43 pinned source SHA-256 hashes and explicit Linux software vs hardware capability labels" {
+    assert verify_pinned_source_hashes()
+    assert linux_asset_lane_status(.LinuxHeadlessLavapipe) == .SupportedSoftwareLavapipe
+    assert linux_asset_lane_status(.LinuxWaylandLavapipe) == .SupportedSoftwareLavapipe
+    assert linux_asset_lane_status(.LinuxX11Lavapipe) == .SupportedSoftwareLavapipe
+    assert linux_asset_lane_status(.LinuxVulkanHardware) == .BlockedHardware
+    assert linux_asset_lane_label(.LinuxWaylandLavapipe).contains("VulkanLavapipe")
+    assert linux_asset_lane_label(.LinuxVulkanHardware).contains("BLOCKED")
+}
+
+test "#43 all six portable asset adapters prepare cleanly at 1x and 2x DPR with CPU oracle checks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for dpr in [DPR_1X, DPR_2X] {
+            let f0 = prepare_all_adapters(dpr, 1u64, 1u64, 0u64, false)?
+            assert f0.cache_used_bytes <= CACHE_MAX_BYTES
+            assert f0.static_png.w.to_u64() == 16u64 * dpr && f0.static_png.h.to_u64() == 16u64 * dpr
+            assert f0.static_svg.w.to_u64() == 16u64 * dpr && f0.static_svg.h.to_u64() == 16u64 * dpr
+            assert f0.async_svg.w.to_u64() == 32u64 * dpr && f0.async_svg.h.to_u64() == 32u64 * dpr
+            assert f0.gif.pixels.w.to_u64() == 48u64 * dpr && f0.gif.pixels.h.to_u64() == 16u64 * dpr
+            assert f0.apng.pixels.w.to_u64() == 48u64 * dpr && f0.apng.pixels.h.to_u64() == 16u64 * dpr
+            assert f0.webp.pixels.w.to_u64() == 64u64 * dpr && f0.webp.pixels.h.to_u64() == 32u64 * dpr
+            assert f0.motion.pixels.w.to_u64() == 32u64 * dpr && f0.motion.pixels.h.to_u64() == 32u64 * dpr
+
+            assert f0.static_png.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            let png_br = ((12u64 * dpr) * (16u64 * dpr) + 12u64 * dpr) * 4u64
+            assert f0.static_png.pixels[png_br..png_br + 4u64].eq([0u8, 0u8, 0u8, 0u8])
+
+            assert f0.static_svg.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            let svg_rb = ((12u64 * dpr) * (16u64 * dpr) + 12u64 * dpr) * 4u64
+            assert f0.static_svg.pixels[svg_rb..svg_rb + 4u64].eq([0u8, 0u8, 255u8, 255u8])
+            assert f0.async_svg.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            assert f0.gif.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            assert f0.apng.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            assert f0.webp.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+
+            let f20 = prepare_all_adapters(dpr, 1u64, 1u64, 20_000_000u64, false)?
+            let gif_mid = ((8u64 * dpr) * (48u64 * dpr) + 24u64 * dpr) * 4u64
+            assert f20.gif.pixels.pixels[gif_mid..gif_mid + 4u64].eq([0u8, 255u8, 0u8, 255u8])
+
+            let f50 = prepare_all_adapters(dpr, 1u64, 1u64, 50_000_000u64, false)?
+            assert f50.webp.pixels.pixels[0u64..4u64].eq([0u8, 0u8, 255u8, 255u8])
+            let mot_t50 = ((6u64 * dpr) * (32u64 * dpr) + 14u64 * dpr) * 4u64
+            assert f50.motion.pixels.pixels[mot_t50..mot_t50 + 4u64].eq([128u8, 0u8, 128u8, 255u8])
+
+            let alpha_icon = motion_icon_alpha()?
+            let alpha_50 = vein_assets.raster_motion(alpha_icon.sample(50_000_000u64).pose, 8u64, 8u64)?
+            assert alpha_50.pixels[44u64..48u64].eq([128u8, 0u8, 128u8, 128u8])
+        }
+    }
+}
+
+test "#43 clock policies, handoff coalescing, and wgpu-native llvmpipe 1x/2x offscreen asset rendering" {
+    let clk = vein_assets.AnimationClock.new(1000u64)
+    assert clk.sample_at(1000u64) == .Some(0u64)
+    assert clk.policy(30_001_000u64, false, true, false)
+    assert clk.sample_at(80_001_000u64) is .None
+    assert clk.policy(90_001_000u64, true, true, true)
+    assert clk.sample_at(150_001_000u64) == .Some(0u64)
+
+    provide { ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let h = vein_assets.Handoff.new()
+        let st1 = vein_assets.Stamp { owner: 3u64, source_gen: 1u64, device_gen: 1u64, w: 32u64, h: 32u64 }
+        let st2 = vein_assets.Stamp { owner: 3u64, source_gen: 2u64, device_gen: 1u64, w: 32u64, h: 32u64 }
+        let st3 = vein_assets.Stamp { owner: 3u64, source_gen: 3u64, device_gen: 1u64, w: 64u64, h: 64u64 }
+        h.request(st1, .Svg, async_svg_source())?
+        let .Some(job1) = h.take() else { assert false; return }
+        h.request(st2, .Svg, static_svg_source())?
+        h.request(st3, .Svg, replacement_svg_source())?
+        assert h.superseded() == 1u64
+        let c1 = vein_assets.prepare_job(move job1)
+        assert h.finish_sample(st3, move c1) is .None
+        assert h.dropped() == 1u64
+        let .Some((s3, _)) = run_handoff_on_worker(mut h, st3) else { assert false; return }
+        assert s3.pixels.w == 64u32 && s3.pixels.h == 64u32
+
+        if std.os.target_os() != 0u8 { return }
+        for dpr in [DPR_1X, DPR_2X] {
+            let scale_mode = if dpr == 1u64 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+            let sh = ui.Window.open(
+                ASSET_VIEWPORT_W, ASSET_VIEWPORT_H, "Linux Offscreen Assets",
+                .Dark, ui.SurfaceMode.Headless { scale: scale_mode },
+            )
+            defer sh.close()
+            assert sh.is_open()
+            let px_sz = sh.pixel_size()
+            let ew = 320u64 * dpr
+            let eh = 240u64 * dpr
+            assert px_sz.w.to_u64() == ew && px_sz.h.to_u64() == eh
+
+            let f0 = prepare_all_adapters(dpr, 1u64, 1u64, 0u64, false)?
+            let i_png = sh.upload_image(f0.static_png.pixels.view_of(), f0.static_png.w.to_u64(), f0.static_png.h.to_u64())
+            let i_svg = sh.upload_image(f0.static_svg.pixels.view_of(), f0.static_svg.w.to_u64(), f0.static_svg.h.to_u64())
+            let i_async = sh.upload_image(f0.async_svg.pixels.view_of(), f0.async_svg.w.to_u64(), f0.async_svg.h.to_u64())
+            let i_gif = sh.upload_image(f0.gif.pixels.pixels.view_of(), f0.gif.pixels.w.to_u64(), f0.gif.pixels.h.to_u64())
+            let i_apng = sh.upload_image(f0.apng.pixels.pixels.view_of(), f0.apng.pixels.w.to_u64(), f0.apng.pixels.h.to_u64())
+            let i_webp = sh.upload_image(f0.webp.pixels.pixels.view_of(), f0.webp.pixels.w.to_u64(), f0.webp.pixels.h.to_u64())
+            let i_mot = sh.upload_image(f0.motion.pixels.pixels.view_of(), f0.motion.pixels.w.to_u64(), f0.motion.pixels.h.to_u64())
+            assert !i_png.is_none() && !i_svg.is_none() && !i_async.is_none() && !i_gif.is_none() && !i_apng.is_none() && !i_webp.is_none() && !i_mot.is_none()
+
+            let t = vein_ui_engine.Tree.open(64u64, ASSET_VIEWPORT_W, ASSET_VIEWPORT_H)
+            defer vein_ui_engine.Tree.close(move t)
+            let slots = AssetSlots {
+                static_png: i_png.raw, static_svg: i_svg.raw, async_svg: i_async.raw,
+                gif: i_gif.raw, apng: i_apng.raw, webp: i_webp.raw, motion: i_mot.raw,
+            }
+            let committed = try {
+                t.commit_nodes(t.revision(), consumer_nodes(slots, "Offscreen", "offscreen"), mut sh, ui.OutlineText {})?
+                true
+            } catch { _ => false }
+            assert committed
+            let _ = sh.flush_offscreen([], .Paint, false)
+            assert !t.has_presented() && !t.display_current()
+
+            let total_bytes = ew * eh * 4u64
+            let px: buf<u8> = std.buf.filled<u8>(total_bytes, 0u8)
+            assert sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, total_bytes)) == total_bytes
+
+            let .Some(r_webp) = t.rect_of(asset_node_id("row_timed", "webp_asset")) else { assert false; return }
+            let .Some(r_mot) = t.rect_of(asset_node_id("row_timed", "motion_svg")) else { assert false; return }
+            let wi0 = ((r_webp.y.to_u64() + 4u64) * dpr * ew + (r_webp.x.to_u64() + 4u64) * dpr) * 4u64
+            assert px[wi0] <= 2u8 && px[wi0 + 1u64] <= 2u8 && px[wi0 + 2u64] >= 253u8
+
+            let f50 = prepare_all_adapters(dpr, 1u64, 1u64, 50_000_000u64, false)?
+            let j_gif = sh.replace_image(i_gif, f50.gif.pixels.pixels.view_of(), f50.gif.pixels.w.to_u64(), f50.gif.pixels.h.to_u64())
+            let j_apng = sh.replace_image(i_apng, f50.apng.pixels.pixels.view_of(), f50.apng.pixels.w.to_u64(), f50.apng.pixels.h.to_u64())
+            let j_webp = sh.replace_image(i_webp, f50.webp.pixels.pixels.view_of(), f50.webp.pixels.w.to_u64(), f50.webp.pixels.h.to_u64())
+            let j_mot = sh.replace_image(i_mot, f50.motion.pixels.pixels.view_of(), f50.motion.pixels.w.to_u64(), f50.motion.pixels.h.to_u64())
+            let slots50 = AssetSlots {
+                static_png: i_png.raw, static_svg: i_svg.raw, async_svg: i_async.raw,
+                gif: j_gif.raw, apng: j_apng.raw, webp: j_webp.raw, motion: j_mot.raw,
+            }
+            let committed50 = try {
+                t.commit_nodes(t.revision(), consumer_nodes(slots50, "Offscreen 50ms", "50ms"), mut sh, ui.OutlineText {})?
+                true
+            } catch { _ => false }
+            assert committed50
+            let _ = sh.flush_offscreen([], .Paint, false)
+            assert sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, total_bytes)) == total_bytes
+            assert px[wi0] >= 253u8 && px[wi0 + 1u64] <= 2u8 && px[wi0 + 2u64] <= 2u8
+            let mi50 = ((r_mot.y.to_u64() + 6u64) * dpr * ew + (r_mot.x.to_u64() + 14u64) * dpr) * 4u64
+            assert px[mi50] >= 125u8 && px[mi50] <= 131u8 && px[mi50 + 1u64] <= 2u8 && px[mi50 + 2u64] >= 125u8 && px[mi50 + 2u64] <= 131u8
+
+            let cleared = try {
+                t.commit_nodes(t.revision(), [], mut sh, ui.OutlineText {})?
+                true
+            } catch { _ => false }
+            assert cleared
+            let _ = sh.flush_offscreen([], .Paint, false)
+            assert sh.core.fb.images.len() == 0u64
+            sh.release_image(i_png); sh.release_image(i_svg); sh.release_image(i_async)
+            sh.release_image(j_gif); sh.release_image(j_apng); sh.release_image(j_webp); sh.release_image(j_mot)
+        }
+    }
+}
+
+test "#43 LinuxResourceBridge headless receipt retirement, resize, suspend, device loss, and zero-leak teardown" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let frames_opt: Option<PreparedAdapterFrames> = try {
+            .Some(prepare_all_adapters(DPR_1X, 1u64, 1u64, 0u64, false)?)
+        } catch { _ => .None }
+        let .Some(frames) = frames_opt else { assert false; return }
+
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            ASSET_VIEWPORT_W, ASSET_VIEWPORT_H, "linux-assets-lifecycle",
+            ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s, POOL_MAX_TEXTURES, POOL_MAX_FLIGHTS, POOL_MAX_USES)
+
+        assert s.adapter_info().classification == .SoftwareLavapipe
+        assert br.can_present(s) is .Ok(())
+        br.set_simulated_no_adapter(true)
+        assert br.can_present(s) is .Err(.NoAdapter)
+        br.set_simulated_no_adapter(false)
+
+        let .Ok(leases) = upload_linux_leases(mut br, mut s, frames) else { assert false; return }
+        let committed = try {
+            s.commit_nodes(s.revision(), consumer_nodes(leases.slots(), "Linux Assets", "live-1"))?
+            true
+        } catch { _ => false }
+        assert committed
+        assert br.step_and_present_with(mut s, leases.as_array()) is .Ok(_)
+        assert br.poll_and_settle(mut s) is .Ok(.Promoted { .. })
+        assert s.has_presented()
+        assert s.presented_rect_of(asset_node_id("row_primary", "static_png")) is .Some(_)
+
+        let frames_rep: Option<PreparedAdapterFrames> = try {
+            .Some(prepare_all_adapters(DPR_1X, 2u64, s.device_gen(), 20_000_000u64, true)?)
+        } catch { _ => .None }
+        let .Some(fr2) = frames_rep else { assert false; return }
+        let .Ok(new_svg) = br.replace_image(
+            mut s, leases.svg, fr2.static_svg.pixels.view_of(),
+            fr2.static_svg.w.to_u64(), fr2.static_svg.h.to_u64(),
+        ) else { assert false; return }
+        let leases2 = LinuxLeaseSet { svg: new_svg, ..leases }
+        let committed2 = try {
+            s.commit_nodes(s.revision(), consumer_nodes(leases2.slots(), "Linux Assets", "replaced-2"))?
+            true
+        } catch { _ => false }
+        assert committed2
+        assert br.step_and_present_with(mut s, leases2.as_array()) is .Ok(_)
+        assert br.poll_and_settle(mut s) is .Ok(.Promoted { .. })
+        assert br.stats().reclaimed_gpu_textures == 1u64
+
+        assert br.begin_resize(mut s, 400u32, 300u32) is .Ok(())
+        assert br.finish_resize(mut s) is .Ok(())
+        assert br.suspend(mut s) is .Ok(())
+        assert br.resume(mut s) is .Ok(())
+        assert s.value_of(panel_node_id("status_field")) == .Some("replaced-2")
+
+        br.trigger_device_loss(mut s)
+        assert br.can_present(s) is .Err(.DeviceLost)
+        let .Some(s_rec) = br.recover_from_device_loss(
+            move s, 400.0, 300.0, "linux-assets-recovered",
+            ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x },
+        ) else { assert false; return }
+        assert s_rec.value_of(panel_node_id("status_field")) == .Some("replaced-2")
+
+        br.teardown(mut s_rec)
+        let st = br.stats()
+        assert st.pool.active_count == 0u64 && st.pool.retired_pending_count == 0u64
+        assert st.reclaimed_gpu_textures == st.gpu_uploads && st.explicit_errors >= 2u64
+        vein_host_linux.LinuxSession.close(move s_rec)
+    }
+}
