@@ -1,59 +1,22 @@
 namespace vein_render_replay
 
 priv fn exercise() -> u8 needs {ui.WindowHost,std.sys.Stdio} fails {vein_ui_engine.KeyError,vein_assets.Failure} {
-    // At this pin the Mac Headless implementation uses Metal. There is no
-    // CPU presentation backend or public adapter-identity query to assert.
+    // At this pin Mac Headless uses Metal, not a CPU scene presentation path.
     if vein_ui_engine.active_renderer(.Mac,.SoftwareDriverOnly,.Unavailable)!=.Err(.Unsupported) {return 20u8}
-    let sh=ui.Window.open(160.0,120.0,"Render replay",.Dark,ui.SurfaceMode.Headless {scale:.Scale1x})
-    defer sh.close()
-    if !sh.is_open() {
-        assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
-        std.sys.Stdio.eprintln("BLOCKED native_offscreen: unavailable; no observed renderer or pixels")
-        return 10u8
-    }
     let c=vein_assets.Cache.new()
     let stamp=asset_stamp(1u64)
     let prepared=c.prepare(stamp,.Svg,source())?
     let .Some(asset)=c.current(stamp,prepared) else {return 21u8}
-    let upload=sh.upload_image(asset.pixels.view_of(),16u64,16u64)
-    if upload.is_none() || upload.is_external() {return 22u8}
-    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
-    defer vein_ui_engine.Tree.close(move t)
-    t.input(.Tick {now_ns:1000000000u64})
-    t.commit_nodes(0u64,declarations(upload.raw,"abc"),mut sh,ui.OutlineText {})?
-    if !fixture_geometry(t) || snapshot(t)!=replay_snapshot()? {return 23u8}
-    let trace=snapshot(t)
-    std.sys.Stdio.eprintln("matched logical_snapshot $trace")
-    let .Some(frame)=t.prepared_stamp() else {return 24u8}
-    if t.present_offscreen(mut sh,ui.authority.Stamp {window:frame.window,rev:0u64}) {return 25u8}
-    if !t.present_offscreen(mut sh,frame) {return 26u8}
-    if t.control(id("run")).is_some() || t.display_current() {return 27u8}
-    let size=sh.pixel_size()
-    if size.w!=160u32 || size.h!=120u32 {return 28u8}
-    let pixels:buf<u8>=std.buf.filled<u8>(76800u64,0u8)
-    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels,0u64,76800u64))!=76800u64 {return 29u8}
-    let .Some(icon)=t.rect_of(id("asset")) else {return 30u8}
-    let at=((icon.y+8.0).to_u64()*160u64+(icon.x+8.0).to_u64())*4u64
-    if at+3u64>=76800u64 || pixels[at]>2u8 || pixels[at+1u64]>2u8 || pixels[at+2u64]<253u8 || pixels[at+3u64]!=255u8 {return 31u8}
-    let .Some(title)=t.rect_of(id("title")) else {return 32u8}
-    let bright=0u64
-    // Check actual white title ink in its retained geometry, not a byte-exact
-    // font raster parity claim. Logical OutlineText measurements are pinned.
-    for y in title.y.to_u64()..(title.y+title.h).to_u64() {
-        for x in title.x.to_u64()..(title.x+title.w).to_u64() {
-            let i=(y*160u64+x)*4u64
-            if i+3u64<76800u64 && pixels[i]>200u8 && pixels[i+1u64]>200u8 && pixels[i+2u64]>200u8 {bright+=1u64}
-        }
+    let report=vein_ui_engine.render_fixture_native(asset.pixels.view_of(),replay_snapshot()?)?
+    if report.code==10u8 {
+        assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
+        std.sys.Stdio.eprintln("BLOCKED native_offscreen: unavailable; no observed renderer or pixels")
+        return 10u8
     }
-    if bright==0u64 {return 33u8}
+    if report.code!=0u8 {return report.code}
     if vein_ui_engine.active_renderer(.Mac,.Default,.Active(.Metal))!=.Ok(.Metal) {return 34u8}
-    std.sys.Stdio.eprintln("PASS native_offscreen backend=Metal adapter_identity=unverified physical_display=false pixels=76800 title_ink_pixels=$bright red_asset_interior_tolerance=2")
-    // As in the asset fixtures, unmount through the same retained model and
-    // flush before the actual native resource is released.
-    t.commit_nodes(t.revision(),[],mut sh,ui.OutlineText {})?
-    let .Some(empty)=t.prepared_stamp() else {return 35u8}
-    if !t.present_offscreen(mut sh,empty) {return 36u8}
-    sh.release_image(upload)
+    std.sys.Stdio.eprintln("matched logical_snapshot ${report.trace}")
+    std.sys.Stdio.eprintln("PASS native_offscreen backend=Metal adapter_identity=unverified physical_display=false pixels=76800 title_ink_pixels=${report.bright} red_asset_interior_tolerance=2")
     0u8
 }
 pub fn main()->u8 {

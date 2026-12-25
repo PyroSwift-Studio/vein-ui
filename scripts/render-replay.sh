@@ -41,13 +41,35 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify pkg/image pkg/s
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/render-replay" "$out/ws/fixtures/render-replay"
 cp -R "$repo/engine" "$out/ws/engine"
+cp "$repo/fixtures/render-replay/staged-model.blood.txt" "$out/ws/engine/render_replay_fixture_model.blood"
+cp "$repo/fixtures/render-replay/staged-native.blood.txt" "$out/ws/engine/render_replay_fixture_native.blood"
 cp -R "$repo/assets" "$out/ws/assets"
 cat > "$out/ws/workspace.blood" <<'WORKSPACE'
 Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "assets", "pkg/image", "pkg/svg", "pkg/xml", "pkg/color", "fixtures/render-replay"] }
 WORKSPACE
-(cd "$repo" && shasum -a 256 engine/*.blood assets/*.blood fixtures/render-replay/*.blood scripts/render-replay.sh scripts/render-replay-offscreen.py) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood assets/*.blood fixtures/render-replay/*.blood fixtures/render-replay/*.blood.txt fixtures/render-replay/negative/*.blood.txt scripts/render-replay.sh scripts/render-replay-offscreen.py) | tee "$out/sources.sha256"
 cd "$out/ws"
 "$blood" --db "$out/db" test fixtures/render-replay/replay_tests.blood | tee "$out/tests.txt"
+# One former bypass at a time: neither a different Window nor a FakeShell
+# preparation can reach a production offscreen forwarding API.
+cp fixtures/render-replay/replay_tests.blood "$out/positive.blood"
+for negative in fixtures/render-replay/negative/*.blood.txt; do
+    name=$(basename "$negative" .blood.txt)
+    cp "$negative" fixtures/render-replay/replay_tests.blood
+    result=0
+    "$blood" --db "$out/db" test fixtures/render-replay/replay_tests.blood > "$out/$name.txt" 2>&1 || result=$?
+    cat "$out/$name.txt"
+    printf 'exit=%s\n' "$result" | tee -a "$out/$name.txt"
+    [[ "$result" == 2 ]]
+    case "$name" in
+        cross-window|fakeshell-window) expected='rejected dot_call: present_offscreen' ;;
+        private-scene) expected='rejected sealed_field_write: scene' ;;
+        *) echo "Unknown negative: $name" >&2; exit 1 ;;
+    esac
+    grep -q "$expected" "$out/$name.txt"
+    grep -q 'picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1' "$out/$name.txt"
+done
+cp "$out/positive.blood" fixtures/render-replay/replay_tests.blood
 "$blood" --db "$out/db" build vein_render_replay.main -o "$out/render-replay" 2>&1 | tee "$out/native-build.txt"
 # This executable opens only the fixture's native Headless window.
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

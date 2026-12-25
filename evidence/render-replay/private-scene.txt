@@ -1,0 +1,8 @@
+query-v2 test scope=reaching
+vein_render_replay.cannot access the private Scene to forward mismatched native text (depth 0, Direct) unprepared
+refused vein_render_replay.cannot access the private Scene to forward mismatched native text: [check] rejected sealed_field_write: scene (vein_render_replay.cannot access the private Scene to forward mismatched native text) at fixtures/render-replay/replay_tests.blood:9:65 (expr 28)
+ --> fixtures/render-replay/replay_tests.blood:9:65
+  |
+9 |     provide {ui.WindowHost} {let _=window.present_offscreen(mut t.scene,.Paint,false)}
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2

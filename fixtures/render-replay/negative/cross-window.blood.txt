@@ -1,0 +1,11 @@
+namespace vein_render_replay
+
+test "cannot forward one Tree's text into another Window" {
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let a=ui.Window.headless(.Dark)
+    let b=ui.Window.headless(.Light)
+    t.commit_nodes(0u64,declarations(1u32,"abc"),mut a,ui.OutlineText {})?
+    let .Some(stamp)=t.prepared_stamp() else {assert false;return}
+    provide {ui.WindowHost} {let _=t.present_offscreen(mut b,stamp)}
+}

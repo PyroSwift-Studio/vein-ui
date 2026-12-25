@@ -45,13 +45,17 @@ reclaims the lease; a distinct Tree and generation reject foreign picks and
 receipts even with matching stable keys. This is a deterministic logical
 negative-control/recovery witness, not actual GPU loss injection.
 
-`Tree.present_offscreen` forwards the retained text to the existing public
-`Window.present_offscreen` for the exact currently prepared stamp and caller's
-same Window that encoded it. It rejects absence/stale stamps and closed
-Windows, returns only a submission-request result and does not confirm the
-Tree's displayed latch. The native fixture checks readback rather than trusting
-the request. Before releasing its texture it commits an empty declaration and
-flushes. Native lease/fence retirement proof still belongs to #17.
+Offscreen forwarding is deliberately **not a public Tree method**. The pinned
+upstream Window API takes a Scene separately from an already encoded Window;
+merely checking a Tree stamp cannot bind those objects. The independent fixture
+model and bounded native runner templates are staged into the disposable gate
+only. The closed runner owns one Tree and one Headless Window from creation to
+unmount/release, performs the commit and upstream present/readback itself, and
+never exposes either owner or accepts a caller's already encoded Tree or Window.
+Three compiler-negative consumers exercise cross-window forwarding, a
+FakeShell-prepared Tree forwarded to a Window, and direct private Scene access;
+all must refuse before execution. No production host-binding API or display
+receipt is introduced. Native lease/fence retirement still belongs to #17.
 
 Predeclared fixture bounds: <=32 logical quads, <=16 runs, <=16 hit regions,
 1 16×16 raster (1,024 RGBA bytes), 160×120×4 BGRA readback (76,800 bytes), native

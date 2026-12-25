@@ -1,0 +1,10 @@
+namespace vein_render_replay
+
+test "cannot access the private Scene to forward mismatched native text" {
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let window=ui.Window.headless(.Dark)
+    let fake=ui.FakeShell {}
+    t.commit_nodes(0u64,declarations(1u32,"abc"),mut fake,ui.OutlineText {})?
+    provide {ui.WindowHost} {let _=window.present_offscreen(mut t.scene,.Paint,false)}
+}

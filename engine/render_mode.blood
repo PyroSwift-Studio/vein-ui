@@ -35,14 +35,3 @@ pub fn active_renderer(host: RenderHost, preference: RenderPreference, observati
     if (preference == .HardwareOnly && software) || (preference == .SoftwareDriverOnly && !software) { return .Err(.WrongMode) }
     .Ok(mode)
 }
-
-/// Forward text and the already-encoded frame to the upstream *offscreen*
-/// path. The caller owns the corresponding Window and must use the same one
-/// that encoded this Tree. True means a submission request, not completion;
-/// the caller must verify public readback independently. This never mints a
-/// Displayed confirmation or grants on-screen input authority.
-pub fn Tree.present_offscreen(mut t: Tree, mut sh: ui.Window, stamp: ui.authority.Stamp) -> bool needs { ui.WindowHost } {
-    if !sh.is_open() || t.prepared_stamp() != .Some(stamp) { return false }
-    let _ = sh.present_offscreen(mut t.scene, .Paint, false)
-    true
-}
