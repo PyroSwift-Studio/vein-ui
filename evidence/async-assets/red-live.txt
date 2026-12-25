@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_async_assets.a live owner changed independently of a request cannot accept the old result (depth 0, Direct) unprepared
+refused vein_async_assets.a live owner changed independently of a request cannot accept the old result: [check] rejected argument_arity_mismatch: expected 2 arguments, got 3: match the signature — a parameter's default (`= value`) counts only if `blood check` accepts it (vein_async_assets.a live owner changed independently of a request cannot accept the old result) at fixtures/async-assets/async_tests.blood:61:12 (expr 30)
+  --> fixtures/async-assets/async_tests.blood:61:12
+   |
+61 |     assert h.finish(live, vein_assets.prepare_job(move job)) is .None
+listed=0 picked=4 executed=3 passed=3 failed=0 skipped=0 refused=1

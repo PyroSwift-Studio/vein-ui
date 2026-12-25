@@ -1,0 +1,10 @@
+query-v2 test scope=reaching
+vein_async_assets.a saturated consumer drops the old preparation and publishes only the latest replacement and resize (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_async_assets:vein_async_assets.a saturated consumer drops the old preparation and publishes only the latest replacement and resize#fa7c36fd18f0 (fixtures/async-assets/async_tests.blood:12)
+
+  rerun: blood test 'vein_async_assets.a saturated consumer drops the old preparation and publishes only the latest replacement and resize' --engine native
+vein_async_assets.failed new admission cancels an older running result even when caller reuses the stamp (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_async_assets:vein_async_assets.failed new admission cancels an older running result even when caller reuses the stamp#1ded9ea2680e (fixtures/async-assets/async_tests.blood:126)
+
+  rerun: blood test 'vein_async_assets.failed new admission cancels an older running result even when caller reuses the stamp' --engine native
+listed=0 picked=6 executed=6 passed=4 failed=2 skipped=0 refused=0

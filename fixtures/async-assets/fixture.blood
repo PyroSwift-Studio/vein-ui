@@ -1,0 +1,4 @@
+namespace vein_async_assets
+
+fn icon() -> str { "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/></svg>" }
+fn stamp(gen: u64, side: u64) -> vein_assets.Stamp { vein_assets.Stamp { owner: 1u64, source_gen: gen, device_gen: 1u64, w: side, h: side } }
