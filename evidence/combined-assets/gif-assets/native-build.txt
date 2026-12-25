@@ -1,0 +1,1 @@
+ok: built vein_gif_assets.main -> /tmp/vein-rendering-integration/build/gif-assets.jlecBB/gif-assets

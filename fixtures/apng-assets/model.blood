@@ -1,0 +1,18 @@
+namespace vein_apng_assets
+
+fn stamp() -> vein_assets.Stamp { vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 3u64, h: 1u64 } }
+
+@derive(Copy)
+struct Model { image: ui.ImageId = ui.ImageId.none(), mounted: bool = true }
+impl ui.App<bool> for Model {
+    fn draw(m: Model, mut v: ui.View<bool>) {
+        v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+            if m.mounted {
+                if m.image.is_none() {
+                    v.spacer_styled("asset", .Fixed(96.0), .Fixed(32.0), v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8,0u8,255u8,1.0)) }))
+                } else { v.image("asset", ui.Size { w: 96.0, h: 32.0 }, m.image) }
+            }
+        }
+    }
+    fn on(mut m: Model, msg: bool, mut _cmds: ui.Cmds<bool>) {}
+}

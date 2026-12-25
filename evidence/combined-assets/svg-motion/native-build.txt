@@ -1,0 +1,1 @@
+ok: built vein_svg_motion.main -> /tmp/vein-rendering-integration/build/svg-motion.eehYUW/svg-motion

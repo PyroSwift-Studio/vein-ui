@@ -1,0 +1,1 @@
+ok: built vein_webp_assets.main -> /tmp/vein-rendering-38/build/webp-assets.FvDeAN/webp-assets

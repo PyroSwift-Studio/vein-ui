@@ -1,0 +1,4 @@
+Package {
+    name: "vein_webp_assets"
+    deps: [Dep { name: "vein_assets" }, Dep { name: "image" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.render_plan" }, Dep { name: "vein_ui_engine" }]
+}

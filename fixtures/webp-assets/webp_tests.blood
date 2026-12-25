@@ -1,0 +1,201 @@
+namespace vein_webp_assets
+
+test "poster and second lossless alpha frame at nonzero offset" {
+    let data = lossless()
+    let first = vein_assets.sample_webp(data.view_of(), 4u64, 2u64, 0u64)?
+    assert first.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8])
+    assert first.start_ns == 0u64 && first.next_ns == .Some(20_000_000u64)
+    let second = vein_assets.sample_webp(data.view_of(), 4u64, 2u64, 20_000_000u64)?
+    assert second.pixels.pixels[8u64] == 127u8 && second.pixels.pixels[9u64] == 128u8
+    assert second.start_ns == 20_000_000u64 && second.next_ns == .Some(50_000_000u64)
+}
+
+fn lossless_expected(index: u64) -> Vec<u8> {
+    match index {
+        0u64 => [255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8],
+        1u64 => [255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8],
+        2u64 => [0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        3u64 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        _ => []
+    }
+}
+
+fn mixed_expected(index: u64) -> Vec<u8> {
+    match index {
+        0u64 => [255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8],
+        1u64 => [255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8, 126u8, 127u8, 0u8, 255u8],
+        2u64 => [0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        3u64 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        _ => []
+    }
+}
+
+fn partial_expected(index: u64) -> Vec<u8> {
+    match index {
+        0u64 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 64u8, 255u8, 0u8, 0u8, 64u8, 255u8, 0u8, 0u8, 64u8, 255u8, 0u8, 0u8, 64u8],
+        1u64 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 50u8, 203u8, 0u8, 160u8, 50u8, 203u8, 0u8, 160u8, 50u8, 203u8, 0u8, 160u8, 50u8, 203u8, 0u8, 160u8],
+        _ => []
+    }
+}
+
+fn close_pixels(actual: [u8], expected: [u8], tolerance: u64) -> bool {
+    if actual.len()!=expected.len() { return false }
+    for i in 0u64..actual.len() {
+        let a=actual[i].to_u64()
+        let b=expected[i].to_u64()
+        if a.saturating_sub(b)>tolerance || b.saturating_sub(a)>tolerance || (i%4u64==3u64 && a!=b) { return false }
+    }
+    true
+}
+
+test "independent AnimDecoder full canvas oracles including lossy alpha and replacement" {
+    for mixed_codec in [false,true] {
+        let data=if mixed_codec { mixed() } else { lossless() }
+        for i in 0u64..4u64 {
+            let t=[0u64,20_000_000u64,50_000_000u64,90_000_000u64][i]
+            let sample=vein_assets.sample_webp(data.view_of(),4u64,2u64,t)?
+            let expected=if mixed_codec { mixed_expected(i) } else { lossless_expected(i) }
+            assert close_pixels(sample.pixels.pixels.view_of(),expected.view_of(),3u64)
+            assert sample.start_ns==t
+        }
+        let restarted=vein_assets.sample_webp(data.view_of(),4u64,2u64,140_000_000u64)?
+        assert restarted.start_ns==140_000_000u64 && restarted.next_ns==.Some(160_000_000u64)
+        assert close_pixels(restarted.pixels.pixels.view_of(),lossless_expected(0u64).view_of(),0u64)
+        let end=vein_assets.sample_webp(data.view_of(),4u64,2u64,280_000_000u64)?
+        assert end.start_ns==230_000_000u64 && end.next_ns is .None
+        assert close_pixels(end.pixels.pixels.view_of(),lossless_expected(3u64).view_of(),0u64)
+    }
+}
+
+test "nonzero vertical offset, transparent canvas, partial over partial and infinite loop" {
+    let data=partial()
+    let first=vein_assets.sample_webp(data.view_of(),2u64,4u64,0u64)?
+    assert close_pixels(first.pixels.pixels.view_of(),partial_expected(0u64).view_of(),0u64)
+    let second=vein_assets.sample_webp(data.view_of(),2u64,4u64,20_000_000u64)?
+    assert close_pixels(second.pixels.pixels.view_of(),partial_expected(1u64).view_of(),3u64)
+    let seek=vein_assets.sample_webp(data.view_of(),2u64,4u64,500_020_000_000u64)?
+    assert seek.start_ns==500_020_000_000u64 && seek.next_ns==.Some(500_050_000_000u64)
+    assert close_pixels(seek.pixels.pixels.view_of(),partial_expected(1u64).view_of(),3u64)
+}
+
+test "malformed late container and compressed payload never publish partial samples" {
+    let data=lossless()
+    // Last frame compressed stream: intact valid RIFF envelope and VP8L header.
+    for i in 225u64..233u64 { data[i]=255u8 }
+    let early=vein_assets.sample_webp(data.view_of(),4u64,2u64,50_000_000u64)?
+    assert close_pixels(early.pixels.pixels.view_of(),lossless_expected(2u64).view_of(),0u64)
+    let h=vein_assets.Handoff.new()
+    h.request_webp(stamp(),data.view_of(),90_000_000u64)?
+    let .Some(job)=h.take() else { assert false; return }
+    assert h.finish_sample(stamp(),vein_assets.prepare_job(move job)) is .None
+    assert h.state()==.Rejected(.Malformed) && !h.busy()
+    let valid=lossless()
+    let truncated=valid.view_of()[0u64..233u64]
+    assert try { let _=vein_assets.sample_webp(truncated,4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Malformed => true,_ => false }
+    valid[196u64]=3u8 // fourth x=6, outside 4px canvas; reject even at poster
+    assert try { let _=vein_assets.sample_webp(valid.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Malformed => true,_ => false }
+}
+
+test "encoded canvas target frame count duration and unsupported flags have typed limits" {
+    let data=lossless()
+    assert try { let _=vein_assets.sample_webp(data.view_of(),257u64,2u64,0u64)?; false } catch { vein_assets.Failure.Budget => true,_ => false }
+    data[25u64]=1u8
+    assert try { let _=vein_assets.sample_webp(data.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Budget => true,_ => false }
+    data[25u64]=0u8
+    data[64u64]=255u8
+    data[65u64]=255u8
+    data[66u64]=255u8
+    assert try { let _=vein_assets.sample_webp(data.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Budget => true,_ => false }
+    let clean=lossless()
+    let many=Vec.with_capacity_u8(3164u64)
+    many.push_bytes(clean.view_of()[0u64..44u64])
+    for _ in 0u64..65u64 { many.push_bytes(clean.view_of()[44u64..92u64]) }
+    many[4u64]=84u8 // 3164 - 8 = 3156 = 0x0c54
+    many[5u64]=12u8
+    assert try { let _=vein_assets.sample_webp(many.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Budget => true,_ => false }
+    clean[20u64]=18u8|32u8 // unsupported ICC profile lane
+    assert try { let _=vein_assets.sample_webp(clean.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Unsupported => true,_ => false }
+    clean[20u64]=16u8 // not animation
+    assert try { let _=vein_assets.sample_webp(clean.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Unsupported => true,_ => false }
+    let large=Vec.filled(65537u64,0u8)
+    assert try { let _=vein_assets.sample_webp(large.view_of(),4u64,2u64,0u64)?; false } catch { vein_assets.Failure.Budget => true,_ => false }
+}
+
+test "coalesced and stale WebP results obey the common active lease and timeline" {
+    let data=mixed()
+    let h=vein_assets.Handoff.new()
+    let live=stamp()
+    let clock=vein_assets.AnimationClock.new(0u64)
+    h.request_webp(live,data.view_of(),0u64)?
+    let .Some(active)=h.take() else { assert false; return }
+    h.request_webp(live,data.view_of(),20_000_000u64)?
+    h.request_webp(live,data.view_of(),50_000_000u64)?
+    assert h.take() is .None && h.pending_count()==1u64
+    assert h.finish_sample(live,vein_assets.prepare_job(move active)) is .None
+    let .Some(latest)=h.take() else { assert false; return }
+    let .Some(sample)=h.finish_sample(live,vein_assets.prepare_job(move latest)) else { assert false; return }
+    assert close_pixels(sample.pixels.pixels.view_of(),mixed_expected(2u64).view_of(),0u64)
+    h.request_webp(live,data.view_of(),90_000_000u64)?
+    let .Some(stale)=h.take() else { assert false; return }
+    let changed=live
+    changed.device_gen=2u64
+    assert h.finish_sample(changed,vein_assets.prepare_job(move stale)) is .None
+    assert clock.policy(55_000_000u64,false,true,false)
+    h.cancel()
+    assert clock.sample_at(100_000_000u64) is .None
+    assert clock.deadline(100_000_000u64,sample.next_ns) is .None
+    assert clock.policy(120_000_000u64,true,true,true)
+    assert clock.sample_at(130_000_000u64)==.Some(0u64)
+    assert clock.deadline(130_000_000u64,sample.next_ns) is .None
+    assert clock.policy(130_000_000u64,true,true,false)
+    assert clock.sample_at(140_000_000u64)==.Some(65_000_000u64)
+    assert clock.restart(140_000_000u64)
+    assert clock.sample_at(140_000_000u64)==.Some(0u64)
+}
+
+test "one retained view preserves geometry across samples and becomes idle when hidden, reduced or removed" {
+    let scene = ui.Scene.open<bool>(16u64, 128.0, 64.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let model = Model {}
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    let key = ui.key("root").child("asset")
+    let .Some(rect) = scene.rect_of(key) else { assert false; return }
+    let h = vein_assets.Handoff.new()
+    let clock = vein_assets.AnimationClock.new(0u64)
+    let data = lossless()
+    let live = stamp()
+    let last = Option<u64>.None
+    for i in 0u64..2u64 {
+        let t = i * 20_000_000u64
+        scene.input(mut model, .Tick { now_ns: t })
+        let .Some(at) = clock.sample_at(t) else { assert false; return }
+        h.request_webp(live, data.view_of(), at)?
+        assert !scene.wants_frame_now()
+        let .Some(job) = h.take() else { assert false; return }
+        let .Some(frame) = h.finish_sample(live, vein_assets.prepare_job(move job)) else { assert false; return }
+        last = frame.next_ns
+        assert close_pixels(frame.pixels.pixels.view_of(),lossless_expected(i).view_of(),3u64)
+        // Synthetic texture IDs: only geometry and image instances verified.
+        model.image = ui.ImageId { raw: (i+1u64).to_u32() }
+        scene.invalidate()
+        let _ = scene.step(model, mut shell, ui.OutlineText {})
+        assert scene.rect_of(key) == .Some(rect) && shell.core.fb.images.len() == 1u64
+        assert !scene.wants_frame_now() && clock.deadline(t, last) == .Some(if i==0u64 {20_000_000u64} else {50_000_000u64})
+    }
+    assert clock.policy(25_000_000u64, false, true, false)
+    h.cancel()
+    assert clock.sample_at(80_000_000u64) is .None && clock.deadline(80_000_000u64, last) is .None && !scene.wants_frame_now()
+    assert clock.policy(100_000_000u64, true, true, true)
+    let .Some(poster_at) = clock.sample_at(100_000_000u64) else { assert false; return }
+    h.request_webp(live, data.view_of(), poster_at)?
+    let .Some(poster_job) = h.take() else { assert false; return }
+    let .Some(poster) = h.finish_sample(live, vein_assets.prepare_job(move poster_job)) else { assert false; return }
+    assert poster.start_ns == 0u64 && clock.deadline(100_000_000u64, poster.next_ns) is .None
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    assert shell.core.fb.images.len() == 0u64 && scene.rect_of(key) is .None
+    assert !scene.wants_frame_now() && scene.next_deadline_ns() is .None && !h.busy()
+}

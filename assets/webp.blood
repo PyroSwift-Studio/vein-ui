@@ -1,0 +1,174 @@
+namespace vein_assets
+
+// RIFF animation container only; all compressed pixel decoding is delegated
+// to pinned image.decode. Frames carry bounded coordinates and byte spans.
+@derive(Copy)
+priv struct WebpSpan {
+    x: u64, y: u64, w: u64, h: u64,
+    at: u64, end: u64, extended: bool,
+    dispose: bool, replace: bool, duration: u64,
+}
+
+priv fn webp_error(e: image.Error) -> Failure {
+    match e { .Malformed => .Malformed, .Unsupported => .Unsupported, .PixelLimit { w: _, h: _ } => .Budget }
+}
+
+priv fn webp_le(data: [u8], at: u64, n: u64) -> u64 {
+    let value = 0u64
+    for i in 0u64..n { value += data[at+i].to_u64() << (8u64*i) }
+    value
+}
+
+priv fn webp_chunk_end(data: [u8], at: u64, end: u64) -> (u64, u64) fails { Failure } {
+    if end - at < 8u64 { fail Failure.Malformed }
+    let len = webp_le(data, at+4u64, 4u64)
+    let payload_end = at+8u64+len
+    let padded = payload_end + len%2u64
+    if padded > end { fail Failure.Malformed }
+    if padded != payload_end && data[payload_end] != 0u8 { fail Failure.Malformed }
+    (payload_end, padded)
+}
+
+priv fn webp_tag(data: [u8], at: u64, tag: [u8]) -> bool {
+    data[at..at+4u64].eq(tag)
+}
+
+priv fn webp_frame(data: [u8], at: u64, end: u64, cw: u64, ch: u64, has_alpha: bool) -> WebpSpan fails { Failure } {
+    if end-at < 24u64 { fail Failure.Malformed }
+    let x = 2u64*webp_le(data,at,3u64)
+    let y = 2u64*webp_le(data,at+3u64,3u64)
+    let w = 1u64+webp_le(data,at+6u64,3u64)
+    let h = 1u64+webp_le(data,at+9u64,3u64)
+    let flags = data[at+15u64]
+    if x+w > cw || y+h > ch || flags & 252u8 != 0u8 { fail Failure.Malformed }
+    let start = at+16u64
+    let chunk = start
+    let alpha = false
+    let extended = false
+    let (last, after) = webp_chunk_end(data, chunk, end)?
+    if webp_tag(data,chunk,b"ALPH") {
+        if last == chunk+8u64 { fail Failure.Malformed }
+        alpha = true
+        extended = true
+        chunk = after
+    }
+    let (last, after) = webp_chunk_end(data,chunk,end)?
+    if after != end { fail Failure.Unsupported }
+    if webp_tag(data,chunk,b"VP8L") {
+        if extended || last < chunk+13u64 || data[chunk+8u64]!=47u8 { fail Failure.Malformed }
+        let bits = webp_le(data,chunk+9u64,4u64)
+        if bits >> 29u64 != 0u64 || (bits & 16383u64)+1u64 != w || ((bits >> 14u64)&16383u64)+1u64 != h { fail Failure.Malformed }
+        alpha = bits & 268435456u64 != 0u64
+    } else if webp_tag(data,chunk,b"VP8 ") {
+        if last < chunk+18u64 || !data[chunk+11u64..chunk+14u64].eq([157u8,1u8,42u8]) { fail Failure.Malformed }
+        if (webp_le(data,chunk+14u64,2u64)&16383u64)!=w || (webp_le(data,chunk+16u64,2u64)&16383u64)!=h { fail Failure.Malformed }
+    } else { fail Failure.Unsupported }
+    if alpha && !has_alpha { fail Failure.Malformed }
+    WebpSpan { x,y,w,h,at:start,end,extended,dispose:flags&1u8!=0u8,replace:flags&2u8!=0u8,duration:std.num.max<u64>(20u64,webp_le(data,at+12u64,3u64))*1_000_000u64 }
+}
+
+priv fn webp_push_le(mut bytes: Vec<u8>, n: u64, width: u64) {
+    for i in 0u64..width { bytes.push(((n >> (8u64*i))&255u64).to_u8()) }
+}
+
+priv fn webp_decode_frame(data: [u8], frame: WebpSpan) -> image.Image fails { Failure } {
+    // The only synthesized bytes are a still RIFF envelope and, for
+    // lossy+ALPH, a matching VP8X header. Never synthesize compressed data.
+    let extra = if frame.extended { 18u64 } else { 0u64 }
+    let len = frame.end-frame.at
+    let bytes = Vec.with_capacity_u8(12u64+extra+len)
+    bytes.push_bytes(b"RIFF")
+    webp_push_le(mut bytes,4u64+extra+len,4u64)
+    bytes.push_bytes(b"WEBP")
+    if frame.extended {
+        bytes.push_bytes(b"VP8X")
+        bytes.push_bytes([10u8,0u8,0u8,0u8,16u8,0u8,0u8,0u8])
+        webp_push_le(mut bytes,frame.w-1u64,3u64)
+        webp_push_le(mut bytes,frame.h-1u64,3u64)
+    }
+    bytes.push_bytes(data[frame.at..frame.end])
+    let raster = try { image.decode(bytes.view_of(),image.Caps { max_pixels:SIDE*SIDE,max_chunks:3u64 })? } catch { e => fail webp_error(e) }
+    if raster.w.to_u64()!=frame.w || raster.h.to_u64()!=frame.h { fail Failure.Malformed }
+    move raster
+}
+
+priv fn webp_clear(mut canvas: Vec<u8>, cw: u64, frame: WebpSpan) {
+    for row in 0u64..frame.h {
+        let at = ((frame.y+row)*cw+frame.x)*4u64
+        for i in at..at+frame.w*4u64 { canvas[i]=0u8 }
+    }
+}
+
+priv fn webp_draw(mut canvas: Vec<u8>, cw: u64, frame: WebpSpan, raster: image.Image) {
+    for row in 0u64..frame.h {
+        for col in 0u64..frame.w {
+            let dst = ((frame.y+row)*cw+frame.x+col)*4u64
+            let src = (row*frame.w+col)*4u64
+            let sa = raster.pixels[src+3u64].to_u64()
+            if frame.replace || sa==255u64 {
+                for c in 0u64..4u64 { canvas[dst+c]=raster.pixels[src+c] }
+            } else if sa!=0u64 {
+                // Straight-alpha source-over (round to nearest at output).
+                let da = canvas[dst+3u64].to_u64()
+                let a = sa*255u64+da*(255u64-sa)
+                for c in 0u64..3u64 {
+                    let n = raster.pixels[src+c].to_u64()*sa*255u64+canvas[dst+c].to_u64()*da*(255u64-sa)
+                    canvas[dst+c]=((n+a/2u64)/a).to_u8()
+                }
+                canvas[dst+3u64]=((a+127u64)/255u64).to_u8()
+            }
+        }
+    }
+}
+
+/// Strict, bounded WebP sequence; animation clocks and queue are shared with
+/// GIF. Scan all frame envelopes first, then decode only required history.
+pub fn sample_webp(data: [u8], w: u64, h: u64, elapsed_ns: u64) -> FrameSample fails { Failure } {
+    if data.len()>LIMIT || w==0u64 || h==0u64 || w>SIDE || h>SIDE { fail Failure.Budget }
+    if data.len()<20u64 || !webp_tag(data,0u64,b"RIFF") || !webp_tag(data,8u64,b"WEBP") || webp_le(data,4u64,4u64)+8u64!=data.len() { fail Failure.Malformed }
+    if !webp_tag(data,12u64,b"VP8X") { fail Failure.Unsupported }
+    if data.len()<30u64 || webp_le(data,16u64,4u64)!=10u64 { fail Failure.Malformed }
+    let flags = data[20u64]
+    if flags&193u8!=0u8 || webp_le(data,21u64,3u64)!=0u64 { fail Failure.Malformed }
+    if flags&2u8==0u8 || flags&44u8!=0u8 { fail Failure.Unsupported }
+    let cw=webp_le(data,24u64,3u64)+1u64
+    let ch=webp_le(data,27u64,3u64)+1u64
+    if cw>SIDE || ch>SIDE { fail Failure.Budget }
+    if data.len()<44u64 || !webp_tag(data,30u64,b"ANIM") || webp_le(data,34u64,4u64)!=6u64 { fail Failure.Malformed }
+    let loops=webp_le(data,42u64,2u64)
+    let at=44u64
+    let frames: Vec<WebpSpan> = []
+    let cycle=0u64
+    while at<data.len() {
+        if frames.len()>=64u64 { fail Failure.Budget }
+        let (end,padded)=webp_chunk_end(data,at,data.len())?
+        if !webp_tag(data,at,b"ANMF") { fail Failure.Unsupported }
+        let frame=webp_frame(data,at+8u64,end,cw,ch,flags&16u8!=0u8)?
+        cycle+=frame.duration
+        if cycle>600_000_000_000u64 { fail Failure.Budget }
+        frames.push(frame)
+        at=padded
+    }
+    if frames.len()==0u64 { fail Failure.Malformed }
+    let ended=loops!=0u64 && elapsed_ns/cycle>=loops
+    let target=if ended { cycle-1u64 } else { elapsed_ns%cycle }
+    let base=if ended { (loops-1u64)*cycle } else { elapsed_ns-target }
+    // WebP background is a hint. Match AnimDecoder's transparent canvas,
+    // dispose rectangle to transparent black and reset on each loop.
+    let canvas=Vec.filled(cw*ch*4u64,0u8)
+    let start=0u64
+    for frame in frames.view_of() {
+        let raster=webp_decode_frame(data,frame)?
+        webp_draw(mut canvas,cw,frame,raster)
+        let end=start+frame.duration
+        if target<end {
+            let source=image.Image { w:cw.to_u32(),h:ch.to_u32(),pixels:move canvas }
+            let pixels=try { image.resample(source,w.to_u32(),h.to_u32(),.Nearest)? } catch { e => fail webp_error(e) }
+            let deadline=base.saturating_add(end)
+            return FrameSample { pixels,start_ns:base+start,next_ns:if !ended && deadline>elapsed_ns { .Some(deadline) } else { .None } }
+        }
+        if frame.dispose { webp_clear(mut canvas,cw,frame) }
+        start=end
+    }
+    fail Failure.Malformed
+}

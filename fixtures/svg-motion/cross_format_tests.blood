@@ -1,0 +1,30 @@
+namespace vein_svg_motion
+
+test "cross-format replacement clears sampled motion key without releasing active ticket" {
+    let asset = icon()?
+    let moment = asset.sample(0u64)
+    let live = stamp()
+    let h = vein_assets.Handoff.new()
+    assert h.request_motion(live,moment)?
+    let .Some(old) = h.take() else { assert false; return }
+    assert !h.request_motion(live,moment)?
+    h.request_apng(live,b"",0u64)?
+    assert h.busy() && h.pending_count() == 1u64 && h.take() is .None
+    assert h.request_motion(live,moment)?
+    assert h.pending_count() == 1u64
+    assert h.finish_sample(live,vein_assets.prepare_job(move old)) is .None
+    let .Some(latest) = h.take() else { assert false; return }
+    assert h.finish_sample(live,vein_assets.prepare_job(move latest)) is .Some(_)
+    assert !h.request_motion(live,moment)?
+    h.request_webp(live,b"",0u64)?
+    let .Some(webp) = h.take() else { assert false; return }
+    assert h.request_motion(live,moment)?
+    assert h.finish_sample(live,vein_assets.prepare_job(move webp)) is .None
+    let .Some(replacement) = h.take() else { assert false; return }
+    assert h.finish_sample(live,vein_assets.prepare_job(move replacement)) is .Some(_)
+    assert !h.request_motion(live,moment)?
+    h.cancel()
+    assert h.request_motion(live,moment)?
+    h.cancel()
+    assert !h.busy() && h.pending_count() == 0u64
+}

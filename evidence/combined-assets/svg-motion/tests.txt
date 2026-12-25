@@ -1,0 +1,12 @@
+TEST fixtures/static-assets/static_tests.blood
+ok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0
+TEST fixtures/identity/identity_tests.blood
+ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+TEST fixtures/async-assets/async_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST fixtures/gif-assets/gif_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST fixtures/svg-motion/motion_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST fixtures/svg-motion/cross_format_tests.blood
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0

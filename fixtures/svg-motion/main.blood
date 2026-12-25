@@ -1,0 +1,97 @@
+namespace vein_svg_motion
+
+struct WorkerResult { thread: u64, completion: vein_assets.Completion }
+fn worker(inbox: std.sync.Channel<vein_assets.Job>, outbox: std.sync.Channel<WorkerResult>) -> bool {
+    let job = match move inbox.recv_timeout(5_000_000_000u64) { .Ok(j) => j, .Err(_) => return false }
+    outbox.try_send(WorkerResult { thread: std.perf.thread_id(), completion: vein_assets.prepare_job(move job) }) is .Ok(_)
+}
+fn prepare(mut h: vein_assets.Handoff, live: vein_assets.Stamp, moment: vein_assets.MotionMoment) -> Option<vein_assets.FrameSample> needs { std.tasks.Tasks } fails { vein_assets.Failure } {
+    if !h.request_motion(live,moment)? { return .None }
+    let .Some(job) = h.take() else { return .None }
+    let inbox = std.sync.Channel.new<vein_assets.Job>(1u64)
+    let outbox = std.sync.Channel.new<WorkerResult>(1u64)
+    let host = std.perf.thread_id()
+    let result: Option<vein_assets.FrameSample> = scope {
+        let f = fork { worker(inbox,outbox) }
+        let sent = inbox.try_send(move job) is .Ok(_)
+        let r = outbox.recv_timeout(5_000_000_000u64)
+        let done = std.tasks.Task.join<bool,std.tasks.NoError>(move f).ok() ?? false
+        match move r {
+            .Ok(got) => {
+                let WorkerResult { thread,completion } = move got
+                let frame = h.finish_sample(live,move completion)
+                if sent && done && thread != host { move frame } else { Option<vein_assets.FrameSample>.None }
+            }
+            .Err(_) => Option<vein_assets.FrameSample>.None
+        }
+    }
+    inbox.close_drain(|move _: vein_assets.Job| {})
+    outbox.close_drain(|move _: WorkerResult| {})
+    move result
+}
+fn cpu_worker() -> u8 needs { std.tasks.Tasks,std.sys.Stdio } fails { vein_assets.Failure } {
+    let asset = icon()?
+    let h = vein_assets.Handoff.new()
+    let live = stamp()
+    for t in [0u64,50_000_000u64,100_000_000u64,200_000_000u64] {
+        let .Some(frame) = prepare(mut h,live,asset.sample(t))? else { return 20u8 }
+        let at = if t == 50_000_000u64 { 44u64 } else { 36u64 }
+        let expected = if t == 50_000_000u64 { [128u8,0u8,128u8,128u8] } else if t == 200_000_000u64 { [0u8,0u8,0u8,0u8] } else { [255u8,0u8,0u8,255u8] }
+        if !frame.pixels.pixels[at..at+4u64].eq(expected) { return 21u8 }
+    }
+    if h.request_motion(live,asset.sample(300_000_000u64))? { return 22u8 }
+    std.sys.Stdio.eprintln("PASS actual CPU worker distinct from host; retained normalized source, red/midpoint/loop/end pixels, unchanged finish not rerasterized")
+    0u8
+}
+fn offscreen() -> u8 needs { ui.WindowHost,std.tasks.Tasks,std.sys.Stdio } fails { vein_assets.Failure } {
+    let sh = ui.Window.open(64.0,64.0,"SVG motion fixture",.Dark,ui.SurfaceMode.Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { std.sys.Stdio.eprintln("BLOCKED: Headless Window.open closed; no GPU pixel evidence"); return 10u8 }
+    let size = sh.pixel_size()
+    if size.w != 64u32 || size.h != 64u32 { return 30u8 }
+    let scene = ui.Scene.open<bool>(16u64,64.0,64.0)
+    defer scene.close()
+    scene.auto_confirm = false
+    let model = Model {}
+    // RGB remains opaque for this independent GPU readback oracle; CPU lane
+    // verifies straight-alpha/color blend at half opacity separately.
+    let asset = vein_assets.normalize_motion(source(),[track(.TranslateX,.Linear,0i64,4000i64),track(.Red,.Linear,255000i64,0i64),track(.Blue,.Linear,0i64,255000i64)],100_000_000u64,2u64,.Freeze)?
+    let h = vein_assets.Handoff.new()
+    let live = stamp(); live.w = 64u64; live.h = 64u64
+    let clock = vein_assets.AnimationClock.new(0u64)
+    let empty: [u8;0] = []
+    let n = 64u64*64u64*4u64
+    let px: buf<u8> = std.buf.filled<u8>(n,0u8)
+    for t in [0u64,50_000_000u64,100_000_000u64,200_000_000u64] {
+        let .Some(at) = clock.sample_at(t) else { return 31u8 }
+        let .Some(frame) = prepare(mut h,live,asset.sample(at))? else { return 32u8 }
+        model.image = sh.replace_image(model.image,frame.pixels.pixels.view_of(),live.w,live.h)
+        if model.image.is_none() || model.image.is_external() { return 33u8 }
+        scene.invalidate()
+        let _ = scene.step(model,mut sh,ui.OutlineText {})
+        let _ = sh.flush_offscreen(empty,.Paint,false)
+        if sh.read_pixels(mut std.buf.slice_mut<u8>(mut px,0u64,n)) != n { return 34u8 }
+        let x = if t == 50_000_000u64 { 28u64 } else if t == 200_000_000u64 { 44u64 } else { 12u64 }
+        let i = (12u64*64u64+x)*4u64
+        let r = px[i+2u64]; let g = px[i+1u64]; let b = px[i]
+        let equal = if t == 50_000_000u64 { r >= 126u8 && r <= 130u8 && b >= 126u8 && b <= 130u8 && g <= 2u8 }
+            else if t == 200_000_000u64 { b >= 253u8 && r <= 2u8 && g <= 2u8 }
+            else { r >= 253u8 && b <= 2u8 && g <= 2u8 }
+        if !equal || px[i+3u64] != 255u8 { return 35u8 }
+    }
+    let texture = model.image
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model,mut sh,ui.OutlineText {})
+    let _ = sh.flush_offscreen(empty,.Paint,false)
+    if sh.core.fb.images.len() != 0u64 { return 36u8 }
+    sh.release_image(texture)
+    std.sys.Stdio.eprintln("PASS genuine Headless offscreen readback four timed pose colors/positions, remove image; no display receipt")
+    0u8
+}
+pub fn main() -> u8 {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemStdio, ui.WindowHost } {
+        try { let status = cpu_worker()?; if status != 0u8 { status } else { offscreen()? } } catch { _ => 3u8 }
+    }
+}
