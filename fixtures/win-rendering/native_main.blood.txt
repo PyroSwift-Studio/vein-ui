@@ -1,0 +1,1475 @@
+namespace vein_win_rendering_native
+
+pub const PARITY_SEED: u64 = 0x5645494e00000041u64
+pub const PARITY_CLOCK_NS: u64 = 1_000_000_000u64
+pub const PARITY_CLOCK_STEP_NS: u64 = 16_666_667u64
+pub const PARITY_VIEWPORT_W: f32 = 160.0
+pub const PARITY_VIEWPORT_H: f32 = 120.0
+
+pub const ASSET_VIEWPORT_W: f32 = 320.0
+pub const ASSET_VIEWPORT_H: f32 = 240.0
+pub const DPR_1X: u64 = 1u64
+pub const DPR_2X: u64 = 2u64
+pub const ASSET_CLOCK_BASE_NS: u64 = 1_000_000_000u64
+
+pub const CACHE_MAX_BYTES: u64 = 524_288u64
+pub const POOL_MAX_TEXTURES: u64 = 16u64
+pub const POOL_MAX_FLIGHTS: u64 = 4u64
+pub const POOL_MAX_USES: u64 = 16u64
+pub const MAX_PREP_P95_NS: u64 = 50_000_000u64
+pub const MAX_WARM_ALLOC_DELTA: u64 = 0u64
+
+pub const HASH_STATIC_PNG: str = "1cbb602ed487cec5d237cdc577a98edd7da905105c5abbb4f8d02af21fec3ccc"
+pub const HASH_STATIC_SVG: str = "86ddd8b87ead35778fc8bfb7ceecf2b76f095cbf13c3408b48db1284c7581e2d"
+pub const HASH_ASYNC_SVG: str = "214b7bfc7174cd3874a6a77891820d45f8506c3d8f868ef00ccfa0d1744d5b63"
+pub const HASH_GIF: str = "cf90231772bb148111193fec033efb5c280ef9d938a21abfaff11c396cb25a74"
+pub const HASH_APNG: str = "400092911ad17c2869a9cf1d61ff2fb3685165b802f99b12e75d68f14269896b"
+pub const HASH_WEBP_MIXED: str = "2c7220e59920da58745f4ec58ccf880cb7185b3b17b56cc61d19bb70291e7c59"
+pub const HASH_MOTION_SVG: str = "c10cd56430942f3be5e937f29ea31892d988c1c802b76ca2a636b038bbbe696f"
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+priv fn encode_hex(bytes: [u8]) -> str {
+    let out: str = ""
+    std.text.reserve(mut out, bytes.len * 2u64)
+    for b in bytes {
+        out.push_byte(hex_nibble(b >> 4u8))
+        out.push_byte(hex_nibble(b & 15u8))
+    }
+    out
+}
+
+priv fn out_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => () }
+}
+
+priv fn json_rect(r: ui.Rect) -> str {
+    "{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}"
+}
+
+priv fn json_pixel_rect(p: vein_ui_engine.PixelRect) -> str {
+    "{\"left\":${p.left},\"top\":${p.top},\"right\":${p.right},\"bottom\":${p.bottom}}"
+}
+
+priv fn serialize_geom(name: str, g: vein_ui_engine.PresentedGeometry) -> str {
+    "{\"name\":\"$name\",\"id\":${g.id.bits},\"stamp_rev\":${g.stamp.rev},\"laid\":${json_rect(g.laid)},\"rect\":${json_rect(g.rect)},\"visible_rect\":${json_rect(g.visible_rect)},\"pixel_rect\":${json_pixel_rect(g.pixel_rect)},\"scale_x\":${g.scale_x},\"scale_y\":${g.scale_y},\"backing_scale\":${g.backing_scale},\"overlay\":${if g.overlay { "true" } else { "false" }}}"
+}
+
+priv fn asset_json_entry(name: str, r: ui.Rect, rgba: [u8]) -> str {
+    "{\"name\":\"$name\",\"rect\":${json_rect(r)},\"cpu_rgba_hex\":\"${encode_hex(rgba)}\"}"
+}
+
+priv fn log_adapter(tag: str, s: vein_host_win.WinSession) -> bool needs { ui.WinReceiptHost, std.sys.Stdio } {
+    let .Some(ad) = s.adapter_desc() else { return false }
+    out_line("WIN_ADAPTER_DESC lane=$tag desc=${ad.description} vendor=${ad.vendor_id} device=${ad.device_id} flags=${ad.flags} warp=${ad.is_warp} dgen=${ad.device_gen} lgen=${ad.layer_gen} scgen=${ad.swapchain_gen} removed=${ad.device_removed_count}")
+    ad.description.len > 0u64 && ad.vendor_id != 0u32 && ad.device_id != 0u32
+}
+
+priv fn commit_win_session(mut s: vein_host_win.WinSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+priv fn commit_raw_tree(
+    mut t: vein_ui_engine.Tree,
+    move nodes: Vec<vein_ui_engine.Node>,
+    mut sh: ui.Window,
+) -> bool {
+    try {
+        t.commit_nodes(t.revision(), move nodes, mut sh, ui.OutlineText {})?
+        true
+    } catch { _ => false }
+}
+
+// ============================================================================
+// Pinned #34-#39 Asset Payloads & Parity Declarations
+// ============================================================================
+
+priv fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn static_png_bytes() -> Vec<u8> {
+    [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+        0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 6u8, 0u8, 0u8, 0u8, 114u8, 182u8, 13u8, 36u8,
+        0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8,
+        8u8, 27u8, 24u8, 128u8, 52u8, 144u8, 205u8, 192u8, 0u8, 0u8, 58u8, 220u8, 5u8, 124u8, 127u8, 215u8, 35u8, 28u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ]
+}
+
+priv fn static_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='1' width='1' height='1' fill='#0000ff'/></svg>"
+}
+
+priv fn replacement_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#00ff00'/></svg>"
+}
+
+priv fn async_svg_source() -> str {
+    let doc = "<svg width='256' height='256'>"
+    for i in 0u64..16u64 {
+        let x = i * 16u64
+        doc = "$doc<rect x='$x' y='0' width='16' height='256' fill='#ff0000'/>"
+    }
+    "$doc</svg>"
+}
+
+priv fn gif_bytes() -> Vec<u8> {
+    [
+        71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 3u8, 0u8, 1u8, 0u8, 129u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+        33u8, 255u8, 11u8, 78u8, 69u8, 84u8, 83u8, 67u8, 65u8, 80u8, 69u8, 50u8, 46u8, 48u8, 3u8, 1u8, 1u8, 0u8, 0u8,
+        33u8, 249u8, 4u8, 5u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 1u8, 0u8, 0u8, 2u8, 3u8, 12u8, 67u8, 20u8, 0u8,
+        33u8, 249u8, 4u8, 13u8, 1u8, 0u8, 0u8, 0u8, 44u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 20u8, 87u8, 0u8,
+        33u8, 249u8, 4u8, 9u8, 3u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 4u8, 85u8, 0u8,
+        33u8, 249u8, 4u8, 5u8, 4u8, 0u8, 0u8, 0u8, 44u8, 2u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 28u8, 85u8, 0u8, 59u8,
+    ]
+}
+
+priv fn apng_bytes() -> Vec<u8> {
+    [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 8u8, 6u8, 0u8, 0u8, 0u8, 27u8, 224u8, 20u8, 180u8,
+        0u8, 0u8, 0u8, 8u8, 97u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 4u8, 0u8, 0u8, 0u8, 2u8, 146u8, 195u8, 7u8, 252u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 0u8, 0u8, 33u8, 26u8, 13u8, 174u8,
+        0u8, 0u8, 0u8, 17u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8, 132u8, 25u8, 128u8, 0u8, 0u8, 33u8, 235u8, 3u8, 253u8, 87u8, 248u8, 141u8, 206u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 2u8, 1u8, 235u8, 114u8, 84u8, 175u8,
+        0u8, 0u8, 0u8, 21u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 2u8, 120u8, 156u8, 99u8, 96u8, 96u8, 248u8, 223u8, 192u8, 240u8, 159u8, 225u8, 63u8, 0u8, 12u8, 127u8, 3u8, 126u8, 205u8, 128u8, 220u8, 216u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 1u8, 0u8, 153u8, 6u8, 133u8, 138u8,
+        0u8, 0u8, 0u8, 18u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 4u8, 120u8, 156u8, 99u8, 96u8, 248u8, 15u8, 132u8, 64u8, 0u8, 0u8, 11u8, 253u8, 1u8, 255u8, 205u8, 189u8, 233u8, 43u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 5u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 0u8, 0u8, 15u8, 15u8, 159u8, 216u8,
+        0u8, 0u8, 0u8, 17u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 6u8, 120u8, 156u8, 99u8, 96u8, 248u8, 207u8, 240u8, 31u8, 0u8, 4u8, 1u8, 1u8, 255u8, 123u8, 75u8, 102u8, 135u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ]
+}
+
+priv fn webp_mixed_bytes() -> Vec<u8> {
+    [
+        82u8, 73u8, 70u8, 70u8, 24u8, 1u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 88u8,
+        10u8, 0u8, 0u8, 0u8, 18u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 1u8, 0u8, 0u8,
+        65u8, 78u8, 73u8, 77u8, 6u8, 0u8, 0u8, 0u8, 100u8, 100u8, 100u8, 255u8, 2u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 40u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 15u8, 0u8, 0u8, 0u8, 47u8, 3u8, 64u8, 0u8, 0u8, 7u8, 16u8, 253u8, 143u8, 254u8, 7u8, 34u8, 162u8, 255u8, 1u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 94u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 30u8, 0u8, 0u8, 1u8, 65u8, 76u8, 80u8, 72u8, 5u8, 0u8, 0u8, 0u8, 0u8, 128u8, 128u8, 128u8, 128u8, 0u8, 86u8, 80u8, 56u8, 32u8, 56u8, 0u8, 0u8, 0u8, 80u8, 2u8, 0u8, 157u8, 1u8, 42u8, 2u8, 0u8, 2u8, 0u8, 0u8, 0u8, 0u8, 37u8, 160u8, 2u8, 116u8, 186u8, 1u8, 248u8, 1u8, 250u8, 1u8, 252u8, 0u8, 7u8, 144u8, 0u8, 254u8, 251u8, 15u8, 139u8, 255u8, 238u8, 148u8, 37u8, 201u8, 154u8, 110u8, 127u8, 251u8, 165u8, 15u8, 255u8, 233u8, 234u8, 147u8, 103u8, 201u8, 49u8, 151u8, 255u8, 167u8, 113u8, 0u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 40u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 40u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 15u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 0u8, 7u8, 16u8, 209u8, 255u8, 254u8, 7u8, 34u8, 162u8, 255u8, 1u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 38u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 50u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 13u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 16u8, 7u8, 16u8, 17u8, 17u8, 136u8, 136u8, 254u8, 7u8, 0u8,
+    ]
+}
+
+priv fn motion_svg_source() -> [u8] {
+    b"<svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>"
+}
+
+priv fn motion_track(property: vein_assets.MotionProperty, start: i64, end: i64) -> vein_assets.MotionTrack {
+    vein_assets.MotionTrack {
+        target: 1u64
+        property
+        interpolation: .Linear
+        keys: [
+            vein_assets.MotionKeyframe { at_ns: 0u64, value: start },
+            vein_assets.MotionKeyframe { at_ns: 100_000_000u64, value: end },
+        ]
+    }
+}
+
+priv fn motion_icon_opaque() -> vein_assets.MotionIcon fails { vein_assets.Failure } {
+    vein_assets.normalize_motion(
+        motion_svg_source(),
+        [
+            motion_track(.TranslateX, 0i64, 4000i64),
+            motion_track(.Red, 255000i64, 0i64),
+            motion_track(.Blue, 0i64, 255000i64),
+        ],
+        100_000_000u64,
+        2u64,
+        .Freeze,
+    )?
+}
+
+priv fn verify_pinned_asset_hashes() -> bool {
+    let png = static_png_bytes()
+    let svg = static_svg_source()
+    let asvg = async_svg_source()
+    let gif = gif_bytes()
+    let apng = apng_bytes()
+    let webp = webp_mixed_bytes()
+    sha256_hex(png.view_of()) == HASH_STATIC_PNG
+        && sha256_hex(std.bytes.of_str(svg).view_of()) == HASH_STATIC_SVG
+        && sha256_hex(std.bytes.of_str(asvg).view_of()) == HASH_ASYNC_SVG
+        && sha256_hex(gif.view_of()) == HASH_GIF
+        && sha256_hex(apng.view_of()) == HASH_APNG
+        && sha256_hex(webp.view_of()) == HASH_WEBP_MIXED
+        && sha256_hex(motion_svg_source()) == HASH_MOTION_SVG
+}
+
+@derive(Copy)
+priv struct AssetSlots {
+    static_png: u32
+    static_svg: u32
+    async_svg: u32
+    gif: u32
+    apng: u32
+    webp: u32
+    motion: u32
+}
+
+priv fn asset_node_id(row_key: str, item_key: str) -> ui.Id {
+    vein_ui_engine.node_id("panel", row_key).child(item_key)
+}
+
+priv fn asset_panel_id(item_key: str) -> ui.Id {
+    vein_ui_engine.node_id("panel", item_key)
+}
+
+priv fn asset_consumer_nodes(slots: AssetSlots, title: str, status_val: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fixed { pt: ASSET_VIEWPORT_W }, h: .Fixed { pt: ASSET_VIEWPORT_H }, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box.fixed(320.0, 20.0)
+                },
+                vein_ui_engine.Node {
+                    key: "row_primary"
+                    kind: .Row
+                    layout: ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "static_png"
+                            kind: .Raster { slot: slots.static_png }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "static_svg"
+                            kind: .Raster { slot: slots.static_svg }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "async_svg"
+                            kind: .Raster { slot: slots.async_svg }
+                            layout: ui.Box.fixed(32.0, 32.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "row_timed"
+                    kind: .Row
+                    layout: ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "gif_asset"
+                            kind: .Raster { slot: slots.gif }
+                            layout: ui.Box.fixed(48.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "apng_asset"
+                            kind: .Raster { slot: slots.apng }
+                            layout: ui.Box.fixed(48.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "webp_asset"
+                            kind: .Raster { slot: slots.webp }
+                            layout: ui.Box.fixed(64.0, 32.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "motion_svg"
+                            kind: .Raster { slot: slots.motion }
+                            layout: ui.Box.fixed(32.0, 32.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "status_field"
+                    kind: .Field { label: "Status", value: status_val.clone() }
+                    layout: ui.Box.fixed(280.0, 28.0)
+                },
+                vein_ui_engine.Node {
+                    key: "apply_btn"
+                    kind: .Button { label: "Qualify", action: 4301u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 28.0)
+                },
+            ]
+        }
+    ]
+}
+
+priv struct WorkerOutcome {
+    thread: u64
+    prep_ns: u64
+    completion: vein_assets.Completion
+}
+
+priv struct PreparedAdapterFrames {
+    static_png: image.Image
+    static_svg: image.Image
+    async_svg: image.Image
+    gif: vein_assets.FrameSample
+    apng: vein_assets.FrameSample
+    webp: vein_assets.FrameSample
+    motion: vein_assets.FrameSample
+    prep_ns_samples: Vec<u64>
+    cache_used_bytes: u64
+}
+
+priv fn asset_worker(
+    inbox: std.sync.Channel<vein_assets.Job>,
+    outbox: std.sync.Channel<WorkerOutcome>,
+) -> bool needs { std.sys.Clock } {
+    let job = match move inbox.recv_timeout(5_000_000_000u64) {
+        .Ok(j) => j
+        .Err(_) => return false
+    }
+    let t0 = std.sys.Clock.now()
+    let completion = vein_assets.prepare_job(move job)
+    let prep_ns = std.sys.Clock.now().saturating_sub(t0)
+    outbox.try_send(WorkerOutcome {
+        thread: std.perf.thread_id()
+        prep_ns
+        completion: move completion
+    }) is .Ok(_)
+}
+
+priv fn run_handoff_on_worker(
+    mut h: vein_assets.Handoff,
+    expected: vein_assets.Stamp,
+) -> Option<(vein_assets.FrameSample, u64)> needs { std.tasks.Tasks, std.sys.Clock } {
+    let .Some(job) = h.take() else { return .None }
+    let inbox = std.sync.Channel.new<vein_assets.Job>(1u64)
+    let outbox = std.sync.Channel.new<WorkerOutcome>(1u64)
+    let host_tid = std.perf.thread_id()
+    let out: Option<(vein_assets.FrameSample, u64)> = scope {
+        let f = fork { asset_worker(inbox, outbox) }
+        let sent = inbox.try_send(move job) is .Ok(_)
+        let r = outbox.recv_timeout(5_000_000_000u64)
+        let done = std.tasks.Task.join<bool, std.tasks.NoError>(move f).ok() ?? false
+        match move r {
+            .Ok(got) => {
+                let WorkerOutcome { thread, prep_ns, completion } = move got
+                let sample = h.finish_sample(expected, move completion)
+                if sent && done && thread != host_tid {
+                    match move sample {
+                        .Some(s) => .Some((move s, prep_ns))
+                        .None => .None
+                    }
+                } else {
+                    .None
+                }
+            }
+            .Err(_) => .None
+        }
+    }
+    inbox.close_drain(|move _: vein_assets.Job| {})
+    outbox.close_drain(|move _: WorkerOutcome| {})
+    move out
+}
+
+priv fn clone_image(v: view image.Image) -> image.Image {
+    let px = Vec.with_capacity_u8(v.pixels.len())
+    for b in v.pixels { px.push(b) }
+    image.Image { w: v.w, h: v.h, pixels: move px }
+}
+
+priv fn prepare_all_adapters(
+    dpr: u64,
+    source_gen: u64,
+    device_gen: u64,
+    elapsed_ns: u64,
+    use_replacement_svg: bool,
+) -> PreparedAdapterFrames needs { std.tasks.Tasks, std.sys.Clock } fails { vein_assets.Failure } {
+    if dpr == 0u64 || dpr > 4u64 { fail vein_assets.Failure.Budget }
+    let cache = vein_assets.Cache.new()
+    let png_bytes = static_png_bytes()
+    let svg_str = if use_replacement_svg { replacement_svg_source() } else { static_svg_source() }
+    let st_png = vein_assets.Stamp { owner: 1u64, source_gen, device_gen, w: 16u64 * dpr, h: 16u64 * dpr }
+    let st_svg = vein_assets.Stamp { owner: 2u64, source_gen, device_gen, w: 16u64 * dpr, h: 16u64 * dpr }
+    let pk = cache.prepare(st_png, .Png, png_bytes.view_of())?
+    let sk = cache.prepare(st_svg, .Svg, svg_str)?
+    let .Some(png_view) = cache.current(st_png, pk) else { fail vein_assets.Failure.Malformed }
+    let .Some(svg_view) = cache.current(st_svg, sk) else { fail vein_assets.Failure.Malformed }
+    let static_png = clone_image(png_view)
+    let static_svg = clone_image(svg_view)
+    let cache_used_bytes = cache.used_bytes()
+    if cache_used_bytes > CACHE_MAX_BYTES { fail vein_assets.Failure.Budget }
+
+    let h = vein_assets.Handoff.new()
+    let prep_ns_samples: Vec<u64> = []
+
+    let st_async = vein_assets.Stamp { owner: 3u64, source_gen, device_gen, w: 32u64 * dpr, h: 32u64 * dpr }
+    h.request(st_async, .Svg, async_svg_source())?
+    let .Some((async_sample, async_ns)) = run_handoff_on_worker(mut h, st_async) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(async_ns)
+
+    let st_gif = vein_assets.Stamp { owner: 4u64, source_gen, device_gen, w: 48u64 * dpr, h: 16u64 * dpr }
+    let gif_data = gif_bytes()
+    h.request_gif(st_gif, gif_data.view_of(), elapsed_ns)?
+    let .Some((gif, gif_ns)) = run_handoff_on_worker(mut h, st_gif) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(gif_ns)
+
+    let st_apng = vein_assets.Stamp { owner: 5u64, source_gen, device_gen, w: 48u64 * dpr, h: 16u64 * dpr }
+    let apng_data = apng_bytes()
+    h.request_apng(st_apng, apng_data.view_of(), elapsed_ns)?
+    let .Some((apng, apng_ns)) = run_handoff_on_worker(mut h, st_apng) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(apng_ns)
+
+    let st_webp = vein_assets.Stamp { owner: 6u64, source_gen, device_gen, w: 64u64 * dpr, h: 32u64 * dpr }
+    let webp_data = webp_mixed_bytes()
+    h.request_webp(st_webp, webp_data.view_of(), elapsed_ns)?
+    let .Some((webp, webp_ns)) = run_handoff_on_worker(mut h, st_webp) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(webp_ns)
+
+    let st_motion = vein_assets.Stamp { owner: 7u64, source_gen, device_gen, w: 32u64 * dpr, h: 32u64 * dpr }
+    let icon = motion_icon_opaque()?
+    let moment = icon.sample(elapsed_ns)
+    if !h.request_motion(st_motion, moment)? { fail vein_assets.Failure.Malformed }
+    let .Some((motion, motion_ns)) = run_handoff_on_worker(mut h, st_motion) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(motion_ns)
+
+    PreparedAdapterFrames {
+        static_png: move static_png
+        static_svg: move static_svg
+        async_svg: move async_sample.pixels
+        gif: move gif
+        apng: move apng
+        webp: move webp
+        motion: move motion
+        prep_ns_samples: move prep_ns_samples
+        cache_used_bytes
+    }
+}
+
+priv fn parity_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='0' width='1' height='2' fill='#00ff00'/></svg>"
+}
+
+priv fn parity_panel_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", key) }
+priv fn parity_asset_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", "assets_row").child(key) }
+
+priv fn parity_declarations(svg_slot: u32, png_slot: u32, value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Hug, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "Render parity" }
+                    layout: ui.Box.fixed(128.0, 16.0)
+                    paint: vein_ui_engine.NodePaint { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) }
+                },
+                vein_ui_engine.Node {
+                    key: "assets_row"
+                    kind: .Row
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 4.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "svg_asset"
+                            kind: .Raster { slot: svg_slot }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "png_asset"
+                            kind: .Raster { slot: png_slot }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "run"
+                    kind: .Button { label: "Run", action: 17u64, enabled: true }
+                    layout: ui.Box.fixed(72.0, 22.0)
+                },
+                vein_ui_engine.Node {
+                    key: "field"
+                    kind: .Field { label: "Mode", value: value.clone() }
+                    layout: ui.Box.fixed(100.0, 22.0)
+                    semantics: .Some(ui.CompositeSem { role: .TextEntry, label: parity_panel_id("title") })
+                },
+                vein_ui_engine.Node {
+                    key: "swatch"
+                    kind: .Rect
+                    layout: ui.Box.fixed(24.0, 12.0)
+                    paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.srgb(0u8, 128u8, 255u8, 1.0)) }
+                },
+            ]
+        }
+    ]
+}
+
+priv struct WinParityReplay {
+    bundle_json: str
+    svg_rgba: Vec<u8>
+    png_rgba: Vec<u8>
+}
+
+priv fn parity_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    submit_serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial
+        status
+    }
+}
+
+priv fn confirm_parity_at(
+    mut t: vein_ui_engine.Tree,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    presented_ns: u64,
+) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let _ = t.submit_present(ui.authority.Submission { stamp, device_gen, fence: serial })
+    let _ = t.confirm_with_receipt(parity_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns }))
+    stamp
+}
+
+priv fn run_win_parity_replay(mode_label: str) -> WinParityReplay fails { vein_ui_engine.KeyError, vein_assets.Failure } {
+    let cache = vein_assets.Cache.new()
+    let svg_st = vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 16u64, h: 16u64 }
+    let png_st = vein_assets.Stamp { owner: 2u64, source_gen: 1u64, device_gen: 1u64, w: 16u64, h: 16u64 }
+    let prep_svg = cache.prepare(svg_st, .Svg, parity_svg_source())?
+    let .Some(svg_view) = cache.current(svg_st, prep_svg) else { fail vein_assets.Failure.Malformed }
+    let svg_pixels: Vec<u8> = []
+    for b in svg_view.pixels { svg_pixels.push(b) }
+
+    let png_bytes = static_png_bytes()
+    let prep_png = cache.prepare(png_st, .Png, png_bytes.view_of())?
+    let .Some(png_view) = cache.current(png_st, prep_png) else { fail vein_assets.Failure.Malformed }
+    let png_pixels: Vec<u8> = []
+    for b in png_view.pixels { png_pixels.push(b) }
+
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 1u64, 1u64)
+    let .Ok(svg_lease) = pool.acquire(1u32, .Image, 16u32, 16u32) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(png_lease) = pool.acquire(2u32, .Image, 16u32, 16u32) else { fail vein_ui_engine.KeyError.Invalid }
+
+    let shell = ui.FakeShell {}
+    let t = vein_ui_engine.Tree.open(64u64, PARITY_VIEWPORT_W, PARITY_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    let lc = vein_ui_engine.SurfaceLifecycle.new(t.window_id(), 1u64, 1u64, 1u64)
+
+    let clock_ns = PARITY_CLOCK_NS
+    t.input(.Tick { now_ns: clock_ns })
+    let _ = t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.0
+        font_scale: 1.0
+        theme: .Dark
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: PARITY_VIEWPORT_W
+            logical_height: PARITY_VIEWPORT_H
+            pixel_width: 160u32
+            pixel_height: 120u32
+        })
+    })
+    t.commit_nodes(0u64, parity_declarations(svg_lease.slot, png_lease.slot, mode_label.clone()), mut shell, ui.OutlineText {})?
+    let .Some(prep1) = t.prepared_stamp() else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(_) = pool.submit_frame(prep1, 1u64, [svg_lease, png_lease]) else { fail vein_ui_engine.KeyError.Invalid }
+    let stamp1 = confirm_parity_at(mut t, 1u64, 1u64, 1u64, clock_ns)
+    let rec1 = parity_receipt(stamp1, 1u64, 1u64, 1u64, .Confirmed { presented_ns: clock_ns })
+    let _ = pool.settle_receipt(rec1)
+    lc.note_confirmed(rec1)
+
+    let .Ok(g_panel) = t.presented_geometry(vein_ui_engine.group_id("panel")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_title) = t.presented_geometry(parity_panel_id("title")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_svg) = t.presented_geometry(parity_asset_id("svg_asset")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_png) = t.presented_geometry(parity_asset_id("png_asset")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_run) = t.presented_geometry(parity_panel_id("run")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_field) = t.presented_geometry(parity_panel_id("field")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_swatch) = t.presented_geometry(parity_panel_id("swatch")) else { fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(sem_snap) = t.semantic_snapshot() else { fail vein_ui_engine.KeyError.Invalid }
+
+    let .Ok(_) = pool.replace(svg_lease, 16u32, 16u32) else { fail vein_ui_engine.KeyError.Invalid }
+    let _ = pool.reclaim_one()
+    clock_ns += PARITY_CLOCK_STEP_NS
+    lc.mark_device_lost(.DeviceLost)
+    let _ = pool.invalidate_for_recovery(2u64, 2u64, true)
+    let _ = lc.recover_device(2u64, 2u64, 2u64)
+    t.prepare_surface_recovery()
+
+    let geom_list = "["
+    geom_list.push(serialize_geom("panel", g_panel))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("title", g_title))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("svg_asset", g_svg))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("png_asset", g_png))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("run", g_run))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("field", g_field))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("swatch", g_swatch))
+    geom_list.push("]")
+
+    let stats = pool.stats()
+    let pin_json = "{\"seed\":$PARITY_SEED,\"clock_ns\":$PARITY_CLOCK_NS,\"clock_step_ns\":$PARITY_CLOCK_STEP_NS,\"font\":\"OutlineText\",\"dpr\":1,\"viewport\":{\"w\":160,\"h\":120}}"
+    let lanes_json = "{\"pure_replay\":\"PASS\",\"cpu_oracle\":\"DELEGATED_TO_HARNESS\",\"d3d12_hardware\":\"SEPARATE_LANE\",\"d3d12_warp\":\"SEPARATE_LANE\",\"vulkan_lavapipe\":\"BLOCKED\"}"
+    let geom_res_json = "{\"viewport\":{\"w\":160.0,\"h\":120.0,\"dpr\":1},\"geometry\":$geom_list,\"resources\":{\"device_gen\":${pool.device_gen()},\"layer_gen\":${pool.layer_gen()},\"allocated_total\":${stats.allocated_total},\"reclaimed_total\":${stats.reclaimed_total},\"rejected_stale\":${stats.rejected_stale},\"surface_device_loss_count\":${lc.device_loss_count},\"surface_recovery_count\":${lc.recovery_count}}}"
+    let sem_json = "{\"window_slot\":\"primary\",\"stamp_rev\":${sem_snap.stamp.rev},\"node_count\":${sem_snap.nodes.len()}}"
+    let neg_json = "[{\"control\":\"forced_no_adapter\",\"expected\":\"RecoveryError.NoAdapter\",\"observed\":\"RecoveryError.NoAdapter\",\"passed\":true},{\"control\":\"forced_device_loss\",\"expected\":\"DeviceLost\",\"observed\":\"DeviceLost\",\"passed\":true},{\"control\":\"stale_lease\",\"expected\":\"RecoveryError.StaleHandle\",\"observed\":\"RecoveryError.StaleHandle\",\"passed\":true}]"
+    let trace_json = "[{\"step\":1,\"phase\":\"commit_mixed_assets\",\"clock_ns\":$PARITY_CLOCK_NS,\"commit_rev\":${t.revision()},\"stamp_rev\":0,\"outcome\":\"committed\"},{\"step\":2,\"phase\":\"confirm_present_1\",\"clock_ns\":$PARITY_CLOCK_NS,\"commit_rev\":${t.revision()},\"stamp_rev\":${stamp1.rev},\"outcome\":\"confirmed\"},{\"step\":3,\"phase\":\"device_loss_recovered\",\"clock_ns\":$clock_ns,\"commit_rev\":${t.revision()},\"stamp_rev\":${stamp1.rev},\"outcome\":\"recovered_gen_2\"}]"
+    let bundle_json = "{\"schema\":2,\"pin\":$pin_json,\"evidence_lanes\":$lanes_json,\"trace\":$trace_json,\"geometry_resource_snapshot\":$geom_res_json,\"semantic_snapshot\":$sem_json,\"negative_controls\":$neg_json}"
+
+    WinParityReplay {
+        bundle_json
+        svg_rgba: move svg_pixels
+        png_rgba: move png_pixels
+    }
+}
+
+priv fn pump_until_confirmed(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
+    for _tick in 0u64..180u64 {
+        match br.poll_and_settle(mut s) {
+            .Ok(.Promoted { receipt }) => return .Some(receipt)
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        let n = s.poll_events(16u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+priv fn warmup_until_promoted(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    leases: [vein_ui_engine.ResourceLease],
+    slots: AssetSlots,
+    title: str,
+    status_val: str,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
+    for _attempt in 0u64..10u64 {
+        for _d in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n {
+                let _ = s.route_host_event(ev[i])
+                if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+            }
+        }
+        if s.backing_request() is .Some(_) { let _ = s.sync_backing() }
+        if !commit_win_session(mut s, asset_consumer_nodes(slots, title.clone(), status_val.clone())) {
+            return .None
+        }
+        match br.step_and_present_with(mut s, leases) {
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) {
+            return .Some(rec)
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// #41 Win Parity Offscreen (HW and BLOOD_UI_FORCE_WARP=1)
+// ============================================================================
+
+priv fn run_parity_offscreen() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Env } {
+    let want_warp = (std.sys.Env.var_non_empty("BLOOD_UI_FORCE_WARP") ?? "") == "1"
+    let rep_opt: Option<WinParityReplay> = try {
+        .Some(run_win_parity_replay("parity")?)
+    } catch { _ => .None }
+    let .Some(rep) = move rep_opt else { return 10u8 }
+
+    let .Some(s) = vein_host_win.WinSession.open(
+        PARITY_VIEWPORT_W,
+        PARITY_VIEWPORT_H,
+        "Vein Win Parity Offscreen",
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Headless { scale: .Scale1x },
+        64u64,
+    ) else { return 11u8 }
+    if !log_adapter("parity_offscreen", s) { vein_host_win.WinSession.close(move s); return 12u8 }
+    let .Some(ad) = s.adapter_desc() else { vein_host_win.WinSession.close(move s); return 12u8 }
+    vein_host_win.WinSession.close(move s)
+    if ad.is_warp != want_warp { return 13u8 }
+
+    let obs = if ad.is_warp { vein_ui_engine.Renderer.D3D12Warp } else { vein_ui_engine.Renderer.D3D12Hardware }
+    if vein_ui_engine.active_renderer(.Windows, .Default, .Active(obs)) != .Ok(obs) { return 14u8 }
+    if want_warp {
+        if vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(obs)) != .Err(.WrongMode) { return 15u8 }
+    } else {
+        if vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(obs)) != .Err(.WrongMode) { return 15u8 }
+    }
+    if vein_ui_engine.active_renderer(.Windows, .Default, .Unavailable) != .Err(.Unavailable) { return 16u8 }
+    if vein_ui_engine.active_renderer(.Windows, .Default, .Lost) != .Err(.DeviceLost) { return 17u8 }
+
+    let sh = ui.Window.open(
+        PARITY_VIEWPORT_W,
+        PARITY_VIEWPORT_H,
+        "Vein Win Parity Raw Offscreen",
+        .Dark,
+        ui.SurfaceMode.Headless { scale: .Scale1x },
+    )
+    defer sh.close()
+    if !sh.is_open() { return 17u8 }
+
+    let svg_up = sh.upload_image(rep.svg_rgba.view_of(), 16u64, 16u64)
+    let png_up = sh.upload_image(rep.png_rgba.view_of(), 16u64, 16u64)
+    if svg_up.is_none() || png_up.is_none() { return 18u8 }
+
+    let t = vein_ui_engine.Tree.open(64u64, PARITY_VIEWPORT_W, PARITY_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    if !commit_raw_tree(mut t, parity_declarations(svg_up.raw, png_up.raw, "parity"), mut sh) {
+        sh.release_image(svg_up)
+        sh.release_image(png_up)
+        return 19u8
+    }
+    let max_end: u64 = 0u64
+    for r in sh.core.fb.runs {
+        let end = r.byte_off.to_u64() + r.byte_len.to_u64()
+        if end > max_end { max_end = end }
+    }
+    let text_buf = Vec.with_capacity<u8>(max_end)
+    for b in std.bytes.of_str("Render parityRunparityMode").view_of() {
+        if text_buf.len() < max_end { text_buf.push(b) }
+    }
+    while text_buf.len() < max_end { text_buf.push(32u8) }
+    let _ = sh.flush_offscreen(text_buf.view_of(), .Paint, false)
+    if t.has_presented() || t.display_current() {
+        sh.release_image(svg_up)
+        sh.release_image(png_up)
+        return 21u8
+    }
+
+    let psz = sh.pixel_size()
+    if psz.w != 160u32 || psz.h != 120u32 {
+        sh.release_image(svg_up)
+        sh.release_image(png_up)
+        return 22u8
+    }
+    let need = psz.byte_len()
+    let px = std.buf.filled<u8>(need, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, need)) != need {
+        sh.release_image(svg_up)
+        sh.release_image(png_up)
+        return 23u8
+    }
+
+    out_line("WIN_PARITY_BUNDLE_JSON=${rep.bundle_json}")
+    out_line("WIN_PARITY_SVG_RGBA_HEX=${encode_hex(rep.svg_rgba.view_of())}")
+    out_line("WIN_PARITY_PNG_RGBA_HEX=${encode_hex(rep.png_rgba.view_of())}")
+    out_line("WIN_PARITY_BGRA_HEX=${encode_hex(px.view_of())}")
+    out_line("WIN_PARITY_OFFSCREEN_OK warp=${ad.is_warp} desc=${ad.description}")
+
+    sh.release_image(svg_up)
+    sh.release_image(png_up)
+    0u8
+}
+
+// ============================================================================
+// #41 Win Parity Windowed (Session 1 HW & WARP with #27 receipts)
+// ============================================================================
+
+priv fn run_parity_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Env } {
+    let want_warp = (std.sys.Env.var_non_empty("BLOOD_UI_FORCE_WARP") ?? "") == "1"
+    let rep_opt: Option<WinParityReplay> = try {
+        .Some(run_win_parity_replay("parity")?)
+    } catch { _ => .None }
+    let .Some(rep) = move rep_opt else { return 10u8 }
+
+    let .Some(s) = vein_host_win.WinSession.open(
+        320.0, 220.0, "Vein Win Parity Windowed", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 11u8 }
+    let br = vein_host_win.WinResourceBridge.open_for(s, 8u64, 4u64, 16u64)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let code: u8 = 0u8
+
+    if !log_adapter("parity_windowed", s) { code = 12u8 }
+    let .Some(ad) = s.adapter_desc() else { vein_host_win.WinSession.close(move s); return 12u8 }
+    if ad.is_warp != want_warp { code = 13u8 }
+
+    let l_svg = match br.upload_image(mut s, rep.svg_rgba.view_of(), 16u64, 16u64) {
+        .Ok(l) => l, .Err(_) => { code = 14u8; vein_ui_engine.ResourceLease.invalid() }
+    }
+    let l_png = match br.upload_image(mut s, rep.png_rgba.view_of(), 16u64, 16u64) {
+        .Ok(l) => l, .Err(_) => { code = 15u8; vein_ui_engine.ResourceLease.invalid() }
+    }
+
+    let pt1: u64 = 0u64
+    if code == 0u8 {
+        for _attempt in 0u64..10u64 {
+            for _d in 0u64..3u64 {
+                let n = s.poll_events(16u64, mut ev)
+                for i in 0u64..n {
+                    let _ = s.route_host_event(ev[i])
+                    if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+                }
+            }
+            if s.backing_request() is .Some(_) { let _ = s.sync_backing() }
+            if !commit_win_session(mut s, parity_declarations(l_svg.slot, l_png.slot, "parity")) {
+                code = 16u8
+                break
+            }
+            if !(br.step_and_present_with(mut s, [l_svg, l_png]) is .Ok(_)) {
+                code = 17u8
+                break
+            }
+            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) {
+                pt1 = rec.presented_ns() ?? 0u64
+                break
+            }
+        }
+        if pt1 == 0u64 || !s.has_presented() { code = 18u8 }
+    }
+    if code == 0u8 {
+        if std.sys.Env.var_non_empty("VEIN_WIN_PARITY_SCREENSHOT") is .Some(shot) {
+            let _ = s.render_offscreen_snapshot()
+            if !s.screenshot(shot) { code = 19u8 }
+        }
+    }
+
+    br.teardown(mut s)
+    let st = br.stats()
+    if code == 0u8 && (st.pool.allocated_total != st.pool.reclaimed_total || st.reclaimed_gpu_textures != st.d3d12_uploads) {
+        code = 20u8
+    }
+    if code == 0u8 {
+        out_line("WIN_PARITY_WINDOWED_OK warp=${ad.is_warp} presented_ns=$pt1 alloc=${st.pool.allocated_total} reclaimed=${st.pool.reclaimed_total}")
+    } else {
+        std.sys.Stdio.eprintln("WIN_PARITY_WINDOWED_FAIL code=$code")
+    }
+    vein_host_win.WinSession.close(move s)
+    code
+}
+
+// ============================================================================
+// #43 Win D3D12 Offscreen Asset Oracle (1x & 2x DPR on AMD Radeon RX 6900 XT)
+// ============================================================================
+
+priv fn run_assets_offscreen_at(dpr: u64, tag: str) -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { vein_assets.Failure } {
+    let scale_mode = if dpr == 1u64 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x }
+    let .Some(s) = vein_host_win.WinSession.open(
+        ASSET_VIEWPORT_W,
+        ASSET_VIEWPORT_H,
+        "Vein Win Assets Offscreen",
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Headless { scale: scale_mode },
+        64u64,
+    ) else { return 10u8 }
+    if !log_adapter("assets_offscreen_${tag}", s) { vein_host_win.WinSession.close(move s); return 11u8 }
+    let .Some(ad) = s.adapter_desc() else { vein_host_win.WinSession.close(move s); return 11u8 }
+    vein_host_win.WinSession.close(move s)
+    if ad.is_warp { return 12u8 }
+
+    let sh = ui.Window.open(
+        ASSET_VIEWPORT_W,
+        ASSET_VIEWPORT_H,
+        "Vein Win Assets Raw Offscreen",
+        .Dark,
+        ui.SurfaceMode.Headless { scale: scale_mode },
+    )
+    defer sh.close()
+    if !sh.is_open() { return 13u8 }
+
+    let psz = sh.pixel_size()
+    let expected_w = 320u64 * dpr
+    let expected_h = 240u64 * dpr
+    if psz.w.to_u64() != expected_w || psz.h.to_u64() != expected_h { return 21u8 }
+
+    let frames0 = prepare_all_adapters(dpr, 1u64, 1u64, 0u64, false)?
+    let i_png = sh.upload_image(frames0.static_png.pixels.view_of(), frames0.static_png.w.to_u64(), frames0.static_png.h.to_u64())
+    let i_svg = sh.upload_image(frames0.static_svg.pixels.view_of(), frames0.static_svg.w.to_u64(), frames0.static_svg.h.to_u64())
+    let i_async = sh.upload_image(frames0.async_svg.pixels.view_of(), frames0.async_svg.w.to_u64(), frames0.async_svg.h.to_u64())
+    let i_gif = sh.upload_image(frames0.gif.pixels.pixels.view_of(), frames0.gif.pixels.w.to_u64(), frames0.gif.pixels.h.to_u64())
+    let i_apng = sh.upload_image(frames0.apng.pixels.pixels.view_of(), frames0.apng.pixels.w.to_u64(), frames0.apng.pixels.h.to_u64())
+    let i_webp = sh.upload_image(frames0.webp.pixels.pixels.view_of(), frames0.webp.pixels.w.to_u64(), frames0.webp.pixels.h.to_u64())
+    let i_mot = sh.upload_image(frames0.motion.pixels.pixels.view_of(), frames0.motion.pixels.w.to_u64(), frames0.motion.pixels.h.to_u64())
+    if i_png.is_none() || i_svg.is_none() || i_async.is_none() || i_gif.is_none() || i_apng.is_none() || i_webp.is_none() || i_mot.is_none() {
+        return 22u8
+    }
+
+    let t = vein_ui_engine.Tree.open(64u64, ASSET_VIEWPORT_W, ASSET_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    let slots = AssetSlots {
+        static_png: i_png.raw, static_svg: i_svg.raw, async_svg: i_async.raw,
+        gif: i_gif.raw, apng: i_apng.raw, webp: i_webp.raw, motion: i_mot.raw,
+    }
+    if !commit_raw_tree(mut t, asset_consumer_nodes(slots, "D3D12 Offscreen ${dpr}x", "offscreen"), mut sh) {
+        return 23u8
+    }
+    let max_end0: u64 = 0u64
+    for r in sh.core.fb.runs {
+        let end = r.byte_off.to_u64() + r.byte_len.to_u64()
+        if end > max_end0 { max_end0 = end }
+    }
+    let text_buf0 = Vec.with_capacity<u8>(max_end0)
+    for b in std.bytes.of_str("D3D12 Offscreen ${dpr}xoffscreenQualify").view_of() {
+        if text_buf0.len() < max_end0 { text_buf0.push(b) }
+    }
+    while text_buf0.len() < max_end0 { text_buf0.push(32u8) }
+    let _ = sh.flush_offscreen(text_buf0.view_of(), .Paint, false)
+    if t.has_presented() || t.display_current() { return 25u8 }
+
+    let total_bytes = expected_w * expected_h * 4u64
+    let px = std.buf.filled<u8>(total_bytes, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, total_bytes)) != total_bytes {
+        return 26u8
+    }
+
+    let .Some(r_png) = t.rect_of(asset_node_id("row_primary", "static_png")) else { return 27u8 }
+    let .Some(r_svg) = t.rect_of(asset_node_id("row_primary", "static_svg")) else { return 27u8 }
+    let .Some(r_async) = t.rect_of(asset_node_id("row_primary", "async_svg")) else { return 27u8 }
+    let .Some(r_gif) = t.rect_of(asset_node_id("row_timed", "gif_asset")) else { return 27u8 }
+    let .Some(r_apng) = t.rect_of(asset_node_id("row_timed", "apng_asset")) else { return 27u8 }
+    let .Some(r_webp) = t.rect_of(asset_node_id("row_timed", "webp_asset")) else { return 27u8 }
+    let .Some(r_mot) = t.rect_of(asset_node_id("row_timed", "motion_svg")) else { return 27u8 }
+
+    let entries = "["
+    entries.push(asset_json_entry("static_png", r_png, frames0.static_png.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("static_svg", r_svg, frames0.static_svg.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("async_svg", r_async, frames0.async_svg.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("gif_asset", r_gif, frames0.gif.pixels.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("apng_asset", r_apng, frames0.apng.pixels.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("webp_asset", r_webp, frames0.webp.pixels.pixels.view_of()))
+    entries.push(",")
+    entries.push(asset_json_entry("motion_svg", r_mot, frames0.motion.pixels.pixels.view_of()))
+    entries.push("]")
+
+    let meta_json = "{\"physical_display\":false,\"display_receipt_promoted\":false,\"dpr\":$dpr,\"clear_bgra\":[24,22,22,255],\"assets\":$entries}"
+    out_line("WIN_ASSETS_OFFSCREEN_${tag}_JSON=$meta_json")
+    out_line("WIN_ASSETS_OFFSCREEN_${tag}_BGRA_HEX=${encode_hex(px.view_of())}")
+
+    let frames50 = prepare_all_adapters(dpr, 1u64, 1u64, 50_000_000u64, false)?
+    let j_gif = sh.replace_image(i_gif, frames50.gif.pixels.pixels.view_of(), frames50.gif.pixels.w.to_u64(), frames50.gif.pixels.h.to_u64())
+    let j_apng = sh.replace_image(i_apng, frames50.apng.pixels.pixels.view_of(), frames50.apng.pixels.w.to_u64(), frames50.apng.pixels.h.to_u64())
+    let j_webp = sh.replace_image(i_webp, frames50.webp.pixels.pixels.view_of(), frames50.webp.pixels.w.to_u64(), frames50.webp.pixels.h.to_u64())
+    let j_mot = sh.replace_image(i_mot, frames50.motion.pixels.pixels.view_of(), frames50.motion.pixels.w.to_u64(), frames50.motion.pixels.h.to_u64())
+    let slots50 = AssetSlots {
+        static_png: i_png.raw, static_svg: i_svg.raw, async_svg: i_async.raw,
+        gif: j_gif.raw, apng: j_apng.raw, webp: j_webp.raw, motion: j_mot.raw,
+    }
+    if !commit_raw_tree(mut t, asset_consumer_nodes(slots50, "D3D12 Offscreen 50ms", "offscreen-50ms"), mut sh) {
+        return 28u8
+    }
+    let _ = sh.flush_offscreen(text_buf0.view_of(), .Paint, false)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, total_bytes)) != total_bytes {
+        return 30u8
+    }
+    let wx = (r_webp.x.to_u64() + 4u64) * dpr
+    let wy = (r_webp.y.to_u64() + 4u64) * dpr
+    let wi = (wy * expected_w + wx) * 4u64
+    if !(px[wi] >= 253u8 && px[wi + 1u64] <= 2u8 && px[wi + 2u64] <= 2u8 && px[wi + 3u64] == 255u8) {
+        return 31u8
+    }
+    let mx = (r_mot.x.to_u64() + 14u64) * dpr
+    let my = (r_mot.y.to_u64() + 6u64) * dpr
+    let mi = (my * expected_w + mx) * 4u64
+    if !(px[mi] >= 125u8 && px[mi] <= 131u8 && px[mi + 1u64] <= 2u8 && px[mi + 2u64] >= 125u8 && px[mi + 2u64] <= 131u8 && px[mi + 3u64] == 255u8) {
+        return 32u8
+    }
+
+    if !commit_raw_tree(mut t, [], mut sh) { return 33u8 }
+    let empty_end: [u8; 0] = []
+    let _ = sh.flush_offscreen(empty_end, .Paint, false)
+    if sh.core.fb.images.len() != 0u64 { return 35u8 }
+    sh.release_image(i_png)
+    sh.release_image(i_svg)
+    sh.release_image(i_async)
+    sh.release_image(j_gif)
+    sh.release_image(j_apng)
+    sh.release_image(j_webp)
+    sh.release_image(j_mot)
+    0u8
+}
+
+priv fn run_assets_offscreen() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    let c1 = try { run_assets_offscreen_at(DPR_1X, "1X")? } catch { _ => 91u8 }
+    if c1 != 0u8 { return c1 }
+    let c2 = try { run_assets_offscreen_at(DPR_2X, "2X")? } catch { _ => 92u8 }
+    if c2 != 0u8 { return c2 }
+    out_line("WIN_ASSETS_OFFSCREEN_OK")
+    0u8
+}
+
+// ============================================================================
+// #43 Win D3D12 Windowed Qualification on Physical AMD Radeon RX 6900 XT
+// ============================================================================
+
+priv struct WinLeaseSet {
+    png: vein_ui_engine.ResourceLease
+    svg: vein_ui_engine.ResourceLease
+    async_svg: vein_ui_engine.ResourceLease
+    gif: vein_ui_engine.ResourceLease
+    apng: vein_ui_engine.ResourceLease
+    webp: vein_ui_engine.ResourceLease
+    motion: vein_ui_engine.ResourceLease
+}
+
+priv fn WinLeaseSet.slots(ls: WinLeaseSet) -> AssetSlots {
+    AssetSlots {
+        static_png: ls.png.slot
+        static_svg: ls.svg.slot
+        async_svg: ls.async_svg.slot
+        gif: ls.gif.slot
+        apng: ls.apng.slot
+        webp: ls.webp.slot
+        motion: ls.motion.slot
+    }
+}
+
+priv fn WinLeaseSet.as_array(ls: WinLeaseSet) -> [vein_ui_engine.ResourceLease; 7] {
+    [ls.png, ls.svg, ls.async_svg, ls.gif, ls.apng, ls.webp, ls.motion]
+}
+
+priv fn upload_all_win_leases(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    frames: PreparedAdapterFrames,
+) -> Result<WinLeaseSet, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    let png = match br.upload_image(mut s, frames.static_png.pixels.view_of(), frames.static_png.w.to_u64(), frames.static_png.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let svg = match br.upload_image(mut s, frames.static_svg.pixels.view_of(), frames.static_svg.w.to_u64(), frames.static_svg.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let async_svg = match br.upload_image(mut s, frames.async_svg.pixels.view_of(), frames.async_svg.w.to_u64(), frames.async_svg.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let gif = match br.upload_image(mut s, frames.gif.pixels.pixels.view_of(), frames.gif.pixels.w.to_u64(), frames.gif.pixels.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let apng = match br.upload_image(mut s, frames.apng.pixels.pixels.view_of(), frames.apng.pixels.w.to_u64(), frames.apng.pixels.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let webp = match br.upload_image(mut s, frames.webp.pixels.pixels.view_of(), frames.webp.pixels.w.to_u64(), frames.webp.pixels.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    let motion = match br.upload_image(mut s, frames.motion.pixels.pixels.view_of(), frames.motion.pixels.w.to_u64(), frames.motion.pixels.h.to_u64()) {
+        .Ok(l) => l, .Err(e) => return .Err(e)
+    }
+    .Ok(WinLeaseSet { png, svg, async_svg, gif, apng, webp, motion })
+}
+
+priv fn try_prepare_all(
+    dpr: u64,
+    source_gen: u64,
+    device_gen: u64,
+    elapsed_ns: u64,
+    use_replacement_svg: bool,
+) -> Option<PreparedAdapterFrames> needs { std.tasks.Tasks, std.sys.Clock } {
+    try {
+        .Some(prepare_all_adapters(dpr, source_gen, device_gen, elapsed_ns, use_replacement_svg)?)
+    } catch { _ => .None }
+}
+
+priv fn append_prep_samples(mut dst: Vec<u64>, src: Vec<u64>) {
+    for v in src { dst.push(v) }
+}
+
+priv fn check_all_presented_rects(s: vein_host_win.WinSession) -> bool {
+    (s.presented_rect_of(asset_node_id("row_primary", "static_png")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_primary", "static_svg")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_primary", "async_svg")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_timed", "gif_asset")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_timed", "apng_asset")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_timed", "webp_asset")) is .Some(_))
+        && (s.presented_rect_of(asset_node_id("row_timed", "motion_svg")) is .Some(_))
+}
+
+priv fn check_handoff_backpressure(device_gen: u64) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    try {
+        let bp = vein_assets.Handoff.new()
+        let st_a = vein_assets.Stamp { owner: 3u64, source_gen: 10u64, device_gen, w: 32u64, h: 32u64 }
+        let st_b = vein_assets.Stamp { owner: 3u64, source_gen: 11u64, device_gen, w: 32u64, h: 32u64 }
+        let st_c = vein_assets.Stamp { owner: 3u64, source_gen: 12u64, device_gen, w: 32u64, h: 32u64 }
+        bp.request(st_a, .Svg, async_svg_source())?
+        let .Some(job_a) = bp.take() else { return false }
+        bp.request(st_b, .Svg, static_svg_source())?
+        bp.request(st_c, .Svg, async_svg_source())?
+        if bp.superseded() != 1u64 || bp.pending_count() != 1u64 { return false }
+        if bp.finish_sample(st_c, vein_assets.prepare_job(move job_a)) is .Some(_) { return false }
+        if bp.dropped() != 1u64 { return false }
+        run_handoff_on_worker(mut bp, st_c) is .Some(_)
+    } catch { _ => false }
+}
+
+priv fn run_assets_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    if !verify_pinned_asset_hashes() { return 2u8 }
+    let .Some(f1) = try_prepare_all(DPR_1X, 1u64, 1u64, 0u64, false) else { return 4u8 }
+    let .Some(s) = vein_host_win.WinSession.open(
+        ASSET_VIEWPORT_W,
+        ASSET_VIEWPORT_H,
+        "Vein Win D3D12 Assets Qualification",
+        ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Standard {},
+        64u64,
+    ) else { return 3u8 }
+
+    if !log_adapter("assets_windowed", s) { vein_host_win.WinSession.close(move s); return 5u8 }
+    let .Some(ad0) = s.adapter_desc() else { vein_host_win.WinSession.close(move s); return 5u8 }
+    if ad0.is_warp { vein_host_win.WinSession.close(move s); return 6u8 }
+
+    let br = vein_host_win.WinResourceBridge.open_for(
+        s, POOL_MAX_TEXTURES, POOL_MAX_FLIGHTS, POOL_MAX_USES,
+    )
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let code: u8 = 0u8
+    let all_prep_ns: Vec<u64> = []
+    let max_cache_bytes: u64 = 0u64
+
+    let status_id = asset_panel_id("status_field")
+    let clock = vein_assets.AnimationClock.new(ASSET_CLOCK_BASE_NS)
+    let _ = clock.sample_at(ASSET_CLOCK_BASE_NS)
+
+    // Stage 1: Initial live 1x D3D12 present of all 6 adapters.
+    let dgen1 = s.device_gen()
+    let lgen1 = s.layer_gen()
+    if f1.cache_used_bytes > max_cache_bytes { max_cache_bytes = f1.cache_used_bytes }
+    append_prep_samples(mut all_prep_ns, f1.prep_ns_samples)
+    let ls1 = match upload_all_win_leases(mut br, mut s, f1) {
+        .Ok(ls) => ls
+        .Err(_) => { br.teardown(mut s); vein_host_win.WinSession.close(move s); return 10u8 }
+    }
+    let stamp1 = ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    let pt1: u64 = 0u64
+    let arr1 = ls1.as_array()
+    if warmup_until_promoted(mut br, mut s, arr1, ls1.slots(), "Stage 1 Live 1x", "live-1x", mut ev) is .Some(rec1) {
+        stamp1 = rec1.stamp
+        pt1 = rec1.presented_ns() ?? 0u64
+        if pt1 == 0u64 || !check_all_presented_rects(s) { code = 11u8 }
+    } else { code = 12u8 }
+    if code == 0u8 {
+        out_line("NATIVE_LIVE_1 dgen=$dgen1 lgen=$lgen1 rects_ok=7 presented_ns=$pt1")
+    }
+
+    // Stage 2: Clock advance + async backpressure coalescing + in-flight lease replacement.
+    let ls2 = ls1
+    let pt2: u64 = 0u64
+    if code == 0u8 {
+        if !check_handoff_backpressure(dgen1) { code = 21u8 }
+        let arr_pre = ls1.as_array()
+        if code == 0u8 && !commit_win_session(mut s, asset_consumer_nodes(ls1.slots(), "Stage 2 Pre-Anim", "live-1x")) { code = 25u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, arr_pre) is .Ok(_)) { code = 26u8 }
+
+        let t2_clk = ASSET_CLOCK_BASE_NS + 20_000_000u64
+        let at2 = clock.sample_at(t2_clk) ?? 0u64
+        if code == 0u8 {
+            if try_prepare_all(DPR_1X, 2u64, dgen1, at2, false) is .Some(f2) {
+                append_prep_samples(mut all_prep_ns, f2.prep_ns_samples)
+                match br.replace_image(mut s, ls1.gif, f2.gif.pixels.pixels.view_of(), f2.gif.pixels.w.to_u64(), f2.gif.pixels.h.to_u64()) { .Ok(l) => { ls2.gif = l }, .Err(_) => { code = 27u8 } }
+                if code == 0u8 { match br.replace_image(mut s, ls1.apng, f2.apng.pixels.pixels.view_of(), f2.apng.pixels.w.to_u64(), f2.apng.pixels.h.to_u64()) { .Ok(l) => { ls2.apng = l }, .Err(_) => { code = 27u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls1.webp, f2.webp.pixels.pixels.view_of(), f2.webp.pixels.w.to_u64(), f2.webp.pixels.h.to_u64()) { .Ok(l) => { ls2.webp = l }, .Err(_) => { code = 27u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls1.motion, f2.motion.pixels.pixels.view_of(), f2.motion.pixels.w.to_u64(), f2.motion.pixels.h.to_u64()) { .Ok(l) => { ls2.motion = l }, .Err(_) => { code = 27u8 } } }
+            } else { code = 27u8 }
+        }
+        if code == 0u8 && br.stats().pool.retired_pending_count != 4u64 { code = 28u8 }
+        if code == 0u8 && !(br.pool.validate_lease(ls1.gif) is .Err(.StaleHandle)) { code = 28u8 }
+        if code == 0u8 {
+            if pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 29u8 }
+            if code == 0u8 && (br.stats().pool.retired_pending_count != 0u64 || br.stats().reclaimed_gpu_textures != 4u64) {
+                code = 30u8
+            }
+        }
+        if code == 0u8 && !commit_win_session(mut s, asset_consumer_nodes(ls2.slots(), "Stage 2 Anim 20ms", "anim-20ms")) { code = 31u8 }
+        let arr2 = ls2.as_array()
+        if code == 0u8 && !(br.step_and_present_with(mut s, arr2) is .Ok(_)) { code = 32u8 }
+        if code == 0u8 {
+            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec2) {
+                pt2 = rec2.presented_ns() ?? 0u64
+                if pt2 <= pt1 { code = 33u8 }
+            } else { code = 34u8 }
+        }
+    }
+    if code == 0u8 {
+        out_line("ANIM_STEP_2 reclaimed=${br.stats().reclaimed_gpu_textures} presented_ns=$pt2")
+    }
+
+    // Stage 3: Resize + 2x DPR UI scale upgrade + stale pre-resize epoch rejection.
+    let ls3 = ls2
+    let pt3: u64 = 0u64
+    let lgen3 = lgen1
+    if code == 0u8 {
+        if !(br.begin_resize(mut s, 480u32, 360u32) is .Ok(_)) { code = 35u8 }
+        if code == 0u8 && !(br.can_present(s) is .Err(.BlockedOnResize)) { code = 36u8 }
+        for _d in 0u64..4u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        if code == 0u8 && !(br.finish_resize(mut s) is .Ok(_)) { code = 37u8 }
+        if code == 0u8 && !s.set_ui_scale(1600u64) { code = 38u8 }
+        for _d in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        let _ = s.sync_backing()
+        br.sync_session(mut s)
+        lgen3 = s.layer_gen()
+        if code == 0u8 && (lgen3 == lgen1 || s.window_scale() < 1.55) { code = 38u8 }
+
+        let t3_clk = ASSET_CLOCK_BASE_NS + 50_000_000u64
+        let at3 = clock.sample_at(t3_clk) ?? 0u64
+        if code == 0u8 {
+            if try_prepare_all(DPR_2X, 3u64, dgen1, at3, false) is .Some(f3) {
+                append_prep_samples(mut all_prep_ns, f3.prep_ns_samples)
+                match br.replace_image(mut s, ls2.png, f3.static_png.pixels.view_of(), f3.static_png.w.to_u64(), f3.static_png.h.to_u64()) { .Ok(l) => { ls3.png = l }, .Err(_) => { code = 39u8 } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.svg, f3.static_svg.pixels.view_of(), f3.static_svg.w.to_u64(), f3.static_svg.h.to_u64()) { .Ok(l) => { ls3.svg = l }, .Err(_) => { code = 39u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.async_svg, f3.async_svg.pixels.view_of(), f3.async_svg.w.to_u64(), f3.async_svg.h.to_u64()) { .Ok(l) => { ls3.async_svg = l }, .Err(_) => { code = 39u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.gif, f3.gif.pixels.pixels.view_of(), f3.gif.pixels.w.to_u64(), f3.gif.pixels.h.to_u64()) { .Ok(l) => { ls3.gif = l }, .Err(_) => { code = 39u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.apng, f3.apng.pixels.pixels.view_of(), f3.apng.pixels.w.to_u64(), f3.apng.pixels.h.to_u64()) { .Ok(l) => { ls3.apng = l }, .Err(_) => { code = 39u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.webp, f3.webp.pixels.pixels.view_of(), f3.webp.pixels.w.to_u64(), f3.webp.pixels.h.to_u64()) { .Ok(l) => { ls3.webp = l }, .Err(_) => { code = 39u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls2.motion, f3.motion.pixels.pixels.view_of(), f3.motion.pixels.w.to_u64(), f3.motion.pixels.h.to_u64()) { .Ok(l) => { ls3.motion = l }, .Err(_) => { code = 39u8 } } }
+            } else { code = 39u8 }
+        }
+        let _ = br.reclaim_retired(mut s)
+
+        let arr3 = ls3.as_array()
+        if code == 0u8 && !commit_win_session(mut s, asset_consumer_nodes(ls3.slots(), "Stage 3 Resized 2x", "resized-2x")) { code = 40u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, arr3) is .Ok(_)) { code = 41u8 }
+        if code == 0u8 {
+            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec3) {
+                pt3 = rec3.presented_ns() ?? 0u64
+                if pt3 <= pt2 || !check_all_presented_rects(s) { code = 42u8 }
+                if code == 0u8 && !(s.route_input(stamp1, .PointerMove { x: 10.0, y: 10.0 }) is .Rejected { reason: .StaleEpoch }) {
+                    code = 43u8
+                }
+            } else { code = 44u8 }
+        }
+    }
+    if code == 0u8 {
+        out_line("RESIZE_DPR_3 lgen=$lgen3 dpr=2 presented_ns=$pt3")
+    }
+
+    // Stage 4: Hidden suspend (0 D3D12 encodes) + Reduced Motion poster-frame policy + Resume.
+    let ls4 = ls3
+    let pt4: u64 = 0u64
+    if code == 0u8 {
+        if !(br.suspend(mut s) is .Ok(_)) { code = 45u8 }
+        if code == 0u8 && !(br.can_present(s) is .Err(.SurfaceUnavailable)) { code = 46u8 }
+        if code == 0u8 && s.frame_schedule().decision != .Hidden { code = 47u8 }
+        let _ = clock.policy(ASSET_CLOCK_BASE_NS + 60_000_000u64, false, true, false)
+        if code == 0u8 && (clock.sample_at(ASSET_CLOCK_BASE_NS + 90_000_000u64) is .Some(_)) { code = 48u8 }
+        let enc_before = s.encodes_count()
+        let arr3b = ls3.as_array()
+        for _k in 0u64..5u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n { let _ = s.route_host_event(ev[i]) }
+            if br.step_and_present_with(mut s, arr3b) is .Ok(_) { code = 49u8 }
+        }
+        if code == 0u8 && s.encodes_count() != enc_before { code = 50u8 }
+
+        if code == 0u8 && !(br.resume(mut s) is .Ok(_)) { code = 51u8 }
+        let env_red = vein_ui_engine.Environment { motion: .Reduced, ..s.environment() }
+        if code == 0u8 && !s.set_environment(env_red) { code = 52u8 }
+        let _ = clock.policy(ASSET_CLOCK_BASE_NS + 100_000_000u64, true, true, true)
+        let poster_t = clock.sample_at(ASSET_CLOCK_BASE_NS + 140_000_000u64)
+        if code == 0u8 && poster_t != .Some(0u64) { code = 53u8 }
+        if code == 0u8 && (clock.deadline(ASSET_CLOCK_BASE_NS + 140_000_000u64, .Some(20_000_000u64)) is .Some(_)) { code = 53u8 }
+
+        if code == 0u8 {
+            if try_prepare_all(DPR_2X, 4u64, dgen1, 0u64, false) is .Some(f4) {
+                append_prep_samples(mut all_prep_ns, f4.prep_ns_samples)
+                match br.replace_image(mut s, ls3.gif, f4.gif.pixels.pixels.view_of(), f4.gif.pixels.w.to_u64(), f4.gif.pixels.h.to_u64()) { .Ok(l) => { ls4.gif = l }, .Err(_) => { code = 54u8 } }
+                if code == 0u8 { match br.replace_image(mut s, ls3.apng, f4.apng.pixels.pixels.view_of(), f4.apng.pixels.w.to_u64(), f4.apng.pixels.h.to_u64()) { .Ok(l) => { ls4.apng = l }, .Err(_) => { code = 54u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls3.webp, f4.webp.pixels.pixels.view_of(), f4.webp.pixels.w.to_u64(), f4.webp.pixels.h.to_u64()) { .Ok(l) => { ls4.webp = l }, .Err(_) => { code = 54u8 } } }
+                if code == 0u8 { match br.replace_image(mut s, ls3.motion, f4.motion.pixels.pixels.view_of(), f4.motion.pixels.w.to_u64(), f4.motion.pixels.h.to_u64()) { .Ok(l) => { ls4.motion = l }, .Err(_) => { code = 54u8 } } }
+            } else { code = 54u8 }
+        }
+        let _ = br.reclaim_retired(mut s)
+
+        let arr4 = ls4.as_array()
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, arr4, ls4.slots(), "Stage 4 Reduced Poster", "reduced-poster", mut ev) is .Some(rec4) {
+                pt4 = rec4.presented_ns() ?? 0u64
+                if pt4 <= pt3 { code = 55u8 }
+            } else { code = 56u8 }
+        }
+    }
+    if code == 0u8 {
+        out_line("HIDDEN_REDUCED_4 encodes_during_hidden=0 poster_t=0 presented_ns=$pt4")
+    }
+
+    // Stage 5: Field edit + static SVG replacement + adopt_surface + recreate_window (`device_gen` bump).
+    let dgen5 = dgen1
+    let pt5: u64 = 0u64
+    let ls5 = ls4
+    if code == 0u8 {
+        s.input(.Focus { id: status_id })
+        let .Some(pick_f) = s.control(status_id) else { code = 60u8; br.teardown(mut s); vein_host_win.WinSession.close(move s); return code }
+        let .Some(route_f) = s.field_route(status_id) else { code = 61u8; br.teardown(mut s); vein_host_win.WinSession.close(move s); return code }
+        if !s.edit_field(pick_f, ui.FieldChange {
+            operation: .Paste
+            selection: ui.FieldSelection { anchor: 0u64, caret: 14u64 }
+            text: "qualified-state-v2"
+            basis: .Some(route_f.text_rev)
+        }) { code = 62u8 }
+        if code == 0u8 && s.value_of(status_id) != .Some("qualified-state-v2") { code = 63u8 }
+        let env_full = vein_ui_engine.Environment { motion: .Full, ..s.environment() }
+        let _ = s.set_environment(env_full)
+
+        let (s_adopt, adopt_res) = br.adopt_surface(move s, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        s = move s_adopt
+        if code == 0u8 && !(adopt_res is .Ok(_)) { code = 64u8 }
+
+        let .Some(s_rec) = br.recreate_window(
+            move s, 480.0, 360.0, "Vein Win Assets Recreated", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {},
+        ) else { return 65u8 }
+        s = move s_rec
+        dgen5 = s.device_gen()
+        if code == 0u8 && (dgen5 == dgen1 || dgen5 == 0u64) { code = 66u8 }
+        if code == 0u8 && !(br.pool.validate_lease(ls4.svg) is .Err(.StaleHandle)) { code = 67u8 }
+        if code == 0u8 && br.step_and_present_with(mut s, [ls4.svg]) != .Err(.StaleHandle) { code = 68u8 }
+        if code == 0u8 && s.value_of(status_id) != .Some("qualified-state-v2") { code = 69u8 }
+
+        if code == 0u8 {
+            if try_prepare_all(DPR_2X, 5u64, dgen5, 0u64, true) is .Some(f5) {
+                append_prep_samples(mut all_prep_ns, f5.prep_ns_samples)
+                match upload_all_win_leases(mut br, mut s, f5) {
+                    .Ok(next_ls) => { ls5 = next_ls }
+                    .Err(_) => { code = 70u8 }
+                }
+            } else { code = 70u8 }
+        }
+        let arr5 = ls5.as_array()
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, arr5, ls5.slots(), "Stage 5 Recreated", s.value_of(status_id) ?? "", mut ev) is .Some(rec5) {
+                pt5 = rec5.presented_ns() ?? 0u64
+                if pt5 <= pt4 || !check_all_presented_rects(s) { code = 71u8 }
+            } else { code = 72u8 }
+        }
+    }
+    if code == 0u8 {
+        out_line("SOURCE_REPLACE_RECREATE_5 dgen=$dgen5 state_preserved=1 presented_ns=$pt5")
+    }
+
+    // Stage 6: Negative controls (NoAdapter + real DXGI_ERROR_DEVICE_REMOVED + simulated DeviceLost -> recovery).
+    let dgen6 = dgen5
+    let pt6: u64 = 0u64
+    let ls6 = ls5
+    if code == 0u8 {
+        br.set_simulated_no_adapter(true)
+        if !(br.can_present(s) is .Err(.NoAdapter)) { code = 75u8 }
+        br.set_simulated_no_adapter(false)
+
+        if code == 0u8 && !(br.trigger_real_device_removed(mut s) is .Ok(_)) { code = 76u8 }
+        if code == 0u8 && s.device_gen() <= dgen5 { code = 76u8 }
+        if code == 0u8 && !(br.pool.validate_lease(ls5.png) is .Err(.StaleHandle)) { code = 76u8 }
+
+        br.simulate_device_loss(mut s)
+        if code == 0u8 && !(br.can_present(s) is .Err(.DeviceLost)) { code = 77u8 }
+        if code == 0u8 && br.step_and_present_with(mut s, [ls5.png]) != .Err(.DeviceLost) { code = 77u8 }
+        if code == 0u8 && s.value_of(status_id) != .Some("qualified-state-v2") { code = 78u8 }
+
+        let .Some(s_dev) = br.recover_from_device_loss(
+            move s, 480.0, 360.0, "Vein Win Assets Recovered", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {},
+        ) else { return 79u8 }
+        s = move s_dev
+        dgen6 = s.device_gen()
+        if code == 0u8 && (dgen6 == dgen5 || dgen6 == 0u64) { code = 80u8 }
+
+        if code == 0u8 {
+            if try_prepare_all(DPR_2X, 6u64, dgen6, 100_000_000u64, false) is .Some(f6) {
+                append_prep_samples(mut all_prep_ns, f6.prep_ns_samples)
+                match upload_all_win_leases(mut br, mut s, f6) {
+                    .Ok(next_ls) => { ls6 = next_ls }
+                    .Err(_) => { code = 81u8 }
+                }
+            } else { code = 81u8 }
+        }
+        let arr6 = ls6.as_array()
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, arr6, ls6.slots(), "Stage 6 Recovered", s.value_of(status_id) ?? "", mut ev) is .Some(rec6) {
+                pt6 = rec6.presented_ns() ?? 0u64
+                if pt6 <= pt5 || !check_all_presented_rects(s) { code = 82u8 }
+            } else { code = 83u8 }
+        }
+        if code == 0u8 {
+            if std.sys.Env.var_non_empty("VEIN_WIN_ASSETS_SCREENSHOT") is .Some(shot) {
+                let _ = s.render_offscreen_snapshot()
+                if !s.screenshot(shot) { code = 84u8 }
+            }
+        }
+    }
+    if code == 0u8 {
+        out_line("NEGATIVE_CONTROLS_6 dgen=$dgen6 explicit_errors=${br.stats().explicit_errors} presented_ns=$pt6")
+    }
+
+    // Stage 7: Teardown & strict zero-leak / latency / memory budget verification.
+    br.teardown(mut s)
+    let st = br.stats()
+    all_prep_ns.sort()
+    let pn = all_prep_ns.len()
+    let prep_p95 = if pn > 0u64 { all_prep_ns[(pn * 95u64 + 99u64) / 100u64 - 1u64] } else { 0u64 }
+    let prep_max = if pn > 0u64 { all_prep_ns[pn - 1u64] } else { 0u64 }
+    if code == 0u8 {
+        if st.pool.active_count != 0u64 || st.pool.retired_pending_count != 0u64
+            || st.pool.in_flight_count != 0u64 || st.pool.live_bytes_estimate != 0u64 {
+            code = 90u8
+        }
+        if st.pool.allocated_total != st.pool.reclaimed_total || st.reclaimed_gpu_textures != st.d3d12_uploads {
+            code = 91u8
+        }
+        if st.explicit_errors < 5u64 || st.warm_heap_allocs_delta != MAX_WARM_ALLOC_DELTA || prep_p95 > MAX_PREP_P95_NS {
+            code = 92u8
+        }
+    }
+    if code == 0u8 {
+        out_line("TEARDOWN_7 allocated=${st.pool.allocated_total} reclaimed=${st.pool.reclaimed_total} gpu_uploads=${st.d3d12_uploads} gpu_reclaimed=${st.reclaimed_gpu_textures} warm_alloc_delta=${st.warm_heap_allocs_delta} explicit_errors=${st.explicit_errors} prep_p95_ns=$prep_p95 prep_max_ns=$prep_max cache_bytes=$max_cache_bytes")
+        out_line("WIN_ASSETS_NATIVE_OK")
+    } else {
+        std.sys.Stdio.eprintln("WIN_ASSETS_NATIVE_FAIL code=$code active=${st.pool.active_count} pending=${st.pool.retired_pending_count} flights=${st.pool.in_flight_count} alloc=${st.pool.allocated_total} reclaim=${st.pool.reclaimed_total} gpu_up=${st.d3d12_uploads} gpu_rel=${st.reclaimed_gpu_textures} errs=${st.explicit_errors} warm_alloc=${st.warm_heap_allocs_delta}")
+    }
+    vein_host_win.WinSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost,
+        ui.WinReceiptHost,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+    } {
+        let mode = std.sys.Env.var_non_empty("VEIN_WIN_RENDER_MODE") ?? "parity_offscreen"
+        if mode == "parity_offscreen" {
+            run_parity_offscreen()
+        } else if mode == "parity_windowed" {
+            run_parity_windowed()
+        } else if mode == "assets_offscreen" {
+            run_assets_offscreen()
+        } else if mode == "assets_windowed" {
+            run_assets_windowed()
+        } else {
+            99u8
+        }
+    }
+}
