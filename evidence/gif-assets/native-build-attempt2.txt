@@ -1,0 +1,1 @@
+ok: built vein_gif_assets.main -> /tmp/vein36-tdd/gif

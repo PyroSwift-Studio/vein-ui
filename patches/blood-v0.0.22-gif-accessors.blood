@@ -1,0 +1,9 @@
+// Additive accessors for the sealed GifReader fields at Blood v0.0.22.
+// This file is appended to the exact pinned image package by gif-assets.sh.
+// No decoder code is changed; no mutable/buffer ownership escapes the reader.
+pub fn gif_raster(reader: GifReader, w: u32, h: u32) -> Image fails { Error } {
+    resample(reader.frame, w, h, .Nearest)?
+}
+pub fn gif_loops(reader: GifReader) -> Option<u32> {
+    reader.loop_count
+}

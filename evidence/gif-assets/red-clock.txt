@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_assets.AnimationClock (fixtures/gif-assets/gif_tests.blood) at fixtures/gif-assets/gif_tests.blood:32:13
+  --> fixtures/gif-assets/gif_tests.blood:32:13
+   |
+32 |     let c = vein_assets.AnimationClock.new(100u64)
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

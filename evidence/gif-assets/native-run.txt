@@ -1,0 +1,3 @@
+PASS actual worker thread differs from host, five timed composited samples; no GPU/display claim
+BLOCKED: native Headless Window.open returned closed; no GPU completion or pixel evidence
+native_exit=10 maxrss_bytes=14532608
