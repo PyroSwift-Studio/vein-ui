@@ -1,0 +1,13 @@
+namespace vein_spatial_viewport
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let code = try { vein_ui_engine.spatial_viewport_native_fixture()? } catch { _ => 3u8 }
+        if code == 0u8 {
+            std.sys.Stdio.eprintln("PASS native_offscreen Metal 880x400 BGRA: 10k spatial viewport (640x400 map + 240x400 inspector), selected/unselected markers, triangle, route stroke; no displayed authority")
+        }
+        if code == 10u8 {
+            std.sys.Stdio.eprintln("BLOCKED native_offscreen unavailable; no pixel evidence")
+        }
+        code
+    }
+}

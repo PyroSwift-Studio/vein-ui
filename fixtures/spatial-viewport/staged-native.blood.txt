@@ -1,0 +1,69 @@
+namespace vein_ui_engine
+
+priv fn sv_sample(pixels: buf<u8>, stride_w: u64, x: f32, y: f32) -> (u8, u8, u8, u8) {
+    let at = (y.to_u64() * stride_w + x.to_u64()) * 4u64
+    (pixels[at], pixels[at + 1u64], pixels[at + 2u64], pixels[at + 3u64])
+}
+
+priv fn sv_diff(a: (u8, u8, u8, u8), b: (u8, u8, u8, u8)) -> i64 {
+    let dr = a.0.to_i64() - b.0.to_i64()
+    let dg = a.1.to_i64() - b.1.to_i64()
+    let db = a.2.to_i64() - b.2.to_i64()
+    (if dr < 0 { -dr } else { dr }) + (if dg < 0 { -dg } else { dg }) + (if db < 0 { -db } else { db })
+}
+
+/// Gate-local helper owns its native Window, Tree, and SpatialViewport. Not shipped in the engine.
+pub fn spatial_viewport_native_fixture() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { ViewportError } {
+    let sh = ui.Window.open(880.0, 400.0, "Spatial viewport offscreen", .Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { return 10u8 }
+
+    let records = spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer SpatialViewport.close(move vp)
+    let t = Tree.open(512u64, 880.0, 400.0)
+    defer Tree.close(move t)
+
+    if !vp.set_camera(Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, 1.0, .Instant) { return 19u8 }
+    if !vp.select(.Some(1u64)) { return 19u8 }
+    t.input(.Tick { now_ns: 1000000000u64 })
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    if t.prepared_stamp().is_none() { return 20u8 }
+
+    let _ = sh.present_offscreen(mut t.scene, .Paint, false)
+    if t.control(spatial_marker_id(1u64)).is_some() || t.display_current() { return 21u8 }
+
+    let size = sh.pixel_size()
+    if size.w != 880u32 || size.h != 400u32 { return 22u8 }
+    let byte_len = 880u64 * 400u64 * 4u64
+    let pixels: buf<u8> = std.buf.filled<u8>(byte_len, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels, 0u64, byte_len)) != byte_len { return 23u8 }
+
+    let bg = sv_sample(pixels, 880u64, 8.0, 8.0)
+    if bg.0 > 45u8 || bg.1 > 45u8 || bg.2 > 45u8 || bg.3 != 255u8 { return 24u8 }
+
+    let .Some(r1) = t.rect_of(spatial_marker_id(1u64)) else { return 25u8 }
+    let .Some(r2) = t.rect_of(spatial_marker_id(2u64)) else { return 26u8 }
+    let sel_px = sv_sample(pixels, 880u64, r1.x + 2.0, r1.y + 2.0)
+    let unsel_px = sv_sample(pixels, 880u64, r2.x + 2.0, r2.y + 2.0)
+    if sv_diff(sel_px, bg) < 60 || sv_diff(sel_px, unsel_px) < 40 { return 27u8 }
+
+    // Record 1 (0,0) has a translucent blue triangle extending below its 22x22 marker box
+    let rec1 = vp.record_by_key(1u64)
+    let tri_px = sv_sample(pixels, 880u64, rec1.x, rec1.y + 12.0)
+    if tri_px.0 <= bg.0 + 15u8 { return 28u8 }
+
+    // Verify route stroke endpoint pixel (BGRA: B is channel 0, G is 1, R is 2)
+    if rec1.has_route && rec1.route_to_x >= 4.0 && rec1.route_to_x <= 636.0 && rec1.route_to_y >= 4.0 && rec1.route_to_y <= 396.0 {
+        let route_px = sv_sample(pixels, 880u64, rec1.route_to_x, rec1.route_to_y)
+        if sv_diff(route_px, bg) < 40 { return 29u8 }
+    }
+
+    // Verify inspector list rendered into the right-hand 240px pane
+    let .Some(insp_row) = t.rect_of(vp.inspector_row_id(1u64)) else { return 30u8 }
+    if insp_row.x < 640.0 || insp_row.w != 240.0 { return 31u8 }
+
+    let stats = vp.last_stats()
+    std.sys.Stdio.eprintln("offscreen 10k viewport stats: visits=${stats.candidate_visits} controls=${stats.realized_controls} strokes=${stats.strokes} tris=${stats.tris} quads=${stats.quads} runs=${stats.text_runs} sel_bgra=(${sel_px.0},${sel_px.1},${sel_px.2},${sel_px.3}) tri_bgra=(${tri_px.0},${tri_px.1},${tri_px.2},${tri_px.3})")
+    0u8
+}

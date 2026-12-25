@@ -1,0 +1,401 @@
+namespace vein_spatial_viewport
+
+test "camera transforms world logical and backing pixels with exact inverse and rejects invalid parameters" {
+    let valid_cams = [
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: 1234.5, pan_y: 9876.25, zoom: 0.5 },
+        vein_ui_engine.Camera2D { pan_x: -320.0, pan_y: 4120.75, zoom: 2.0 }
+    ]
+    let dprs = [1.0f32, 1.25f32, 2.0f32]
+    let pts = [
+        ui.canvas.Pt.new(0.0, 0.0),
+        ui.canvas.Pt.new(160.0, 160.0),
+        ui.canvas.Pt.new(8000.0, 8000.0),
+        ui.canvas.Pt.new(15840.0, 15840.0),
+        ui.canvas.Pt.new(317.3, 211.7)
+    ]
+    for cam in valid_cams {
+        assert cam.valid()
+        for dpr in dprs {
+            for p in pts {
+                let .Some(logical) = cam.world_to_logical(p) else { assert false; return }
+                let .Some(back) = cam.world_to_backing(dpr, p) else { assert false; return }
+                let .Some(w_from_l) = cam.logical_to_world(logical) else { assert false; return }
+                let .Some(w_from_b) = cam.backing_to_world(dpr, back) else { assert false; return }
+                let .Some(back2) = cam.world_to_backing(dpr, w_from_b) else { assert false; return }
+                let .Some(back3) = cam.world_to_backing(dpr, w_from_l) else { assert false; return }
+                let err_b = std.f32.hypot(back2.x - back.x, back2.y - back.y)
+                let err_l = std.f32.hypot(back3.x - back.x, back3.y - back.y)
+                assert err_b <= 0.25 && err_l <= 0.25
+            }
+        }
+    }
+    let invalid_cams = [
+        vein_ui_engine.Camera2D { pan_x: std.f32.NAN, pan_y: 0.0, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: std.f32.INFINITY, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 0.0 },
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: -1.0 },
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 0.1 },
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 16.0 },
+        vein_ui_engine.Camera2D { pan_x: 2000000.0, pan_y: 0.0, zoom: 1.0 }
+    ]
+    for bad in invalid_cams {
+        assert !bad.valid()
+        assert bad.world_to_logical(ui.canvas.Pt.new(10.0, 10.0)) is .None
+        assert bad.world_to_backing(1.0, ui.canvas.Pt.new(10.0, 10.0)) is .None
+        assert bad.backing_to_world(1.0, ui.canvas.Pt.new(10.0, 10.0)) is .None
+    }
+    assert valid_cams[0].world_to_backing(0.0, ui.canvas.Pt.new(10.0, 10.0)) is .None
+    assert valid_cams[0].world_to_backing(10.0, ui.canvas.Pt.new(10.0, 10.0)) is .None
+}
+
+test "curved cubic stroke verifies <= 0.5 backing px bound or rejects with typed error" {
+    let cam_z1 = vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+    let cam_z2 = vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 2.0 }
+    // Moderate curve within bound at zoom=2, dpr=2
+    let a = ui.canvas.Pt.new(10.0, 10.0)
+    let c1 = ui.canvas.Pt.new(30.0, 50.0)
+    let c2 = ui.canvas.Pt.new(60.0, -10.0)
+    let b = ui.canvas.Pt.new(90.0, 10.0)
+    let err_ok = vein_ui_engine.cubic_backing_error(a, c1, c2, b, cam_z2, 2.0)?
+    assert err_ok <= 0.5
+
+    // High third-derivative cubic that fits at zoom=1, dpr=1, but exceeds 0.5 backing px
+    // or kernel limit when zoomed/scaled.
+    // Third diff |b - 3*c2 + 3*c1 - a| = 6912.0 in world units:
+    // At zoom=1, dpr=1: err_pt = 6912 / 27648 = 0.25 pt -> 0.25 backing px <= 0.5 (OK)
+    // At zoom=1, dpr=2: 0.25 * 2 = 0.50 backing px <= 0.5 (OK)
+    // At zoom=2, dpr=2: world_err * 2 = 13824 > 6912 -> typed rejection!
+    // At zoom=1, dpr=2.5: 0.25 * 2.5 = 0.625 > 0.5 -> typed rejection!
+    let ha = ui.canvas.Pt.new(0.0, 0.0)
+    let hc1 = ui.canvas.Pt.new(0.0, 1152.0)
+    let hc2 = ui.canvas.Pt.new(0.0, -1152.0)
+    let hb = ui.canvas.Pt.new(0.0, 0.0)
+    let err_11 = vein_ui_engine.cubic_backing_error(ha, hc1, hc2, hb, cam_z1, 1.0)?
+    assert err_11 <= 0.2501
+    let err_12 = vein_ui_engine.cubic_backing_error(ha, hc1, hc2, hb, cam_z1, 2.0)?
+    assert err_12 <= 0.5001
+    let rej_zoom = try {
+        let _ = vein_ui_engine.cubic_backing_error(ha, hc1, hc2, hb, cam_z2, 2.0)?
+        false
+    } catch { vein_ui_engine.ViewportError.CurveToleranceExceeded => true, _ => false }
+    assert rej_zoom
+    let rej_dpr = try {
+        let _ = vein_ui_engine.cubic_backing_error(ha, hc1, hc2, hb, cam_z1, 2.5)?
+        false
+    } catch { vein_ui_engine.ViewportError.CurveToleranceExceeded => true, _ => false }
+    assert rej_dpr
+}
+
+struct BudgetWitness {
+    frames: u64 = 0u64
+    quads: u64 = 0u64
+    runs: u64 = 0u64
+    hits: u64 = 0u64
+    strokes: u64 = 0u64
+    tris: u64 = 0u64
+    all_clips_finite: bool = true
+}
+impl ui.engine.Backend for BudgetWitness {
+    fn present(mut sh: BudgetWitness, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        sh.frames += 1u64
+        sh.quads = out.quads.len()
+        sh.runs = out.runs.len()
+        sh.hits = out.hits.len()
+        sh.strokes = decl.strokes.len() + shown.live.len()
+        sh.tris = shown.tris.len()
+        for c in shown.clips {
+            if !ui.engine.finite_rect(c) { sh.all_clips_finite = false }
+        }
+    }
+    fn access(mut sh: BudgetWitness, a: ui.engine.Access) {}
+    fn fullscreen(mut sh: BudgetWitness) {}
+    fn projects_paint() -> bool { true }
+}
+
+fn confirm_tree(mut t: vein_ui_engine.Tree, fence: u64) {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec) && t.confirm_present(rec, .Displayed)
+}
+
+test "10k viewport realizes bounded markers and canvas within all budgets across zoom and dpr" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = BudgetWitness {}
+    let fence = 1u64
+
+    for zoom in [0.5f32, 1.0f32, 2.0f32] {
+        for dpr in [1.0f32, 1.25f32, 2.0f32] {
+            assert t.set_environment(vein_ui_engine.Environment { backing_scale: dpr })
+            assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 1600.0, pan_y: 1600.0, zoom }, dpr, .Instant)
+            vp.commit(mut t, dpr, mut sh, ui.OutlineText {})?
+            confirm_tree(mut t, fence)
+            fence += 1u64
+            let stats = vp.last_stats()
+            assert stats.candidate_visits <= 512u64
+            assert stats.realized_controls <= 128u64
+            assert stats.strokes <= 512u64
+            assert stats.tris <= 256u64
+            assert stats.quads <= 512u64
+            assert stats.text_runs <= 128u64
+            assert sh.quads <= 512u64
+            assert sh.runs <= 128u64
+            assert sh.hits <= 128u64
+            assert sh.strokes <= 512u64
+            assert sh.tris <= 256u64
+            assert sh.all_clips_finite
+
+            // Verify one visible marker's logical & pixel rect matches Camera2D
+            // Record (row=10, col=10) is near (1680, 1680) -> key = 10*100 + 10 + 1 = 1011
+            let m_key = 1011u64
+            let m_id = vein_ui_engine.spatial_marker_id(m_key)
+            let .Some(r) = t.rect_of(m_id) else { assert false; return }
+            let .Some(pr) = t.pixel_rect(m_id) else { assert false; return }
+            let rec = vp.record_by_key(m_key)
+            let .Some(lp) = vp.camera().world_to_logical(ui.canvas.Pt.new(rec.x, rec.y)) else { assert false; return }
+            assert (r.x + r.w * 0.5 - lp.x).abs() <= 0.5
+            assert (r.y + r.h * 0.5 - lp.y).abs() <= 0.5
+            assert pr.right > pr.left && pr.bottom > pr.top
+        }
+    }
+}
+
+test "map marker and keyed inspector share selection and keyboard equivalence" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = BudgetWitness {}
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 1u64)
+
+    // Activate marker key=102 (row=1, col=1) via its realized Button Pick
+    let m102 = vein_ui_engine.spatial_marker_id(102u64)
+    let .Some(pick) = t.control(m102) else { assert false; return }
+    assert t.label(m102).len > 0u64
+    let .Some(sem) = t.displayed_composite(m102) else { assert false; return }
+    assert sem.role == .Option && !sem.selected
+    t.dispatch(pick)
+    assert vp.handle_action(mut t) == .Some(102u64)
+    assert vp.selected() == .Some(102u64)
+
+    // Commit and verify both marker semantic state and inspector selection reflect 102
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 2u64)
+    let .Some(sem2) = t.displayed_composite(m102) else { assert false; return }
+    assert sem2.selected
+    assert vp.inspector_selection() == .Some(102u64)
+
+    // Now use keyboard inspector to select an offscreen record (key=5050)
+    assert vp.request_inspector(5050u64, .Activate)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 3u64)
+    assert vp.complete_inspector(mut t)
+    assert vp.handle_action(mut t) == .Some(5050u64)
+    assert vp.selected() == .Some(5050u64)
+}
+
+test "dense tile rejects atomically without mutating tree or exposes explicit accessible aggregate" {
+    let dense: Vec<vein_ui_engine.SpatialRecord> = []
+    for i in 0u64..150u64 {
+        let fx = (i % 15u64).to_f32() * 15.0 + 20.0
+        let fy = (i / 15u64).to_f32() * 15.0 + 20.0
+        dense.push(vein_ui_engine.SpatialRecord {
+            key: i + 1u64, row: i / 15u64, col: i % 15u64, label: "D${i}", detail: "dense",
+            x: fx, y: fy, bounds: ui.Rect.new(fx - 5.0, fy - 5.0, 10.0, 10.0)
+        })
+    }
+    let vp = vein_ui_engine.SpatialViewport.open(dense, 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = BudgetWitness {}
+
+    // First commit a clean empty/far region so Tree has an established displayed state
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 1000.0, pan_y: 1000.0, zoom: 1.0 }, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 1u64)
+    let before_rev = t.revision()
+    let before_stamp = t.prepared_stamp()
+    let before_frames = sh.frames
+
+    // Pan onto the dense tile in .Reject mode -> typed rejection, Tree untouched
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, 1.0, .Instant)
+    let rejected = try {
+        vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.ViewportError.DenseTileRejected => true, _ => false }
+    assert rejected && t.revision() == before_rev && t.prepared_stamp() == before_stamp && sh.frames == before_frames
+
+    // Switch to .Aggregate mode -> realizes explicit accessible aggregate control
+    vp.set_dense_policy(.Aggregate)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 2u64)
+    let stats = vp.last_stats()
+    assert stats.aggregates == 1u64 && stats.realized_controls <= 128u64
+    let agg_id = vein_ui_engine.spatial_aggregate_id(0u64, 0u64)
+    assert t.control(agg_id) is .Some(_)
+    assert t.label(agg_id) == "Cluster 150 items, button"
+}
+
+test "selection focus clip semantic bounds survive pan zoom dpr and reorder; stale foreign unconfirmed picks fail" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records.clone(), 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let foreign = vein_ui_engine.Tree.open(64u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move foreign)
+    let sh = BudgetWitness {}
+
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 1600.0, pan_y: 1600.0, zoom: 1.0 }, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    let target_id = vein_ui_engine.spatial_marker_id(1011u64)
+    // Unconfirmed pick is absent
+    assert t.control(target_id) is .None && !t.display_current()
+    confirm_tree(mut t, 1u64)
+
+    let .Some(pick1) = t.control(target_id) else { assert false; return }
+    t.input(.Focus { id: target_id })
+    assert t.focused() == target_id
+    t.dispatch(pick1)
+    assert vp.handle_action(mut t) == .Some(1011u64)
+
+    // Foreign tree control must be rejected by main tree
+    foreign.commit_nodes(0u64, [vein_ui_engine.Node { key: "f", kind: .Button { label: "F", action: 99u64 }, layout: ui.Box.fixed(40.0, 20.0) }], mut sh, ui.OutlineText {})?
+    confirm_tree(mut foreign, 1u64)
+    let .Some(fpick) = foreign.control(vein_ui_engine.group_id("f")) else { assert false; return }
+    t.dispatch(fpick)
+    assert t.take_action() is .None
+    assert !t.restore_focus(fpick)
+
+    // Pan, zoom, DPR change, and reverse-order record replacement
+    let fence = 2u64
+    for dpr in [1.25f32, 2.0f32] {
+        assert t.set_environment(vein_ui_engine.Environment { backing_scale: dpr })
+        assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 1580.0, pan_y: 1590.0, zoom: 2.0 }, dpr, .Instant)
+        vp.commit(mut t, dpr, mut sh, ui.OutlineText {})?
+        // Before confirm, old pick1 is stale/not current for the new prepared frame
+        confirm_tree(mut t, fence)
+        fence += 1u64
+        let .Some(pick_now) = t.control(target_id) else { assert false; return }
+        assert pick_now.target.owner == pick1.target.owner
+        assert t.focused() == target_id
+        assert vp.selected() == .Some(1011u64)
+        let .Some(sem) = t.displayed_composite(target_id) else { assert false; return }
+        assert sem.selected
+        assert t.pixel_rect(target_id) is .Some(_)
+        assert sh.all_clips_finite
+    }
+
+    // Old pick1 from fence 1 is now stale and rejected
+    t.dispatch(pick1)
+    assert t.take_action() is .None
+
+    // Reorder all 10,000 records (reverse order)
+    let reversed: Vec<vein_ui_engine.SpatialRecord> = []
+    let n = records.len()
+    for i in 0u64..n { reversed.push(records[n - 1u64 - i].clone()) }
+    vp.replace_records(move reversed)?
+    vp.commit(mut t, 2.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, fence)
+    let .Some(pick_reordered) = t.control(target_id) else { assert false; return }
+    assert pick_reordered.target.owner == pick1.target.owner
+    assert t.focused() == target_id
+    assert vp.selected() == .Some(1011u64)
+    assert vp.inspector_selection() == .Some(1011u64)
+}
+
+test "reduced motion snaps hidden and resize cancel stale work and 60 idle ticks produce zero draws" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = BudgetWitness {}
+
+    let bg = vein_ui_engine.BackingGeometry { logical_width: 880.0, logical_height: 400.0, pixel_width: 880u32, pixel_height: 400u32 }
+    assert t.set_environment(vein_ui_engine.Environment { backing_scale: 1.0, motion: .Full, backing: .Some(bg) })
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 1u64)
+
+    // Full camera transition advances across steps; reduced motion (.Reduced / .Instant) snaps immediately
+    let goal = vein_ui_engine.Camera2D { pan_x: 320.0, pan_y: 160.0, zoom: 2.0 }
+    assert vp.set_camera(goal, 1.0, .Full)
+    assert vp.is_animating() && vp.camera() != goal
+    assert vp.step_animation() && vp.is_animating()
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 640.0, pan_y: 320.0, zoom: 1.0 }, 1.0, .Reduced)
+    assert !vp.is_animating() && vp.camera().pan_x == 640.0 && vp.camera().zoom == 1.0
+
+    // Hidden cancels pending inspector request and stops drawing
+    assert vp.request_inspector(5050u64, .Activate)
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, backing_scale: 1.0, motion: .Instant, backing: .Some(bg) })
+    vp.set_visible(false)
+    let hidden_frames = sh.frames
+    assert t.step_frame(mut sh, ui.OutlineText {}) == .Idle
+    assert !t.wants_frame_now() && sh.frames == hidden_frames
+    assert !vp.complete_inspector(mut t)
+
+    // Restore visibility: old cancelled request must not resurrect
+    assert t.set_environment(vein_ui_engine.Environment { visible: true, backing_scale: 1.0, motion: .Instant, backing: .Some(bg) })
+    vp.set_visible(true)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 2u64)
+    assert !vp.complete_inspector(mut t)
+
+    // Resize cancels stale pending request until fresh request after backing observation
+    assert vp.request_inspector(5051u64, .Activate)
+    t.input(.Resize { width: 880.0, height: 400.0 })
+    vp.cancel_pending()
+    let .Some(req) = t.backing_request() else { assert false; return }
+    let bg2 = vein_ui_engine.BackingGeometry { logical_width: 880.0, logical_height: 400.0, pixel_width: 1760u32, pixel_height: 800u32 }
+    assert t.observe_backing(req, bg2, 2.0)
+    vp.commit(mut t, 2.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 3u64)
+    assert !vp.complete_inspector(mut t)
+
+    // 60 settled idle ticks produce zero draws
+    let settled_frames = sh.frames
+    for tick in 0u64..60u64 {
+        t.input(.Tick { now_ns: 1000000000u64 + tick * 16666667u64 })
+        assert t.step_frame(mut sh, ui.OutlineText {}) == .Idle
+        assert !t.wants_frame_now()
+    }
+    assert sh.frames == settled_frames
+}
+
+test "pointer click hits visible marker inside clip and misses overscan-clipped marker outside viewport" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = BudgetWitness {}
+
+    // Pan so record (row=0, col=0) near (80, 80) is at logical (-12, 80) in overscan,
+    // while record (row=0, col=1) near (240, 80) is inside viewport around (148, 80).
+    assert vp.set_camera(vein_ui_engine.Camera2D { pan_x: 92.0, pan_y: 0.0, zoom: 1.0 }, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    confirm_tree(mut t, 1u64)
+
+    let m_vis = vein_ui_engine.spatial_marker_id(2u64)
+    let .Some(rv) = t.rect_of(m_vis) else { assert false; return }
+    t.input(.Down { x: rv.x + rv.w * 0.5, y: rv.y + rv.h * 0.5 })
+    t.input(.Up { x: rv.x + rv.w * 0.5, y: rv.y + rv.h * 0.5 })
+    assert vp.handle_action(mut t) == .Some(2u64)
+
+    // Clicking off-viewport (x = -5) must not activate the overscan-realized marker
+    t.input(.Down { x: -5.0, y: 80.0 })
+    t.input(.Up { x: -5.0, y: 80.0 })
+    assert vp.handle_action(mut t) is .None
+}
+
+
+
