@@ -9,7 +9,7 @@ priv fn validate_name(key: str) fails { KeyError } {
 }
 
 /// Immutable-by-ownership desired row. No callbacks, renderer handles or layout state.
-pub struct Row { key: str, label: str, action: u64, animate: bool = false }
+pub struct Row { key: str, label: str, action: u64, animate: bool = false, enabled: bool = true }
 pub struct Group { key: str, rows: Vec<Row> }
 
 struct Model { groups: Vec<Group> = [], delivered: Option<u64> = .None }
@@ -43,6 +43,7 @@ priv fn draw_model(m: Model, mut v: ui.View<u64>) {
             for row in group.rows {
                 let style = if row.animate { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
                 v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), style, row.action)
+                if !row.enabled { v.describe(ui.DISABLED, "") }
             }
         }
     }
@@ -117,6 +118,18 @@ pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> boo
 pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool { t.scene.confirm_present(receipt, result) }
 pub fn Tree.hovered(t: Tree) -> ui.Id { t.scene.hovered() }
 pub fn Tree.focused(t: Tree) -> ui.Id { t.scene.focused() }
+
+/// Restore focus only to the same owner in the current confirmed route; a
+/// previously saved route stamp may be old, but a replaced or foreign owner
+/// is never a focus target.
+pub fn Tree.restore_focus(mut t: Tree, saved: ui.authority.Pick) -> bool {
+    if saved.target.window != t.window || saved.stamp.window != t.window { return false }
+    let id = ui.Id { bits: saved.target.owner.key }
+    let .Some(current) = t.scene.control(id) else { return false }
+    if current.target.owner != saved.target.owner { return false }
+    t.input(.Focus { id })
+    t.scene.focused() == id
+}
 pub fn Tree.input(mut t: Tree, ev: ui.Input) { t.scene.input_with(mut t.model, ev, draw_model, deliver) }
 pub fn Tree.dispatch(mut t: Tree, p: ui.authority.Pick) { t.scene.dispatch_pick_with(mut t.model, p, draw_model, deliver) }
 pub fn Tree.take_action(mut t: Tree) -> Option<u64> { std.mem.replace(mut t.model.delivered, .None) }

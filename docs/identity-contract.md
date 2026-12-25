@@ -9,7 +9,7 @@ source investigation are preserved in [historical evidence](../evidence/ticket-5
 ## Public seam
 
 The consumer assembles owned `Vec<Group>` values. A group is a named parent with
-an ordered vector of `Row { key, label, action, animate = false }` values. The current raw-node
+an ordered vector of `Row { key, label, action, animate = false, enabled = true }` values. The current raw-node
 vocabulary is intentionally only a parent column and actionable text rows; adding
 a new supported node kind requires extending the validator and single internal
 lowering together. No alternate layout tree, paint/semantic projection, state
@@ -135,6 +135,30 @@ of #16. Native scheduling/visibility policy, platform reduced-motion setting
 integration, other animation channels, actual compositor receipts and visible
 geometry remain unqualified. FakeShell and synthetic receipts prove logical
 behavior only, not Metal display timing or physical refresh rate.
+
+## Keyboard focus and disabled controls
+
+Existing rows are enabled by default. Setting `Row.enabled = false` in an
+accepted declaration retains its geometry and reflects disabled semantics
+through Blood's existing `ui.DISABLED` descriptor. The current live admission
+gate rejects actions on that owner, including previously saved picks, before
+the new logical frame is acknowledged. Tab and Shift+Tab traverse confirmed,
+still-admitted controls; Enter activates the focused admitted row.
+
+Consumers may retain a pick from `Tree.control(id)` as a focus return target.
+After the desired target is again present in a confirmed route, call
+`Tree.restore_focus(saved)`. This is a focus request, not a saved action or a
+new presentation acknowledgment. It re-queries the current route and matches
+the originating window and exact owner generation, ignoring an outdated route
+revision only for focus restoration. If the owner was removed/replaced,
+disabled, not yet confirmed or belongs to another Tree, it returns false
+without changing focus. A successful request goes through the existing
+Blood focus input path. No alternate focus list or state store is introduced.
+
+This is the focus eligibility/return prerequisite of #8; modal scope barriers,
+Escape policy, native key and accessibility behavior, and display-qualified
+input still require the remaining tickets. The deterministic replay uses
+synthetic frame acknowledgments, not native display or actual keyboard input.
 
 ## Keys, generations, revisions
 
