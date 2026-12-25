@@ -2,6 +2,33 @@ namespace vein_ui_engine
 
 priv const ROOT_KEY: str = "vein-root"
 priv const CONTENT_KEY: str = "content"
+priv const PANEL_KEY: str = "panel"
+
+/// The panel, declared as a root-level overlay rather than a child of the clip.
+pub fn overlay_id(key: str) -> ui.Id { ui.key(ROOT_KEY).child(key).child(PANEL_KEY) }
+
+@derive(Copy)
+pub struct OverlaySpec {
+    anchor: ui.Id
+    placement: ui.Placement = .BottomStart
+    offset_main: f32 = 4.0
+    offset_cross: f32 = 0.0
+    margin: f32 = 4.0
+    flip: bool = true
+    shift: bool = true
+    modal: bool = false
+    dismiss_on_escape: bool = true
+    dismiss_on_outside: bool = true
+    dismiss_action: u64
+}
+
+priv fn parent_for(n: Node, parent: ui.Id) -> ui.Id {
+    if n.kind is .Portal { .. } { ui.key(ROOT_KEY) } else { parent }
+}
+priv fn child_parent(n: Node, id: ui.Id) -> ui.Id {
+    if n.kind is .Portal { .. } { id.child(PANEL_KEY) } else { id }
+}
+
 
 /// Canonical logical group identity. The engine owns the single layout root.
 pub fn group_id(key: str) -> ui.Id { ui.key(ROOT_KEY).child(CONTENT_KEY).child(key) }
@@ -28,6 +55,8 @@ pub enum NodeKind {
     Row
     Column
     Stack
+    Scroll
+    Portal { spec: OverlaySpec }
     Text { label: str }
     Rect
     Button { label: str, action: u64, enabled: bool = true }
@@ -62,6 +91,8 @@ priv fn draw_node(n: Node, mut v: ui.View<Message>) {
         .Row => v.row(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
         .Column => v.col(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
         .Stack => v.stack(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Scroll => v.scroll(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Portal { .. } => () // root-only; lowered by draw_model
         .Rect => { v.rect(n.key, box); v.decorative() }
         .Text { label } => v.text_box(n.key, label, box.w, box.h, style)
         .Button { label, action, enabled } => {
@@ -84,7 +115,13 @@ pub linear struct Tree {
     priv scene: ui.Scene<Message>
     priv window: u64
     priv model: Model = Model {}
+    priv scopes: ui.FocusScopeStack = ui.FocusScopeStack.new()
+    priv saved_scopes: Vec<ScopeRestore> = []
+    priv outside_consumed: bool = false
 }
+@derive(Copy)
+priv struct ScopeRestore { id: ui.Id, saved: Option<ui.authority.Pick> }
+
 
 pub fn Tree.open(cap: u64, w: f32, h: f32) -> Tree {
     let fresh = std.sync.next_unique_id()
@@ -100,17 +137,47 @@ pub fn Tree.close(move t: Tree) {
     scene.close()
 }
 
+priv fn draw_portal(n: Node, spec: OverlaySpec, mut v: ui.View<Message>) {
+    // Resolve only against earlier nodes; a missing/remounted trigger hides the
+    // whole portal, including its backdrop and shortcut.
+    if !v.anchor_exists(spec.anchor) { return }
+    let placement = ui.AnchorSpec { anchor: ui.PtRect.zero(),
+        offset_main: ui.tokens.Pt64.from_f32(spec.offset_main).raw,
+        offset_cross: ui.tokens.Pt64.from_f32(spec.offset_cross).raw,
+        margin: ui.tokens.Pt64.from_f32(spec.margin).raw,
+        placement: spec.placement, flip: spec.flip, shift: spec.shift }
+    let wrapper_style = v.style(ui.Style { overlay: true, blocks_input: spec.modal })
+    v.stack(n.key, ui.Box { style: wrapper_style, w: .Fill, h: .Fill }) { mut v => {
+        let ps = v.style(ui.Style {
+            overlay: true, blocks_input: true, clip_children: true,
+            bg: n.paint.bg, color: n.paint.color, radius: n.paint.radius, pad: n.layout.pad
+        })
+        v.col(PANEL_KEY, ui.Box { style: ps, ..n.layout }) { mut v => {
+            if spec.modal { v.describe_dialog() }
+            if spec.dismiss_on_escape || spec.dismiss_on_outside {
+                v.key(.Escape, ui.Mods {}, Message.Action { action: spec.dismiss_action })
+            }
+            for child in n.children { draw_node(child, mut v) }
+        } }
+        let _ = v.place_anchor(spec.anchor, placement, false, .Some(ui.OverlayPolicy {
+            modal: spec.modal, dismiss_on_escape: spec.dismiss_on_escape, dismiss_on_outside: spec.dismiss_on_outside
+        }))
+    } }
+    let _ = v.place_anchor(spec.anchor, placement, true)
+}
+
 priv fn draw_model(m: Model, mut v: ui.View<Message>) {
     v.stack(ROOT_KEY, ui.Box.fill()) { mut v =>
         v.col(CONTENT_KEY, ui.Box.fill()) { mut v =>
-            for n in m.nodes { draw_node(n, mut v) }
+            for n in m.nodes { if !(n.kind is .Portal { .. }) { draw_node(n, mut v) } }
         }
+        for n in m.nodes { if n.kind is .Portal { spec } { draw_portal(n, spec, mut v) } }
     }
 }
 
 priv fn update_node_field(mut nodes: Vec<Node>, parent: ui.Id, target: ui.Id, value: str) -> bool {
     for n in mut nodes {
-        let id = parent.child(n.key)
+        let id = parent_for(n, parent).child(n.key)
         if id == target {
             if n.kind is .Field { label, value: old } {
                 if old == value { return false }
@@ -119,7 +186,7 @@ priv fn update_node_field(mut nodes: Vec<Node>, parent: ui.Id, target: ui.Id, va
             }
             return false
         }
-        if update_node_field(mut n.children, id, target, value) { return true }
+        if update_node_field(mut n.children, child_parent(n, id), target, value) { return true }
     }
     false
 }
@@ -176,7 +243,7 @@ pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Perm
 pub const MAX_NODES: u64 = 16384u64
 pub const MAX_DEPTH: u64 = 64u64
 pub const MAX_DECL_BYTES: u64 = 16777216u64
-priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64 }
+priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, overlays: u64 = 0u64 }
 
 priv fn validate_points(pt: f32) fails { KeyError } {
     if !std.f32.is_finite(pt) || pt < 0.0 || pt > 1000000.0 { fail KeyError.Invalid }
@@ -206,9 +273,12 @@ priv fn decl_bytes(mut budget: DeclBudget, text: str) fails { KeyError } {
 // Applying this at every ancestor proves equality of the whole shared path.
 priv fn index_prior(nodes: Vec<Node>, parent: ui.Id, mut prior: std.Map<u64, (u64, str)>) {
     for n in nodes {
-        let id = parent.child(n.key)
-        prior.insert(id.bits, (parent.bits, n.key.clone()))
-        index_prior(n.children, id, mut prior)
+        let p = parent_for(n, parent)
+        let id = p.child(n.key)
+        prior.insert(id.bits, (p.bits, n.key.clone()))
+        let cp = child_parent(n, id)
+        if cp != id { prior.insert(cp.bits, (id.bits, PANEL_KEY)) }
+        index_prior(n.children, cp, mut prior)
     }
 }
 
@@ -217,10 +287,11 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
     budget.nodes += 1u64
     validate_name(n.key)?
     decl_bytes(mut budget, n.key)?
-    let id = parent.child(n.key)
+    let actual_parent = parent_for(n, parent)
+    let id = actual_parent.child(n.key)
     record_id(id, mut seen)?
     if prior.get_cloned(id.bits) is .Some((old_parent, old_key)) {
-        if old_parent != parent.bits || old_key != n.key { fail KeyError.Duplicate }
+        if old_parent != actual_parent.bits || old_key != n.key { fail KeyError.Duplicate }
     }
     let box = n.layout
     // No caller-side frame-local style handle may leak into an owned declaration.
@@ -237,7 +308,22 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
     validate_color(n.paint.bg)?
     validate_color(n.paint.color)?
 
-    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack
+    let cp = child_parent(n, id)
+    if n.kind is .Portal { spec } {
+        if depth != 1u64 || budget.overlays >= 16u64 || spec.anchor.is_none() || n.paint.animate { fail KeyError.Invalid }
+        budget.overlays += 1u64
+        if budget.nodes == MAX_NODES { fail KeyError.Invalid }
+        budget.nodes += 1u64 // generated panel id is part of the same admitted tree
+        record_id(cp, mut seen)?
+        if prior.get_cloned(cp.bits) is .Some((old_p, old_k)) {
+            if old_p != id.bits || old_k != PANEL_KEY { fail KeyError.Duplicate }
+        }
+        validate_points(if spec.offset_main < 0.0 { -spec.offset_main } else { spec.offset_main })?
+        validate_points(if spec.offset_cross < 0.0 { -spec.offset_cross } else { spec.offset_cross })?
+        validate_points(spec.margin)?
+        if spec.anchor == id || spec.anchor == cp { fail KeyError.Invalid }
+    }
+    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack || n.kind is .Scroll || n.kind is .Portal { .. }
     if !container && n.children.len() != 0u64 { fail KeyError.Invalid }
     // These Blood leaves expose size and Style only: reject unused box settings
     // instead of silently promising to apply them. #50 will extend this seam.
@@ -256,7 +342,7 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         }
         _ => ()
     }
-    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior)? }
+    for child in n.children { validate_node(child, cp, depth + 1u64, mut budget, mut seen, prior)? }
 }
 
 pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> Permit fails { KeyError } {
@@ -314,10 +400,48 @@ pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree
 pub fn Tree.revision(t: Tree) -> u64 { t.model.rev }
 pub fn Tree.rect_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.scene.rect_of(id) }
 pub fn Tree.label(t: Tree, id: ui.Id) -> str { t.scene.a11y.speak(id) }
+/// Logical semantic relation in the generated frame, not a host screen-reader receipt.
+pub fn Tree.logical_semantic_parent(t: Tree, id: ui.Id) -> Option<ui.Id> {
+    if t.scene.a11y.node(id) is .Some(sem) { .Some(sem.parent) } else { .None }
+}
 pub fn Tree.control(t: Tree, id: ui.Id) -> Option<ui.authority.Pick> { t.scene.control(id) }
 pub fn Tree.prepared_stamp(t: Tree) -> Option<ui.authority.Stamp> { t.scene.prepared_stamp() }
 pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> bool { t.scene.submit_present(receipt) }
-pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool { t.scene.confirm_present(receipt, result) }
+pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool {
+    let before = t.control(t.focused())
+    let ok = t.scene.confirm_present(receipt, result)
+    if !ok || !(result is .Displayed) { return ok }
+    let count = t.scene.overlay_scope_count()
+    let common: u64 = 0u64
+    while common < count && common < t.saved_scopes.len() {
+        if t.scene.overlay_scope(common) is .Some(sc) && sc.id == t.saved_scopes[common].id {
+            common += 1u64
+        } else { break }
+    }
+    let restore: Option<ui.authority.Pick> = .None
+    while t.saved_scopes.len() > common {
+        if t.scopes.pop_scope() is .Some(old) {
+            if old.restore_node is .Some(ix) && ix.to_u64() < t.saved_scopes.len() {
+                restore = t.saved_scopes[ix.to_u64()].saved
+            }
+        }
+        t.saved_scopes.truncate(t.saved_scopes.len() - 1u64)
+    }
+    if common == count {
+        if restore is .Some(saved) { let _ = t.restore_focus(saved) }
+    }
+    for i in common..count {
+        let .Some(sc) = t.scene.overlay_scope(i) else { break }
+        let saved = if i == common { before } else { t.control(sc.anchor) }
+        if !t.scopes.push(ui.FocusScope { id: i.to_u32(), restore_node: .Some(i.to_u32()),
+            initial_node: .None, active_node: .None, trap: sc.modal }) { break }
+        t.saved_scopes.push(ScopeRestore { id: sc.id, saved })
+    }
+    if t.scopes.is_trapped() && t.focused().is_none() {
+        t.scene.input_with(mut t.model, .Key { key: .Tab }, draw_model, deliver)
+    }
+    ok
+}
 pub fn Tree.hovered(t: Tree) -> ui.Id { t.scene.hovered() }
 pub fn Tree.focused(t: Tree) -> ui.Id { t.scene.focused() }
 
@@ -334,12 +458,12 @@ pub fn Tree.restore_focus(mut t: Tree, saved: ui.authority.Pick) -> bool {
 }
 priv fn node_value(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> Option<str> {
     for n in nodes {
-        let id = parent.child(n.key)
+        let id = parent_for(n, parent).child(n.key)
         if id == target {
             if n.kind is .Field { value, .. } { return .Some(value.clone()) }
             return .None
         }
-        if node_value(n.children, id, target) is .Some(value) { return .Some(move value) }
+        if node_value(n.children, child_parent(n, id), target) is .Some(value) { return .Some(move value) }
     }
     .None
 }
@@ -359,7 +483,23 @@ pub fn Tree.edit_field(mut t: Tree, pick: ui.authority.Pick, change: ui.FieldCha
     t.scene.edit_field_with(mut t.model, id, change, draw_model, deliver)
 }
 pub fn Tree.input(mut t: Tree, ev: ui.Input) {
-    if t.model.rev != std.u64.MAX { t.scene.input_with(mut t.model, ev, draw_model, deliver) }
+    if t.model.rev == std.u64.MAX { return }
+    if ev is .Down { x, y } {
+        t.outside_consumed = false
+        if t.scene.overlay_outside_pending(x, y) {
+            t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+            let _ = t.scene.dismiss_outside_with(mut t.model, x, y, draw_model, deliver)
+            t.outside_consumed = true
+            return
+        }
+    }
+    if ev is .Up { .. } && t.outside_consumed { t.outside_consumed = false; return }
+    if ev is .Cancel { t.outside_consumed = false }
+    if ev is .Key { key: .Escape, .. } && t.scene.overlay_scope_count() > 0u64 && t.scene.overlay_composing() {
+        t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver)
+        return
+    }
+    t.scene.input_with(mut t.model, ev, draw_model, deliver)
 }
 pub fn Tree.dispatch(mut t: Tree, p: ui.authority.Pick) { t.scene.dispatch_pick_with(mut t.model, p, draw_model, deliver) }
 pub fn Tree.take_action(mut t: Tree) -> Option<u64> { std.mem.replace(mut t.model.delivered, .None) }
