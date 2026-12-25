@@ -1,6 +1,7 @@
 # Network-free Windows D3D12 host, pointer/scroll parity, and resource recovery gate (#3, #12 Win, #17 Win)
 param(
-    [string]$Pin = "C:\Users\tiany\vein-pin"
+    [string]$Pin = "C:\Users\tiany\vein-pin",
+    [string]$Work = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,7 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = if (Test-Path "C:\Users\tiany\vein-work-e1") { "C:\Users\tiany\vein-work-e1\build" } else { Join-Path $Repo "build" }
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } elseif (Test-Path "C:\Users\tiany\vein-work-e1") { "C:\Users\tiany\vein-work-e1\build" } else { Join-Path $Repo "build" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $Out = Join-Path $WorkRoot "win-host-$Stamp"
@@ -81,6 +82,9 @@ function Apply-VerifiedPatch {
 # Portable patches + Windows host patch (isolated from Mac/Linux patches)
 foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", "wheel-residual", "win-host")) {
     Apply-VerifiedPatch -PatchName $p
+}
+if (Test-Path (Join-Path $Repo "patches\blood-v0.0.22-win-uia-ime.patch")) {
+    Apply-VerifiedPatch -PatchName "win-uia-ime"
 }
 
 Copy-Item -Recurse -Force (Join-Path $Repo "engine") (Join-Path $Ws "engine")
