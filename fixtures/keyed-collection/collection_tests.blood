@@ -10,6 +10,7 @@ fn records(n: u64) -> Vec<vein_ui_engine.ListRecord> {
 
 test "100000 keyed records realize only viewport overscan and one sticky header" {
     let l = vein_ui_engine.KeyedList.open(records(100000u64), 200.0, 300.0, 100.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     assert l.count() == 100000u64
     assert l.realized_count() <= 40u64
     let _ = l.scroll_delta(120000.0)
@@ -18,6 +19,7 @@ test "100000 keyed records realize only viewport overscan and one sticky header"
 
 test "key and within-row survive sorting, measurements above, and removal" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let _ = l.scroll_delta(125.0)
     let .Some((key, within)) = l.anchor() else { assert false; return }
     // Heights 16,24,32,16,24,32: offset 125 is row 6 key, 13pt into it.
@@ -49,6 +51,7 @@ fn confirm(mut t: vein_ui_engine.Tree, fence: u64) {
 
 test "sticky header and body share widths and bounded scene nodes" {
     let l = vein_ui_engine.KeyedList.open(records(100000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -67,6 +70,7 @@ test "sticky header and body share widths and bounded scene nodes" {
 
 test "offscreen request realizes then waits exact receipt and cannot replay" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -104,6 +108,7 @@ test "measurement follows realized scene only and keeps key anchor across epoch"
         data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "abcdefgh abcdefgh abcdefgh", detail: "value", estimate: 20.0 })
     }
     let l = vein_ui_engine.KeyedList.open(move data, 160.0, 160.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 160.0, 160.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -125,6 +130,7 @@ test "measurement follows realized scene only and keeps key anchor across epoch"
 
 test "a new unavailable request cancels a pending action and another tree cannot authorize it" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
     defer vein_ui_engine.Tree.close(move t)
     let other = vein_ui_engine.Tree.open(128, 240.0, 200.0)
@@ -149,6 +155,7 @@ test "a new unavailable request cancels a pending action and another tree cannot
 
 test "nested list scroll returns only unconsumed residual to the ancestor" {
     let l = vein_ui_engine.KeyedList.open(records(10u64), 220.0, 100.0, 20.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 220.0, 100.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -172,6 +179,7 @@ test "anchor key clamps within measured row instead of jumping to another record
         data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "x", detail: "y", estimate: 100.0 })
     }
     let l = vein_ui_engine.KeyedList.open(move data, 200.0, 100.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(64, 200.0, 100.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -187,6 +195,7 @@ test "anchor key clamps within measured row instead of jumping to another record
 
 test "keyboard next skips section header and realizes offscreen option" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 100.0, 10.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 100.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -201,6 +210,7 @@ test "keyboard next skips section header and realizes offscreen option" {
 
 test "duplicate replacement rejects without changing selection or scroll; bottom request stays bounded" {
     let l = vein_ui_engine.KeyedList.open(records(100000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     assert l.request(99999u64, .Activate) && l.realized_count() <= 40u64
     assert l.select(99999u64)
     let before = l.anchor()
@@ -212,6 +222,7 @@ test "duplicate replacement rejects without changing selection or scroll; bottom
 
 test "composed consumer can realize a virtual action alongside ordinary scene content" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 240.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -225,6 +236,7 @@ test "composed consumer can realize a virtual action alongside ordinary scene co
 
 test "embedded collection binds full ordinary parent path and exact receipts" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 200.0, 180.0, 30.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 240.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -253,6 +265,7 @@ test "offscreen focus seats below a tall known sticky header" {
         data.push(vein_ui_engine.ListRecord { key: i, label: "row", detail: "value", estimate: 16.0 })
     }
     let l = vein_ui_engine.KeyedList.open(move data, 240.0, 160.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 160.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}
@@ -270,6 +283,7 @@ test "offscreen focus seats below a tall known sticky header" {
 // measurement against an older, hidden or not-yet-displayed environment.
 test "collection request and measure wait for exact environment presentation" {
     let l = vein_ui_engine.KeyedList.open(records(10000u64), 240.0, 200.0, 40.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
     let t = vein_ui_engine.Tree.open(128, 240.0, 200.0)
     defer vein_ui_engine.Tree.close(move t)
     let shell = ui.FakeShell {}

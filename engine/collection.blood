@@ -13,7 +13,8 @@ pub struct ListRecord {
     header: bool = false
 }
 
-pub struct KeyedList {
+// A bound pending request is a unique authority; a clone could replay it.
+pub linear struct KeyedList {
     priv records: Vec<ListRecord>
     priv index: std.Map<u64, u64>
     priv list: ui.VList
@@ -62,6 +63,11 @@ pub fn KeyedList.open(move rows: Vec<ListRecord>, width: f32, view: f32, over: f
     let index = list_index(rows)?
     let list = estimated_list(rows, view, over)
     KeyedList { records: move rows, index: move index, list: move list, width, view, over }
+}
+
+/// Consume the collection and its pending request; no authority survives close.
+pub fn KeyedList.close(move l: KeyedList) {
+    let KeyedList { .. } = move l
 }
 
 pub fn KeyedList.count(l: KeyedList) -> u64 { l.records.len() }

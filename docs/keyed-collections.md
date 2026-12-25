@@ -11,7 +11,10 @@ authority. Logical test evidence is not physical display or native a11y.
   per cell, row estimates 8–4096 pt, viewport 8–4096 pt and overscan ≤256
   pt. This bounds declared windows, including one decorative sticky copy.
   The list layout is fixed-size logical points; caller updates layout
-  constraints explicitly by `change_layout`.
+  constraints explicitly by `change_layout`. A `KeyedList` is linear: a
+  successful open must be consumed by `KeyedList.close(move l)` (normally
+  deferred alongside the owning Tree). This prevents duplicating confirmed
+  pending requests by clone/copy.
 - `scroll_delta(dy)` advances the existing Fenwick list; returns only the
   same-direction unconsumed residual for the caller to forward to an enclosing
   Scroll at that pointer. It never globally captures wheel traffic. Horizontal
@@ -63,7 +66,8 @@ authority. Logical test evidence is not physical display or native a11y.
 Run `scripts/keyed-collection.sh <pinned Blood release/source directory>`.
 It stages and checks the five existing upstream patches, including environment,
 without a new Blood patch, compiles the public retained fixture, regresses the existing
-portable engine/ABI tests, and builds an executable benchmark using FakeShell
+portable engine/ABI tests, rejects isolated clone/copy/unclosed programs at
+compile time, and builds an executable benchmark using FakeShell
 only (no native window, hardware or user data).
 
 The deterministic workload uses 100,000 records; repeated scroll and jumps
