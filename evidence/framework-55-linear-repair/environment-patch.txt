@@ -1,0 +1,7 @@
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  /tmp/vein5455-repair/patches/blood-v0.0.22-environment.patch

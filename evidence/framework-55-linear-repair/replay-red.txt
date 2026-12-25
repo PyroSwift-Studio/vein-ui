@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_keyed_collection.list binding duplicate cannot replay deferred action (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_keyed_collection:vein_keyed_collection.list binding duplicate cannot replay deferred action#b9356540d3c2 (fixtures/keyed-collection/collection_tests.blood:311)
+
+  rerun: blood test 'vein_keyed_collection.list binding duplicate cannot replay deferred action' --engine native
+listed=0 picked=15 executed=15 passed=14 failed=1 skipped=0 refused=0

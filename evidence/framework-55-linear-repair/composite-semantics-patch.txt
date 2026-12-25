@@ -1,0 +1,5 @@
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  /tmp/vein5455-repair/patches/blood-v0.0.22-composite.patch
