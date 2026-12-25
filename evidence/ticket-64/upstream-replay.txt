@@ -1,0 +1,3 @@
+window_render_test: ok
+{ reduced: false, ticks: 51, memory: 3735552, wasm: 674671 }
+{ reduced: true, ticks: 49, memory: 3735552, wasm: 674671 }
