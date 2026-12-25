@@ -302,3 +302,32 @@ test "spanning minimum contributes to both shared tracks without inventing viewp
     let .Some(b) = t.rect_of(id.child("b")) else { assert false; return }
     assert a.w == 65.0 && b.x == 75.0 && b.w == 65.0
 }
+
+test "adaptive removal retires anchored portal route in the same Scene" {
+    let t = vein_ui_engine.Tree.open(48, 900.0, 250.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let anchor = vein_ui_engine.group_id("main").child("adaptive").child("expanded")
+    t.commit_nodes(0u64, [
+        panel("main", .Fill),
+        vein_ui_engine.Node { key: "portal", kind: .Portal { spec: vein_ui_engine.OverlaySpec { anchor, dismiss_action: 5u64 } },
+            layout: ui.Box.fixed(90.0, 60.0),
+            children: [vein_ui_engine.Node { key: "action", kind: .Button { label: "Action", action: 7u64 }, layout: ui.Box.fixed(70.0, 25.0) }]
+        }
+    ], mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let id = vein_ui_engine.overlay_id("portal").child("action")
+    let .Some(old) = t.control(id) else { assert false; return }
+    t.input(.Resize { width: 320.0, height: 250.0 })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut t, 2u64)
+    assert t.control(id) is .None && t.control(anchor) is .None
+    t.dispatch(old)
+    assert t.take_action() is .None
+    t.input(.Resize { width: 900.0, height: 250.0 })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut t, 3u64)
+    let .Some(next) = t.control(id) else { assert false; return }
+    assert next.target.owner.gen != old.target.owner.gen
+    assert t.revision() == 1u64
+}

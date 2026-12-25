@@ -42,3 +42,9 @@ PNG / simple SVG consumer, then attempts a genuine Headless offscreen fixture
 An unavailable Headless device is a blocked lane, not an on-screen proof.
 
 Optional responsive foundations: [constraint sizing and weighted flow](docs/constraint-flow.md) (portable logical evidence, not native qualification).
+
+## Anchored overlays (portable)
+
+`scripts/anchored-overlays.sh /path/to/pinned-blood` exercises the typed
+scroll and root-layer portal seam: same-frame anchors, collision, modal
+routing, dismissal and focus restoration. See [anchored overlays](docs/anchored-overlays.md).

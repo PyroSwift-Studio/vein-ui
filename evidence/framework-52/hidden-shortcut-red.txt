@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.portal follows scrolled transformed anchor and escapes only ancestor clipping (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_anchor_projection_test.portal follows scrolled transformed anchor and escapes only ancestor clipping#9a72d71e4e66 (fixtures/identity/identity_tests.blood:173)
+
+  rerun: blood test 'vein_anchor_projection_test.portal follows scrolled transformed anchor and escapes only ancestor clipping' --engine native
+listed=0 picked=4 executed=4 passed=3 failed=1 skipped=0 refused=0

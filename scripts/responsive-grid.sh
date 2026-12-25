@@ -32,17 +32,18 @@ export BLOOD_OBJ_CACHE="$out/obj-cache" BLOOD_PKG_CACHE="$out/pkg-cache" BLOOD_N
 [[ $(shasum -a 256 "$BLOOD_STD_STORE/sysroot.k2" | cut -d ' ' -f1) == a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48 ]]
 git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C "$out/ws"
 "$repo/scripts/stage-constraint-flow.sh" "$out/ws" | tee "$out/constraint-flow-patch.txt"
+"$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
 mkdir "$out/ws/fixtures"
-cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$repo/fixtures/responsive-grid" "$out/ws/fixtures/"
+cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$repo/fixtures/responsive-grid" "$repo/fixtures/anchored-overlays" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"
 cat > "$out/ws/workspace.blood" <<'WORKSPACE'
-Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "fixtures/identity", "fixtures/constraint-flow", "fixtures/responsive-grid"] }
+Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "fixtures/identity", "fixtures/constraint-flow", "fixtures/responsive-grid", "fixtures/anchored-overlays"] }
 WORKSPACE
 cd "$out/ws"
-for file in fixtures/responsive-grid/responsive_tests.blood fixtures/constraint-flow/flow_tests.blood fixtures/identity/identity_tests.blood pkg/ui/slab_layout_tests.blood pkg/ui/memo_layout_tests.blood; do
+for file in fixtures/responsive-grid/responsive_tests.blood fixtures/constraint-flow/flow_tests.blood fixtures/identity/identity_tests.blood fixtures/anchored-overlays/overlay_tests.blood pkg/ui/kit/overlays_tests.blood pkg/ui/kit/tabs_tests.blood pkg/ui/slab_layout_tests.blood pkg/ui/memo_layout_tests.blood; do
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/responsive-grid/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-planned-grid* scripts/stage-constraint-flow.sh scripts/stage-planned-grid.sh scripts/responsive-grid.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/responsive-grid/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-planned-grid* patches/blood-v0.0.22-anchors* fixtures/anchored-overlays/*.blood scripts/stage-overlay-anchors.sh scripts/stage-constraint-flow.sh scripts/stage-planned-grid.sh scripts/responsive-grid.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.available side clamp actually remeasures panel child width at most once (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_anchor_projection_test.available side clamp actually remeasures panel child width at most once#a0cce523af12 (fixtures/identity/identity_tests.blood:227)
+1.00000000e+02 != 1.20000000e+01
+
+  rerun: blood test 'vein_anchor_projection_test.available side clamp actually remeasures panel child width at most once' --engine native
+listed=0 picked=5 executed=5 passed=4 failed=1 skipped=0 refused=0

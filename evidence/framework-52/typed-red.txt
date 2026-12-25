@@ -1,0 +1,11 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.OverlaySpec (fixtures/identity/identity_tests.blood) at fixtures/identity/identity_tests.blood:57:78
+  --> fixtures/identity/identity_tests.blood:57:78
+   |
+57 |         roots.push(vein_ui_engine.Node { key: "modal", kind: .Portal { spec: vein_ui_engine.OverlaySpec { anchor: vein_ui_engine.node_id("content", "anchor"), modal: true, dismiss_action: 10u64 } },
+[load] rejected unbound_name: vein_ui_engine.overlay_id (fixtures/identity/identity_tests.blood) at fixtures/identity/identity_tests.blood:82:17
+  --> fixtures/identity/identity_tests.blood:82:17
+   |
+82 |     let field = vein_ui_engine.overlay_id("modal").child("field")
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

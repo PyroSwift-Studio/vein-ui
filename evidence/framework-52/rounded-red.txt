@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.fully rounded-corner-clipped anchor hides modal and all controls (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_identity_replay:vein_anchor_projection_test.fully rounded-corner-clipped anchor hides modal and all controls#787a0293639d (fixtures/identity/identity_tests.blood:255)
+
+  rerun: blood test 'vein_anchor_projection_test.fully rounded-corner-clipped anchor hides modal and all controls' --engine native
+listed=0 picked=6 executed=6 passed=5 failed=1 skipped=0 refused=0
