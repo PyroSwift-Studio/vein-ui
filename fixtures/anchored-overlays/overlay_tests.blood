@@ -292,16 +292,21 @@ test "no available panel side hides modal barrier, invalid portal stays transact
         catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
     assert rejected && t.revision() == 1u64 && t.control(anchor) == old && t.prepared_stamp() == before
 }
-test "modal blocks independent portal anchored to background" {
-    let t = vein_ui_engine.Tree.open(32, 320.0, 200.0)
-    defer vein_ui_engine.Tree.close(move t)
-    let shell = ui.FakeShell {}
-    let roots = typed_decl(true, false, true)
+fn unrelated_decl(open: bool) -> Vec<vein_ui_engine.Node> {
+    let roots = typed_decl(open, false, true)
     roots.push(vein_ui_engine.Node { key: "unrelated", kind: .Portal { spec: vein_ui_engine.OverlaySpec {
         anchor: vein_ui_engine.node_id("content", "bg"), dismiss_action: 66u64, placement: .RightStart
       }, }, layout: ui.Box.fixed(70.0, 25.0), children: [
         vein_ui_engine.Node { key: "act", kind: .Button { label: "Background portal", action: 88u64 }, layout: ui.Box.fixed(70.0, 25.0) }
       ] })
+    roots
+}
+
+test "modal blocks independent portal anchored to background" {
+    let t = vein_ui_engine.Tree.open(32, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let roots = unrelated_decl(true)
     t.commit_nodes(0, move roots, mut shell, ui.OutlineText {})?
     confirm_typed(mut t, 1)
     let act = vein_ui_engine.overlay_id("unrelated").child("act")
@@ -318,6 +323,16 @@ test "modal blocks independent portal anchored to background" {
     assert t.take_action() != .Some(88u64)
     t.input(.Key { key: .Escape })
     assert t.take_action() == .Some(10u64)
+    // Scope gate is not sticky: after the modal is absent in a newly confirmed
+    // frame, the independently anchored portal becomes reachable again.
+    t.commit_nodes(1, unrelated_decl(false), mut shell, ui.OutlineText {})?
+    assert t.control(act) is .None
+    confirm_typed(mut t, 2)
+    assert t.control(act) is .Some(_)
+    let .Some(r) = t.rect_of(act) else { assert false; return }
+    t.input(.Down { x: r.x + 2.0, y: r.y + 2.0 })
+    t.input(.Up { x: r.x + 2.0, y: r.y + 2.0 })
+    assert t.take_action() == .Some(88u64)
 }
 
 test "modal allows transitive submenu descendants but rejects unrelated modal" {
@@ -343,6 +358,31 @@ test "modal allows transitive submenu descendants but rejects unrelated modal" {
     assert t.label(wrong) == "" && t.displayed_semantic_parent(wrong) is .None
     t.input(.Focus { id: sub })
     assert t.focused() == sub
+    t.input(.Key { key: .Escape })
+    assert t.take_action() == .Some(30u64)
+}
+
+
+test "nested modal admits its own submenu and isolates outer modal controls" {
+    let t = vein_ui_engine.Tree.open(48, 420.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let roots = typed_decl(true, true, true)
+    roots[2].kind = .Portal { spec: vein_ui_engine.OverlaySpec {
+        anchor: vein_ui_engine.overlay_id("modal").child("submenu"), modal: true, placement: .RightStart, dismiss_action: 20u64
+    } }
+    roots.push(vein_ui_engine.Node { key: "inner", kind: .Portal { spec: vein_ui_engine.OverlaySpec {
+        anchor: vein_ui_engine.overlay_id("menu").child("action"), placement: .RightStart, dismiss_action: 30u64
+    } }, layout: ui.Box.fixed(60.0, 30.0), children: [
+        vein_ui_engine.Node { key: "item", kind: .Button { label: "Inner item", action: 31u64 }, layout: ui.Box.fixed(60.0, 30.0) }
+    ] })
+    t.commit_nodes(0, move roots, mut shell, ui.OutlineText {})?
+    confirm_typed(mut t, 1)
+    let inner = vein_ui_engine.overlay_id("inner").child("item")
+    let outer = vein_ui_engine.overlay_id("modal").child("field")
+    assert t.control(inner) is .Some(_) && t.control(outer) is .None
+    t.input(.Focus { id: outer })
+    assert t.focused() != outer
     t.input(.Key { key: .Escape })
     assert t.take_action() == .Some(30u64)
 }
