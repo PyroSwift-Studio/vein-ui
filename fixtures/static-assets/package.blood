@@ -1,0 +1,4 @@
+Package {
+    name: "vein_static_assets"
+    deps: [Dep { name: "vein_assets" }, Dep { name: "image" }, Dep { name: "svg" }, Dep { name: "xml" }, Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.render_plan" }]
+}

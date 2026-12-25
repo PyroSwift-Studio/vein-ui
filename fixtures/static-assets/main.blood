@@ -1,0 +1,58 @@
+namespace vein_static_assets
+
+priv fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { vein_assets.Failure } {
+        let bytes = png_fixture()
+        for scale in [1u64, 2u64] {
+            let mode = ui.SurfaceMode.Headless { scale: if scale == 1u64 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x } }
+            let sh = ui.Window.open(32.0, 40.0, "Static fixture", ui.tokens.Theme.Dark, mode)
+            defer sh.close()
+            if !sh.is_open() { std.sys.Stdio.eprintln("BLOCKED: native Headless Window.open returned closed; no device/pixel evidence"); return 10u8 }
+            let size = sh.pixel_size()
+            let sw = 32u64 * scale
+            let shh = 40u64 * scale
+            if !(size.w.to_u64() == sw && size.h.to_u64() == shh) { std.sys.Stdio.eprintln("offscreen failure check=2"); return 11u8 }
+            let c = vein_assets.Cache.new()
+            let ps = vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 16u64 * scale, h: 16u64 * scale }
+            let ss = vein_assets.Stamp { owner: 2u64, source_gen: 1u64, device_gen: 1u64, w: 16u64 * scale, h: 16u64 * scale }
+            let pk = c.prepare(ps, .Png, bytes.view_of())?
+            let sk = c.prepare(ss, .Svg, icon())?
+            let .Some(p) = c.current(ps, pk) else { return 4u8 }
+            let .Some(s) = c.current(ss, sk) else { return 4u8 }
+            let png = sh.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+            let svg = sh.upload_image(s.pixels.view_of(), s.w.to_u64(), s.h.to_u64())
+            if png.is_none() || svg.is_none() || png == svg { std.sys.Stdio.eprintln("offscreen failure check=3"); return 12u8 }
+            let scene = ui.Scene.open<Msg>(16u64, 32.0, 40.0)
+            defer scene.close()
+            let app = Gallery { png: from_upload(png), svg: from_upload(svg) }
+            let _ = scene.step(app, mut sh, ui.OutlineText {})
+            let empty: [u8; 0] = []
+            let _ = sh.flush_offscreen(empty, .Paint, false)
+            let n = sw * shh * 4u64
+            let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+            if !(sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, n)) == n) { std.sys.Stdio.eprintln("offscreen failure check=4"); return 13u8 }
+            // Exact opaque interior, away from filtering boundaries.
+            for y in [4u64, 20u64] {
+                let at = ((y * scale) * sw + 4u64 * scale) * 4u64
+                if !(px[at] <= 2u8 && px[at+1u64] <= 2u8 && px[at+2u64] >= 253u8 && px[at+3u64] == 255u8) { std.sys.Stdio.eprintln("offscreen failure check=5"); return 14u8 }
+            }
+            let at = ((28u64 * scale) * sw + 12u64 * scale) * 4u64
+            if !(px[at] >= 253u8 && px[at+1u64] <= 2u8 && px[at+2u64] <= 2u8 && px[at+3u64] == 255u8) { std.sys.Stdio.eprintln("offscreen failure check=6"); return 15u8 }
+            // Unmount then flush before releasing owned images.
+            app.mounted = false
+            scene.invalidate()
+            let _ = scene.step(app, mut sh, ui.OutlineText {})
+            let _ = sh.flush_offscreen(empty, .Paint, false)
+            if !(sh.core.fb.images.len() == 0u64) { std.sys.Stdio.eprintln("offscreen failure check=7"); return 16u8 }
+            sh.release_image(png)
+            sh.release_image(svg)
+            std.sys.Stdio.eprintln("PASS genuine offscreen readback scale=$scale width=$sw height=$shh")
+        }
+
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        try { run()? } catch { _ => 3u8 }
+    }
+}

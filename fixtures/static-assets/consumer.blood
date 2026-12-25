@@ -1,0 +1,43 @@
+namespace vein_static_assets
+
+fn icon() -> str { "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='1' width='1' height='1' fill='#0000ff'/></svg>" }
+
+fn png_fixture() -> Vec<u8> { [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 6u8, 0u8, 0u8, 0u8, 114u8, 182u8, 13u8, 36u8, 0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8, 8u8, 27u8, 24u8, 128u8, 52u8, 144u8, 205u8, 192u8, 0u8, 0u8, 58u8, 220u8, 5u8, 124u8, 127u8, 215u8, 35u8, 28u8, 0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8] }
+enum Msg { Noop }
+
+@derive(Copy)
+enum AssetView {
+    Ready(ui.ImageId)
+    Rejected(vein_assets.Failure)
+    MissingTexture
+}
+
+fn from_upload(id: ui.ImageId) -> AssetView {
+    if id.is_none() || id.is_external() { .MissingTexture } else { .Ready(id) }
+}
+
+fn asset_box(mut v: ui.View<Msg>, key: str, asset: AssetView) {
+    let size = ui.Size { w: 16.0, h: 16.0 }
+    match asset {
+        .Ready(id) => v.image(key, size, id)
+        .Rejected(_) | .MissingTexture => {
+            let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 0u8, 255u8, 1.0)) })
+            v.spacer_styled(key, .Fixed(size.w), .Fixed(size.h), style)
+        }
+    }
+}
+
+@derive(Copy)
+struct Gallery { png: AssetView, svg: AssetView, mounted: bool = true }
+
+impl ui.App<Msg> for Gallery {
+    fn draw(s: Gallery, mut v: ui.View<Msg>) {
+        v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+            if s.mounted {
+                asset_box(mut v, "png", s.png)
+                asset_box(mut v, "svg", s.svg)
+            }
+        }
+    }
+    fn on(mut s: Gallery, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
