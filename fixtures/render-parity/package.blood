@@ -1,0 +1,16 @@
+Package {
+    name: "vein_render_parity"
+    version: "0.1.0"
+    entry: "vein_render_parity.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "vein_ui_engine" },
+        Dep { name: "vein_assets" },
+        Dep { name: "image" },
+        Dep { name: "svg" },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.render_plan" },
+    ]
+    test_deps: [Dep { name: "verify" }]
+}

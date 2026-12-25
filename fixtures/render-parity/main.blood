@@ -1,0 +1,338 @@
+namespace vein_render_parity
+
+pub const PIN_SEED: u64 = 0x5645494e00000041u64
+pub const PIN_CLOCK_NS: u64 = 1000000000u64
+pub const PIN_CLOCK_STEP_NS: u64 = 16666667u64
+pub const PIN_FONT: str = "OutlineText"
+pub const PIN_DPR: u64 = 1u64
+pub const PIN_VIEWPORT_W: f32 = 160.0
+pub const PIN_VIEWPORT_H: f32 = 120.0
+
+pub fn svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='0' width='1' height='2' fill='#00ff00'/></svg>"
+}
+
+pub fn png_source() -> Vec<u8> {
+    [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 6u8, 0u8, 0u8, 0u8, 114u8, 182u8, 13u8, 36u8, 0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8, 8u8, 27u8, 24u8, 128u8, 52u8, 144u8, 205u8, 192u8, 0u8, 0u8, 58u8, 220u8, 5u8, 124u8, 127u8, 215u8, 35u8, 28u8, 0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8]
+}
+
+pub fn asset_stamp(owner: u64, device: u64) -> vein_assets.Stamp {
+    vein_assets.Stamp { owner, source_gen: 1u64, device_gen: device, w: 16u64, h: 16u64 }
+}
+
+fn panel_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", key) }
+fn asset_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", "assets_row").child(key) }
+
+fn make_frame_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    submit_serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial
+        status
+    }
+}
+
+fn confirm_at(mut t: vein_ui_engine.Tree, device_gen: u64, layer_gen: u64, serial: u64, presented_ns: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    assert t.submit_present(ui.authority.Submission { stamp, device_gen, fence: serial })
+    assert t.confirm_with_receipt(make_frame_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns }))
+    stamp
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+priv fn encode_hex(bytes: [u8]) -> str {
+    let out: str = ""
+    std.text.reserve(mut out, bytes.len * 2u64)
+    for b in bytes {
+        out.push_byte(hex_nibble(b >> 4u8))
+        out.push_byte(hex_nibble(b & 15u8))
+    }
+    out
+}
+
+priv fn push_hex_byte(mut out: str, b: u8) {
+    out.push_byte(hex_nibble(b >> 4u8))
+    out.push_byte(hex_nibble(b & 15u8))
+}
+
+priv fn json_str(s: str) -> str {
+    let out: str = "\""
+    std.text.reserve(mut out, s.len + 4u64)
+    for i in 0u64..s.len {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b < 32u8 {
+            out.push("\\u00")
+            push_hex_byte(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn json_bool(v: bool) -> str { if v { "true" } else { "false" } }
+
+priv fn json_rect(r: ui.Rect) -> str {
+    "{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}"
+}
+
+priv fn json_pixel_rect(p: vein_ui_engine.PixelRect) -> str {
+    "{\"left\":${p.left},\"top\":${p.top},\"right\":${p.right},\"bottom\":${p.bottom}}"
+}
+
+priv fn serialize_geometry_entry(name: str, g: vein_ui_engine.PresentedGeometry) -> str {
+    "{\"name\":${json_str(name)},\"id\":${g.id.bits},\"stamp_rev\":${g.stamp.rev},\"laid\":${json_rect(g.laid)},\"rect\":${json_rect(g.rect)},\"visible_rect\":${json_rect(g.visible_rect)},\"pixel_rect\":${json_pixel_rect(g.pixel_rect)},\"scale_x\":${g.scale_x},\"scale_y\":${g.scale_y},\"backing_scale\":${g.backing_scale},\"overlay\":${json_bool(g.overlay)}}"
+}
+
+priv fn trace_entry(step: u64, phase: str, clock_ns: u64, commit_rev: u64, stamp_rev: u64, outcome: str) -> str {
+    "{\"step\":$step,\"phase\":${json_str(phase)},\"clock_ns\":$clock_ns,\"commit_rev\":$commit_rev,\"stamp_rev\":$stamp_rev,\"outcome\":${json_str(outcome)}}"
+}
+
+priv fn neg_entry(name: str, expected: str, observed: str, passed: bool) -> str {
+    "{\"control\":${json_str(name)},\"expected\":${json_str(expected)},\"observed\":${json_str(observed)},\"passed\":${json_bool(passed)}}"
+}
+
+pub struct ParityReplayReport {
+    bundle_json: str
+    svg_rgba: Vec<u8>
+    png_rgba: Vec<u8>
+}
+
+pub fn run_parity_replay() -> ParityReplayReport fails { vein_ui_engine.KeyError, vein_assets.Failure, image.Error } {
+    let trace: Vec<str> = []
+    let negs: Vec<str> = []
+
+    // 1. Explicit renderer fallback policy checks (#41).
+    let mac_no_cpu = vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Unavailable) == .Err(.Unsupported)
+        && vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Active(.Metal)) == .Err(.Unsupported)
+    let forced_no_adapter_policy = vein_ui_engine.active_renderer(.Mac, .Default, .Unavailable) == .Err(.Unavailable)
+        && vein_ui_engine.active_renderer(.Windows, .Default, .Unavailable) == .Err(.Unavailable)
+        && vein_ui_engine.active_renderer(.Linux, .Default, .Unavailable) == .Err(.Unavailable)
+    let forced_loss_policy = vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost)
+        && vein_ui_engine.active_renderer(.Mac, .HardwareOnly, .Active(.Metal)) == .Err(.UnverifiedAdapter)
+        && vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) == .Ok(.Metal)
+    let software_policy = vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(.D3D12Warp)) == .Ok(.D3D12Warp)
+        && vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(.D3D12Warp)) == .Err(.WrongMode)
+        && vein_ui_engine.active_renderer(.Linux, .SoftwareDriverOnly, .Active(.VulkanLavapipe)) == .Ok(.VulkanLavapipe)
+        && vein_ui_engine.active_renderer(.Linux, .HardwareOnly, .Active(.VulkanLavapipe)) == .Err(.WrongMode)
+        && vein_ui_engine.active_renderer(.Mac, .Default, .Active(.D3D12Warp)) == .Err(.WrongMode)
+    assert mac_no_cpu && forced_no_adapter_policy && forced_loss_policy && software_policy
+    negs.push(neg_entry("mac_no_cpu_whole_scene", "RenderFailure.Unsupported", "RenderFailure.Unsupported", mac_no_cpu))
+
+    // 2. CPU pkg/svg + pkg/image asset reference oracle (NOT a whole-scene CPU renderer).
+    let cache = vein_assets.Cache.new()
+    let svg_st = asset_stamp(1u64, 1u64)
+    let png_st = asset_stamp(2u64, 1u64)
+    let prep_svg = cache.prepare(svg_st, .Svg, svg_source())?
+    let .Some(svg_view) = cache.current(svg_st, prep_svg) else { assert false; fail vein_assets.Failure.Malformed }
+    let svg_pixels: Vec<u8> = []
+    for b in svg_view.pixels { svg_pixels.push(b) }
+    let svg_img = image.Image { w: svg_view.w, h: svg_view.h, pixels: move svg_pixels }
+
+    let png_bytes = png_source()
+    let prep_png = cache.prepare(png_st, .Png, png_bytes.view_of())?
+    let .Some(png_view) = cache.current(png_st, prep_png) else { assert false; fail vein_assets.Failure.Malformed }
+    let png_pixels: Vec<u8> = []
+    for b in png_view.pixels { png_pixels.push(b) }
+    let png_img = image.Image { w: png_view.w, h: png_view.h, pixels: move png_pixels }
+
+    // Cross-check CPU SVG raster against independent hand-derived 16x16 array via image.diff.
+    let expected_svg_buf: Vec<u8> = []
+    for _y in 0u64..16u64 {
+        for x in 0u64..16u64 {
+            if x < 8u64 {
+                expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            } else {
+                expected_svg_buf.push(0u8); expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            }
+        }
+    }
+    let expected_svg_img = image.Image { w: 16u32, h: 16u32, pixels: move expected_svg_buf }
+    let svg_diff = image.diff(expected_svg_img, svg_img, image.DiffOptions.exact())?
+    assert svg_diff.passed() && svg_diff.max_delta == 0u8
+
+    // Verify tolerance boundary in image.diff: +2 LSB passes within(2), +3 LSB fails within(2).
+    let near_buf: Vec<u8> = []
+    let far_buf: Vec<u8> = []
+    for b in svg_img.pixels { near_buf.push(b); far_buf.push(b) }
+    near_buf[0u64] = 253u8
+    far_buf[0u64] = 252u8
+    let near_img = image.Image { w: 16u32, h: 16u32, pixels: move near_buf }
+    let far_img = image.Image { w: 16u32, h: 16u32, pixels: move far_buf }
+    assert image.diff(svg_img, near_img, image.DiffOptions.within(2u8))?.passed()
+    assert !image.diff(svg_img, far_img, image.DiffOptions.within(2u8))?.passed()
+
+    // 3. Forced NoAdapter resource check (device_gen == 0).
+    let no_adapter_pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 0u64, 1u64)
+    let no_adapter_err = no_adapter_pool.acquire(1u32, .Image, 16u32, 16u32) == .Err(.NoAdapter)
+    assert no_adapter_err
+    negs.push(neg_entry("forced_no_adapter", "RecoveryError.NoAdapter", "RecoveryError.NoAdapter", no_adapter_err))
+
+    // 4. Retained mixed asset/text Tree + ResourcePool + SurfaceLifecycle.
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 1u64, 1u64)
+    let .Ok(svg_lease) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(png_lease) = pool.acquire(2u32, .Image, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    let shell = ui.FakeShell {}
+    let t = vein_ui_engine.Tree.open(64u64, PIN_VIEWPORT_W, PIN_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(t.window_id(), 1u64, 1u64, 1u64)
+
+    let clock_ns = PIN_CLOCK_NS
+    t.input(.Tick { now_ns: clock_ns })
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.0
+        font_scale: 1.0
+        theme: .Dark
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: PIN_VIEWPORT_W
+            logical_height: PIN_VIEWPORT_H
+            pixel_width: 160u32
+            pixel_height: 120u32
+        })
+    })
+    t.commit_nodes(0u64, vein_ui_engine.parity_fixture_declarations(svg_lease.slot, png_lease.slot, "metal"), mut shell, ui.OutlineText {})?
+    trace.push(trace_entry(1u64, "commit_mixed_assets", clock_ns, t.revision(), 0u64, "committed"))
+
+    let .Some(prep1) = t.prepared_stamp() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(_) = pool.submit_frame(prep1, 1u64, [svg_lease, png_lease]) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let stamp1 = confirm_at(mut t, 1u64, 1u64, 1u64, clock_ns)
+    let rec1 = make_frame_receipt(stamp1, 1u64, 1u64, 1u64, .Confirmed { presented_ns: clock_ns })
+    assert pool.settle_receipt(rec1) is .Ok(())
+    lifecycle.note_confirmed(rec1)
+    trace.push(trace_entry(2u64, "confirm_present_1", clock_ns, t.revision(), stamp1.rev, "confirmed"))
+
+    let .Ok(g_panel) = t.presented_geometry(vein_ui_engine.group_id("panel")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_title) = t.presented_geometry(panel_id("title")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_svg) = t.presented_geometry(asset_id("svg_asset")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_png) = t.presented_geometry(asset_id("png_asset")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_run) = t.presented_geometry(panel_id("run")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_field) = t.presented_geometry(panel_id("field")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_swatch) = t.presented_geometry(panel_id("swatch")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(sem_snap) = t.semantic_snapshot() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    // 5. Stale lease & forced device-loss typed errors + recovery preserving Tree logical state.
+    let .Ok(svg_lease2) = pool.replace(svg_lease, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let stale_lease_ok = (pool.validate_lease(svg_lease) is .Err(.StaleHandle))
+        && (pool.submit_frame(stamp1, 2u64, [svg_lease]) is .Err(.StaleHandle))
+        && (pool.retire(svg_lease) is .Err(.StaleHandle))
+    assert stale_lease_ok
+    negs.push(neg_entry("stale_lease", "RecoveryError.StaleHandle", "RecoveryError.StaleHandle", stale_lease_ok))
+    assert pool.reclaim_one() == .Some(svg_lease)
+
+    clock_ns += PIN_CLOCK_STEP_NS
+    lifecycle.mark_device_lost(.DeviceLost)
+    let loss_err = (lifecycle.can_present() is .Err(.DeviceLost))
+        && (vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost))
+    assert loss_err
+    negs.push(neg_entry("forced_device_loss", "DeviceLost", "DeviceLost", loss_err))
+    let released = pool.invalidate_for_recovery(2u64, 2u64, true)
+    assert released.len() == 2u64
+    let _ = svg_lease2
+    assert lifecycle.recover_device(2u64, 2u64, 2u64) is .Ok(())
+    t.prepare_surface_recovery()
+    assert t.value_of(panel_id("field")) == .Some("metal")
+    trace.push(trace_entry(3u64, "device_loss_recovered", clock_ns, t.revision(), stamp1.rev, "recovered_gen_2"))
+
+    let trace_json: str = "["
+    for i in 0u64..trace.len() {
+        if i > 0u64 { trace_json.push(",") }
+        trace_json.push(trace[i])
+    }
+    trace_json.push("]")
+
+    let negs_json: str = "["
+    for i in 0u64..negs.len() {
+        if i > 0u64 { negs_json.push(",") }
+        negs_json.push(negs[i])
+    }
+    negs_json.push("]")
+
+    let geom_list = "["
+    geom_list.push(serialize_geometry_entry("panel", g_panel))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("title", g_title))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("svg_asset", g_svg))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("png_asset", g_png))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("run", g_run))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("field", g_field))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("swatch", g_swatch))
+    geom_list.push("]")
+
+    let stats = pool.stats()
+    let geometry_resource_json = "{\"viewport\":{\"w\":${PIN_VIEWPORT_W},\"h\":${PIN_VIEWPORT_H},\"dpr\":$PIN_DPR},\"geometry\":$geom_list,\"resources\":{\"device_gen\":${pool.device_gen()},\"layer_gen\":${pool.layer_gen()},\"allocated_total\":${stats.allocated_total},\"reclaimed_total\":${stats.reclaimed_total},\"rejected_stale\":${stats.rejected_stale},\"surface_device_loss_count\":${lifecycle.device_loss_count},\"surface_recovery_count\":${lifecycle.recovery_count}}}"
+    let semantic_json = "{\"window_slot\":\"primary\",\"stamp_rev\":${sem_snap.stamp.rev},\"node_count\":${sem_snap.nodes.len()}}"
+    let pin_json = "{\"seed\":$PIN_SEED,\"clock_ns\":$PIN_CLOCK_NS,\"clock_step_ns\":$PIN_CLOCK_STEP_NS,\"font\":${json_str(PIN_FONT)},\"dpr\":$PIN_DPR,\"viewport\":{\"w\":160,\"h\":120}}"
+    let lanes_json = "{\"pure_replay\":\"PASS\",\"cpu_oracle\":\"DELEGATED_TO_HARNESS\",\"offscreen_gpu\":\"SEPARATE_LANE\",\"d3d12_warp\":\"BLOCKED\",\"vulkan_lavapipe\":\"BLOCKED\",\"mac_cpu_whole_scene\":\"Unsupported\",\"physical_hardware\":\"BLOCKED_OR_NOT_CLAIMED\"}"
+    let bundle_json = "{\"schema\":2,\"pin\":$pin_json,\"evidence_lanes\":$lanes_json,\"trace\":$trace_json,\"geometry_resource_snapshot\":$geometry_resource_json,\"semantic_snapshot\":$semantic_json,\"negative_controls\":$negs_json}"
+
+    ParityReplayReport {
+        bundle_json
+        svg_rgba: move svg_img.pixels
+        png_rgba: move png_img.pixels
+    }
+}
+
+priv fn out_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => () }
+}
+
+priv fn exercise() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { vein_ui_engine.KeyError, vein_assets.Failure, image.Error } {
+    if vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Unavailable) != .Err(.Unsupported) { return 20u8 }
+
+    let r1 = run_parity_replay()?
+    let r2 = run_parity_replay()?
+    if r1.bundle_json != r2.bundle_json { return 25u8 }
+
+    out_line("VEIN_PARITY_BUNDLE_JSON=${r1.bundle_json}")
+    out_line("VEIN_PARITY_SVG_RGBA_HEX=${encode_hex(r1.svg_rgba.view_of())}")
+    out_line("VEIN_PARITY_PNG_RGBA_HEX=${encode_hex(r1.png_rgba.view_of())}")
+
+    let off = vein_ui_engine.render_parity_native(r1.svg_rgba.view_of(), r1.png_rgba.view_of())?
+    if off.code == 10u8 {
+        assert vein_ui_engine.active_renderer(.Mac, .Default, .Unavailable) == .Err(.Unavailable)
+        std.sys.Stdio.eprintln("BLOCKED native_offscreen: no Metal adapter; Mac has no CPU whole-scene fallback (Unsupported)")
+        return 10u8
+    }
+    if off.code != 0u8 { return off.code }
+    if vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) != .Ok(.Metal) { return 34u8 }
+
+    out_line("VEIN_PARITY_BGRA_HEX=${off.bgra_hex}")
+    std.sys.Stdio.eprintln("PASS native_offscreen backend=Metal adapter_identity=unverified physical_display=false bright_title=${off.bright}")
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        try { exercise()? } catch { _ => 3u8 }
+    }
+}

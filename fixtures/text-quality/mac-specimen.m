@@ -19,9 +19,11 @@ static const char *neutral = "AV fi I1l 0O 012345";
 static const char *mixed = "AV 中文 👩‍💻 אבג";
 static const char *latin = "AV fi I1l";
 static const char *rtl = "אבג";
+static const char *editable = "Hi 中文 你好";
 static const uint64_t mixedStops[] = {0,1,2,3,6,9,10,21,22,24,26,28};
 static const uint64_t latinStops[] = {0,1,2,3,4,5,6,7,8,9};
 static const uint64_t rtlStops[] = {0,2,4,6};
+static const uint64_t editableStops[] = {0,1,2,3,6,9,10,13,16};
 
 typedef struct {
     float width, metrics[4], mixed[12], latin[10], rtl[4];
@@ -200,6 +202,91 @@ static void ink_geometry(Pixels p,float scale,const char *path,float pt,Observat
     CFRelease(line);CFRelease(ref);
 }
 
+static void verify_editable_coherence(UiMetal *m, UiMetal *fresh, float scale, Pixels p, Pixels q) {
+    CTFontRef ref=reference_font(sans,14.0f);
+    NSAttributedString *a=[[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:editable]
+        attributes:@{(__bridge NSString *)kCTFontAttributeName:(__bridge id)ref}];
+    CTLineRef line=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)a);
+    REQUIRE(line);
+    float adv=advance(m,FACE_SANS,14.0f,editable);
+    REQUIRE(close_enough(adv,(float)CTLineGetTypographicBounds(line,NULL,NULL,NULL)));
+    float pts[9]={0};
+    offsets(m,FACE_SANS,14.0f,editable,editableStops,9,pts);
+    REQUIRE(close_enough(pts[0],0) && close_enough(pts[8],adv));
+    for(size_t i=1;i<9;i++) REQUIRE(pts[i]>pts[i-1]);
+
+    const char *shortEdit="Hi 中文 i";
+    const uint64_t shortStops[]={0,1,2,3,6,9,10,11};
+    float shortPts[8]={0};
+    offsets(m,FACE_SANS,14.0f,shortEdit,shortStops,8,shortPts);
+    REQUIRE(pts[7]>shortPts[7]);
+
+    const unsigned modes[]={1,2,3};
+    for(size_t mi=0;mi<3;mi++) {
+        unsigned mode=modes[mi];
+        QuadInst quads[4]={0};
+        quads[0].rect=(blood_f32x4){0,0,W,H};
+        quads[0].fill=(blood_f16x4){mode==3?1:0,mode==3?1:0,mode==3?1:0,mode==2?0.5f:1};
+        quads[1].rect=(blood_f32x4){8+pts[3],6,pts[5]-pts[3],20};
+        quads[1].fill=(blood_f16x4){0.05f,0.25f,0.90f,1.0f};
+        quads[2].rect=(blood_f32x4){8+pts[6],26,pts[8]-pts[6],2};
+        quads[2].fill=(blood_f16x4){0.95f,0.70f,0.0f,1.0f};
+        quads[3].rect=(blood_f32x4){8+pts[7],6,2.0f,18};
+        quads[3].fill=(blood_f16x4){0.0f,0.95f,0.0f,1.0f};
+
+        TextRun t={0};
+        t.rect=(blood_f32x4){8,4,W-16.0f,LINE_H};
+        t.byte_len=(uint32_t)strlen(editable);
+        t.size_milli=(uint16_t)(16*14);
+        t.face=FACE_SANS;
+        memset(t.rgba,255,4);
+        if(mode==3) memset(t.rgba,0,3);
+
+        REQUIRE(ui_metal_render_frame(m,quads,4,NULL,0,NULL,0,&t,1,
+            (const uint8_t *)editable,strlen(editable),NULL,0,NULL,0,NULL,0,0,
+            UI_METAL_FRAME_OFFSCREEN|UI_METAL_FRAME_NO_GLYPH_BUDGET)>0);
+        REQUIRE(ui_metal_read_pixels(m,p.bytes,p.n)==p.n);
+
+        REQUIRE(ui_metal_render_frame(fresh,quads,4,NULL,0,NULL,0,&t,1,
+            (const uint8_t *)editable,strlen(editable),NULL,0,NULL,0,NULL,0,0,
+            UI_METAL_FRAME_OFFSCREEN|UI_METAL_FRAME_NO_GLYPH_BUDGET)>0);
+        REQUIRE(ui_metal_read_pixels(fresh,q.bytes,q.n)==q.n);
+        REQUIRE(memcmp(p.bytes,q.bytes,p.n)==0);
+
+        uint32_t sel_y=(uint32_t)lroundf(scale*6.5f);
+        uint32_t sel_x0=p.w, sel_x1=0;
+        for(uint32_t x=0;x<p.w;x++) {
+            uint8_t *px=p.bytes+((size_t)sel_y*p.w+x)*4;
+            if(px[0] > px[1] + 40 && px[0] > px[2] + 100) { if(x<sel_x0) sel_x0=x; if(x+1>sel_x1) sel_x1=x+1; }
+        }
+        REQUIRE(sel_x0<sel_x1);
+        REQUIRE(fabs((double)sel_x0 - scale*(8+pts[3])) <= 2.0 && fabs((double)sel_x1 - scale*(8+pts[5])) <= 2.0);
+
+        uint32_t ul_y=(uint32_t)lroundf(scale*26.5f);
+        uint32_t ul_x0=p.w, ul_x1=0;
+        for(uint32_t x=0;x<p.w;x++) {
+            uint8_t *px=p.bytes+((size_t)ul_y*p.w+x)*4;
+            if(px[2] > px[0] + 100 && px[1] > px[0] + 80) { if(x<ul_x0) ul_x0=x; if(x+1>ul_x1) ul_x1=x+1; }
+        }
+        REQUIRE(ul_x0<ul_x1);
+        REQUIRE(fabs((double)ul_x0 - scale*(8+pts[6])) <= 2.0 && fabs((double)ul_x1 - scale*(8+pts[8])) <= 2.0);
+
+        uint32_t cy=(uint32_t)lroundf(scale*6.5f);
+        uint32_t cx0=p.w, cx1=0;
+        for(uint32_t x=0;x<p.w;x++) {
+            uint8_t *px=p.bytes+((size_t)cy*p.w+x)*4;
+            if(px[1] > px[2] + 100 && px[1] > px[0] + 100) { if(x<cx0) cx0=x; if(x+1>cx1) cx1=x+1; }
+        }
+        REQUIRE(cx0<cx1);
+        REQUIRE(fabs((double)cx0 - scale*(8+pts[7])) <= 2.0 && fabs((double)cx1 - scale*(8+pts[7]+2.0f)) <= 2.0);
+
+        printf("EDITABLE_COHERENCE scale=%.2f mode=%u adv=%.5f sel_px=%u..%u ul_px=%u..%u caret_px=%u..%u fresh_equal=1\n",
+            scale,mode,adv,sel_x0,sel_x1,ul_x0,ul_x1,cx0,cx1);
+    }
+    CFRelease(line);
+    CFRelease(ref);
+}
+
 int main(int argc,char **argv) {
     @autoreleasepool {
         REQUIRE(argc==2);setvbuf(stdout,NULL,_IOLBF,0);
@@ -267,6 +354,7 @@ int main(int argc,char **argv) {
             bind(m,FACE_SANS,sans);
             REQUIRE(close_enough(old,advance(m,FACE_SANS,14,neutral)));
             // Record representative real frame from the renderer; no font binary is copied.
+            verify_editable_coherence(m,fresh,scale,p,q);
             draw(m,p,FACE_SANS,16,mixed,0,0);
             NSString *name=[NSString stringWithFormat:@"%s/specimen-%.2f.png",argv[1],scale];
             REQUIRE(ui_metal_save_png(m,name.UTF8String));

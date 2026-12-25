@@ -1,0 +1,241 @@
+namespace vein_text_quality
+
+fn confirm(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn editable_specimen_nodes(value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "specimen"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "AV 中文 👩‍💻 אבג" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "editable"
+                    kind: .Field { label: "Editable", value: value.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 36.0 } }
+                },
+            ]
+        }
+    ]
+}
+
+@derive(Copy)
+struct SpecimenText {}
+
+priv fn specimen_span_w(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> f32 {
+    let sc = font.effective_scale()
+    let from = at.to_u64()
+    let to = std.num.min<u64>(from + len.to_u64(), bytes.len())
+    let w: f32 = 0.0
+    for k in from..to {
+        let b = bytes[k]
+        if b == 'i' || b == 'l' || b == ' ' { w += 4.0 * sc }
+        else if b == 'W' || b == 'M' { w += 13.0 * sc }
+        else if ui.utf8_is_lead(b) { w += 8.5 * sc }
+    }
+    w
+}
+
+impl ui.engine.TextSystem for SpecimenText {
+    fn line(_t: SpecimenText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: specimen_span_w(font, bytes, at, len), h: 16.0 * sc, base: 12.0 * sc }
+    }
+    fn wrap(_t: SpecimenText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, _width: f32) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: specimen_span_w(font, bytes, at, len), h: 16.0 * sc, base: 12.0 * sc }
+    }
+    fn empty(_t: SpecimenText, font: ui.Font) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: 0.0, h: 16.0 * sc, base: 12.0 * sc }
+    }
+}
+
+fn close_f32(a: f32, b: f32, tol: f32) -> bool {
+    let d = if a > b { a - b } else { b - a }
+    std.f32.is_finite(a) && std.f32.is_finite(b) && d <= tol
+}
+
+test "#9 editable selection, preedit, candidate rect, and geometry coherence across 1x/1.25x/2x and dark/light" {
+    let t = vein_ui_engine.Tree.open(64u64, 360.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let ts = SpecimenText {}
+    let field = vein_ui_engine.node_id("specimen", "editable")
+
+    assert t.presented_ime_cursor_rect() == .Err(.NotPresented)
+    assert t.check_text_coherence(field) == .Err(.NotPresented)
+
+    t.commit_nodes(0u64, editable_specimen_nodes("Hi 中文"), mut shell, ts)?
+    let s1 = confirm(mut t, 1u64)
+    assert t.presented_ime_cursor_rect() == .Err(.NotMounted)
+
+    t.input(.Focus { id: field })
+    let _ = t.step_frame(mut shell, ts)
+    let s2 = confirm(mut t, 2u64)
+
+    // Select "中文" (bytes 3..9, UTF-16 offsets 3..5) and verify selection coherence.
+    assert t.select_field_range(s2, field, 3u64, 9u64)
+    assert t.selected_text(field) == .Some("中文")
+    let .Some(sel_info) = t.text_selection(field) else { assert false; return }
+    assert sel_info.focused && sel_info.utf16_anchor == 3u32 && sel_info.utf16_caret == 5u32
+    let _ = t.step_frame(mut shell, ts)
+    let s3 = confirm(mut t, 3u64)
+    let .Ok(coh_sel) = t.check_text_coherence(field) else { assert false; return }
+    assert !coh_sel.has_preedit_paint && coh_sel.paint_marks >= 1u64
+
+    // Move caret to end (byte 9) and start IME preedit ("你好") without mutating committed value or revision.
+    assert t.select_field_range(s3, field, 9u64, 9u64)
+    let _ = t.step_frame(mut shell, ts)
+    let s4 = confirm(mut t, 4u64)
+    let .Ok(cand_base) = t.presented_ime_cursor_rect() else { assert false; return }
+
+    let rev_before = t.revision()
+    assert t.apply_preedit(s4, "你好", 3u32, 6u32) is .Delivered { .. }
+    assert t.is_composing() && t.preedit_text() == "你好"
+    assert t.value_of(field) == .Some("Hi 中文") && t.revision() == rev_before
+    let _ = t.step_frame(mut shell, ts)
+    let s5 = confirm(mut t, 5u64)
+    let .Ok(coh_pre) = t.check_text_coherence(field) else { assert false; return }
+    assert coh_pre.has_preedit_paint && coh_pre.candidate.composing
+    assert coh_pre.candidate.rect.x > cand_base.rect.x
+
+    // Stale stamp rejected during preedit.
+    assert t.apply_preedit(s1, "x", 1u32, 1u32) == .Rejected { reason: .StaleEpoch }
+
+    // Switch Environment across 1.25x (Light) and 2x (Dark) while preserving logical geometry & candidate coherence.
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.25
+        font_scale: 1.0
+        theme: .Light
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 450u32
+            pixel_height: 150u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let s6 = confirm(mut t, 6u64)
+    let .Ok(coh_125) = t.check_text_coherence(field) else { assert false; return }
+    assert coh_125.has_preedit_paint
+    assert close_f32(coh_125.field_rect.x, coh_pre.field_rect.x, 0.01)
+    assert close_f32(coh_125.field_rect.w, coh_pre.field_rect.w, 0.01)
+    assert close_f32(coh_125.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_125.candidate.pixel_rect.left > coh_pre.candidate.pixel_rect.left
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        font_scale: 1.0
+        theme: .Dark
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 720u32
+            pixel_height: 240u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let s7 = confirm(mut t, 7u64)
+    let .Ok(coh_2x) = t.check_text_coherence(field) else { assert false; return }
+    assert close_f32(coh_2x.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_2x.candidate.pixel_rect.left > coh_125.candidate.pixel_rect.left
+
+    // Commit IME text and verify final non-preedit coherence.
+    assert t.apply_commit(s7, "世界", true) is .Delivered { .. }
+    assert !t.is_composing()
+    assert t.value_of(field) == .Some("Hi 中文世界")
+    assert t.revision() == rev_before + 1u64
+    let _ = t.step_frame(mut shell, ts)
+    let _ = confirm(mut t, 8u64)
+    let .Ok(coh_final) = t.check_text_coherence(field) else { assert false; return }
+    assert !coh_final.has_preedit_paint && coh_final.selection.utf16_caret == 7u32
+    let _ = s6
+}
+
+test "macOS CoreText advance, caret-stop coherence across 12/14/16pt and 1x/1.25x/2x" {
+    if std.os.target_os() != 1u8 { return }
+    provide { ui.WindowHost, ui.MacReceiptHost } {
+        let .Some(s) = vein_host_mac.MacSession.open(
+            360.0, 180.0, "Vein Text Quality Coherence", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Standard { start_hidden: true }, 64u64,
+        ) else { assert false; return }
+        defer vein_host_mac.MacSession.close(move s)
+
+        assert s.register_font(ui.FACE_USER, "/System/Library/Fonts/HelveticaNeue.ttc", 0u8)
+        let mixed = "AV 中文 👩‍💻 אבג"
+        let editable = "Hi 中文 你好"
+
+        // 12 / 14 / 16pt CoreText advance monotonicity and RTL/CJK/emoji caret stops.
+        let adv12 = s.measure_text(mixed, 12.0, ui.FACE_USER, "")
+        let adv14 = s.measure_text(mixed, 14.0, ui.FACE_USER, "")
+        let adv16 = s.measure_text(mixed, 16.0, ui.FACE_USER, "")
+        assert adv12 > 0.0 && adv14 > adv12 && adv16 > adv14
+
+        let (b14, x14) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        // "H"(1) "i"(2) " "(3) "中"(6) "文"(9) " "(10) "你"(13) "好"(16) -> 9 stops
+        assert b14.len() == 9u64 && x14.len() == 9u64
+        assert close_f32(x14[0u64], 0.0, 0.05)
+        for i in 1u64..x14.len() {
+            assert x14[i] > x14[i - 1u64]
+        }
+        assert close_f32(x14[8u64], s.measure_text(editable, 14.0, ui.FACE_USER, ""), 0.05)
+
+        // Switching logical Environment backing_scale (1x -> 1.25x -> 2x) and theme (Dark -> Light)
+        // preserves exact logical CoreText advances and caret stops.
+        assert s.set_environment(vein_ui_engine.Environment {
+            backing_scale: 1.25
+            theme: .Light
+            backing: .Some(vein_ui_engine.BackingGeometry {
+                logical_width: 360.0
+                logical_height: 180.0
+                pixel_width: 450u32
+                pixel_height: 225u32
+            })
+        })
+        let adv14_125 = s.measure_text(mixed, 14.0, ui.FACE_USER, "")
+        let (_, x14_125) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        assert close_f32(adv14, adv14_125, 0.05)
+        assert x14_125.len() == x14.len()
+        for i in 0u64..x14.len() {
+            assert close_f32(x14[i], x14_125[i], 0.05)
+        }
+
+        assert s.set_environment(vein_ui_engine.Environment {
+            backing_scale: 2.0
+            theme: .Dark
+            backing: .Some(vein_ui_engine.BackingGeometry {
+                logical_width: 360.0
+                logical_height: 180.0
+                pixel_width: 720u32
+                pixel_height: 360u32
+            })
+        })
+        let (_, x14_2x) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        for i in 0u64..x14.len() {
+            assert close_f32(x14[i], x14_2x[i], 0.05)
+        }
+    }
+}
