@@ -1,0 +1,88 @@
+Evidence directory: <staged>
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_buffer_plan.h: OK
+2a4ca61afbe43736ea5362841a35dabfc05405cbd08a7d8ed0305cccfe243e36  <repo>/patches/blood-v0.0.22-linux-dpi-plan.patch
+<repo>/patches/blood-v0.0.22-linux-dpi-native.patch:585: new blank line at EOF.
++
+<repo>/patches/blood-v0.0.22-linux-dpi-native.patch:1066: new blank line at EOF.
++
+warning: 2 lines add whitespace errors.
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/protocols/fractional-scale-v1-client-protocol.h: OK
+pkg/ui/linux/protocols/fractional-scale-v1-protocol.c: OK
+pkg/ui/linux/protocols/viewporter-client-protocol.h: OK
+pkg/ui/linux/protocols/viewporter-protocol.c: OK
+ae843eceb67d2f29f7c16dc8bf58c57e91f4e7cb8ff69509adecf0d6808445a1  <repo>/patches/blood-v0.0.22-linux-dpi-native.patch
+37a0e8f3903af52004849f08ecd8f3902405fc941bc6b262e6b150c4d2fe9350  <repo>/fixtures/linux-dpi/actual_wayland_plan.c
+f41aa4b8ff22eaa072160d5771c1043cff6f3ccb95463eb82966c3a8660b19f0  <repo>/fixtures/linux-dpi/wayland_buffer_plan.c
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:14:5: error: use of undeclared identifier 'UiWlBackingEpoch'
+   14 |     UiWlBackingEpoch epoch = {0};
+      |     ^~~~~~~~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:15:5: error: use of undeclared identifier 'UiWlBackingKey'
+   15 |     UiWlBackingKey integer = { .w=121, .h=120, .gpu_w=121, .gpu_h=120, .scale=2, .effective_scale=2, .buffer_scale=2,
+      |     ^~~~~~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:17:5: error: use of undeclared identifier 'UiWlBackingKey'
+   17 |     UiWlBackingKey fractional = integer;
+      |     ^~~~~~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:18:5: error: use of undeclared identifier 'fractional'
+   18 |     fractional.buffer_scale=1; fractional.destination_w=121; fractional.destination_h=120;
+      |     ^~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:18:32: error: use of undeclared identifier 'fractional'
+   18 |     fractional.buffer_scale=1; fractional.destination_w=121; fractional.destination_h=120;
+      |                                ^~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:18:62: error: use of undeclared identifier 'fractional'
+   18 |     fractional.buffer_scale=1; fractional.destination_w=121; fractional.destination_h=120;
+      |                                                              ^~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:19:13: error: call to undeclared function 'ui_wl_backing_current'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+   19 |     assert(!ui_wl_backing_current(&epoch, 0));
+      |             ^
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:19:36: error: use of undeclared identifier 'epoch'
+   19 |     assert(!ui_wl_backing_current(&epoch, 0));
+      |                                    ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:20:5: error: call to undeclared function 'ui_wl_backing_observe'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+   20 |     ui_wl_backing_observe(&epoch, integer);
+      |     ^
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:20:28: error: use of undeclared identifier 'epoch'
+   20 |     ui_wl_backing_observe(&epoch, integer);
+      |                            ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:20:35: error: use of undeclared identifier 'integer'
+   20 |     ui_wl_backing_observe(&epoch, integer);
+      |                                   ^~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:21:20: error: use of undeclared identifier 'epoch'
+   21 |     uint64_t old = epoch.generation;
+      |                    ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:22:35: error: use of undeclared identifier 'epoch'
+   22 |     assert(ui_wl_backing_current(&epoch, old));
+      |                                   ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:23:28: error: use of undeclared identifier 'epoch'
+   23 |     ui_wl_backing_observe(&epoch, integer);
+      |                            ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:23:35: error: use of undeclared identifier 'integer'
+   23 |     ui_wl_backing_observe(&epoch, integer);
+      |                                   ^~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:24:35: error: use of undeclared identifier 'epoch'
+   24 |     assert(ui_wl_backing_current(&epoch, old));
+      |                                   ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:26:28: error: use of undeclared identifier 'epoch'
+   26 |     ui_wl_backing_observe(&epoch, fractional);
+      |                            ^~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:26:35: error: use of undeclared identifier 'fractional'
+   26 |     ui_wl_backing_observe(&epoch, fractional);
+      |                                   ^~~~~~~~~~
+<repo>/fixtures/linux-dpi/wayland_buffer_plan.c:27:36: error: use of undeclared identifier 'epoch'
+   27 |     assert(!ui_wl_backing_current(&epoch, old));
+      |                                    ^~~~~
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+20 errors generated.

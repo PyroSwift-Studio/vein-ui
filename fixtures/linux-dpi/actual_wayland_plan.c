@@ -66,12 +66,16 @@ int main(void) {
     assert(gpu_px_for_pt(gw,e,16384) == 126 && gpu_px_for_pt(gh,e,16384) == 129);
     assert(scale_requests == 1 && last_scale == 1 && viewport_requests == 1 &&
            last_w == 101 && last_h == 103 && s.wl_scale_pending);
+    uint64_t initial_backing = s.wl_backing.generation;
+    assert(ui_wl_backing_current(&s.wl_backing, initial_backing));
     s.wl_scale_pending = false;
     wayland_gpu_dims(&s, effective_scale(&s), &gw, &gh, &e);
     assert(scale_requests == 1 && viewport_requests == 1 && !s.wl_scale_pending);
+    assert(ui_wl_backing_current(&s.wl_backing, initial_backing));
     s.ui_scale = 1.25f;
     wayland_gpu_dims(&s, effective_scale(&s), &gw, &gh, &e);
     assert(s.scale == 2.0f && s.wl_fractional_fallback && s.wl_scale_pending);
+    assert(!ui_wl_backing_current(&s.wl_backing, initial_backing));
     assert(scale_requests == 2 && last_scale == 2 && viewport_requests == 2 && last_w == -1 && last_h == -1);
     s.ui_scale = 1;
     s.wl_configured_w = 16385;
@@ -118,6 +122,8 @@ int main(void) {
     s.repaint_pending = false;
     // Equal nominal density is insufficient: a different buffer scale/destination
     // still needs one host resize notification even when the target count matches.
+    uint64_t frame_before_wait = s.wl_backing.generation;
+    assert(ui_wl_backing_current(&s.wl_backing, frame_before_wait));
     s.is_panel = false;
     s.wl_preferred_120 = 240;
     s.pending_w = s.pending_h = 0;
@@ -125,11 +131,27 @@ int main(void) {
     assert(acks == 6 && s.scale == 2.0f && s.wl_buffer_scale == 1 &&
            s.wl_destination_w == 121 && s.wl_destination_h == 120 &&
            s.tail == 4 && s.inbox[3].kind == EV_RESIZE && s.repaint_pending);
+    // Production present_scene's wait guard must reject the pending old
+    // frame despite unchanged logical dimensions and nominal density.
+    assert(!ui_wl_backing_current(&s.wl_backing, frame_before_wait));
+    uint64_t fresh_epoch = s.wl_backing.generation;
+    assert(ui_wl_backing_current(&s.wl_backing, fresh_epoch));
     s.head = s.tail;
     s.repaint_pending = false;
     surf_configure(&s, (void *)&xdg_obj, 17);
     assert(acks == 7 && s.tail == s.head && !s.repaint_pending);
+    assert(ui_wl_backing_current(&s.wl_backing, fresh_epoch));
+    // Two actual preference callbacks return to the original state before
+    // the pending frame can submit; its generation must still be stale.
+    preferred_scale(&s, s.wl_fractional, 180);
+    assert(s.scale == 1.5f && !ui_wl_backing_current(&s.wl_backing, fresh_epoch));
+    preferred_scale(&s, s.wl_fractional, 240);
+    assert(s.scale == 2.0f && !ui_wl_backing_current(&s.wl_backing, fresh_epoch));
+    uint64_t after_aba = s.wl_backing.generation;
+    preferred_scale(&s, s.wl_fractional, 240);
+    assert(ui_wl_backing_current(&s.wl_backing, after_aba));
     assert(pthread_mutex_destroy(&s.mu) == 0);
+    puts("PASS actual configure same-density and preference ABA invalidate pre-wait backing");
     puts("PASS configure changed backing notifies exactly once; identical configure idle");
     puts("PASS actual native wayland_gpu_dims: matching fractional plan, buffer-scale/viewport requests, no repeated requests, zoom/raw-size fallback, re-entry");
 }

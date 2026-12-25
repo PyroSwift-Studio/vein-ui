@@ -1,17 +1,18 @@
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 17cd2bd..b268682 100644
+index 17cd2bd..9a47117 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
-@@ -11,6 +11,8 @@
+@@ -11,6 +11,9 @@
  #include "third_party/xdg-shell-client-protocol.h"
  #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
  #include "third_party/cursor-shape-v1-client-protocol.h"
 +#include "protocols/fractional-scale-v1-client-protocol.h"
 +#include "protocols/viewporter-client-protocol.h"
++#include "wayland_buffer_plan.h"
  #if UI_LINUX_HAS_TEXT_INPUT
  #include "third_party/text-input-unstable-v3-client-protocol.h"
  #endif
-@@ -136,6 +138,16 @@ typedef struct LinuxShell {
+@@ -136,6 +139,17 @@ typedef struct LinuxShell {
      struct wl_compositor *wl_comp;
      uint32_t              wl_comp_ver;
      int32_t               wl_buffer_scale;
@@ -25,22 +26,15 @@ index 17cd2bd..b268682 100644
 +    int32_t               wl_destination_w, wl_destination_h;
 +    uint32_t              wl_configured_w, wl_configured_h;
 +    bool                  wl_fractional_fallback;
++    UiWlBackingEpoch      wl_backing;
      bool                  wl_scale_pending; // a new buffer scale waits for a buffer that fits it
      struct xdg_wm_base   *xdg_base;
      struct zxdg_decoration_manager_v1 *deco_mgr;
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 7577119..11abe35 100644
+index 7577119..54c790c 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -33,6 +33,7 @@ UI_LINUX_DEP_LIB("xcb-randr");
- #define UI_LINUX_SHELL_UNITY 1
- #endif
- #include "shell_linux.h"
-+#include "wayland_buffer_plan.h"
- 
- _Static_assert(EV_TICK == UI_INBOX_EV_TICK, "EV_TICK must match UI_INBOX_EV_TICK");
- _Static_assert(EV_RESIZE == UI_INBOX_EV_RESIZE, "EV_RESIZE must match UI_INBOX_EV_RESIZE");
-@@ -450,7 +451,42 @@ static void compute_wayland_gpu_dims(
+@@ -450,12 +450,52 @@ static void compute_wayland_gpu_dims(
  
  static void wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
      int32_t want_bs = 1;
@@ -84,13 +78,25 @@ index 7577119..11abe35 100644
      if (s->wl_surf && s->wl_comp_ver >= 3u && s->wl_buffer_scale != want_bs) {
          wl_surface_set_buffer_scale(s->wl_surf, want_bs);
          s->wl_buffer_scale = want_bs;
-@@ -1658,7 +1694,8 @@ static uint64_t present_scene(
+         s->wl_scale_pending = true;
+     }
++    ui_wl_backing_observe(&s->wl_backing, (UiWlBackingKey){
++        .w = s->w_pt, .h = s->h_pt, .gpu_w = *gw_out, .gpu_h = *gh_out,
++        .scale = s->scale, .effective_scale = *es_out, .buffer_scale = s->wl_buffer_scale,
++        .destination_w = s->wl_destination_w, .destination_h = s->wl_destination_h,
++    });
+ }
+ 
+ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+@@ -1658,7 +1698,10 @@ static uint64_t present_scene(
      if (s->kind == UI_SURFACE_WAYLAND) {
          // A resize that arrived during the wait is queued, and this scene is laid out for the old size.
          uint32_t w = s->w_pt, h = s->h_pt;
 -        if (!wayland_frame_ready(s) || s->w_pt != w || s->h_pt != h) return 0;
 +        float density = s->scale;
-+        if (!wayland_frame_ready(s) || s->w_pt != w || s->h_pt != h || s->scale != density) return 0;
++        uint64_t backing = s->wl_backing.generation;
++        if (!wayland_frame_ready(s) || s->w_pt != w || s->h_pt != h ||
++            s->scale != density || !ui_wl_backing_current(&s->wl_backing, backing)) return 0;
          wayland_request_frame(s);
      }
      uint32_t tn = (uint32_t)(tri_count < UINT32_MAX ? tri_count : UINT32_MAX);

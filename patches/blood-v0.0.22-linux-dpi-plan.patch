@@ -1,9 +1,9 @@
 diff --git a/pkg/ui/linux/wayland_buffer_plan.h b/pkg/ui/linux/wayland_buffer_plan.h
 new file mode 100644
-index 0000000..02834c4
+index 0000000..96be311
 --- /dev/null
 +++ b/pkg/ui/linux/wayland_buffer_plan.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,83 @@
 +// Internal Linux adapter arithmetic. Surface-local dimensions precede app zoom.
 +#pragma once
 +#include <stdbool.h>
@@ -60,4 +60,30 @@ index 0000000..02834c4
 +// viewport lifecycle and presentation witness remain responsibilities of the existing host.
 +static inline bool ui_wl_buffer_matches(const UiWlBufferPlan *plan, uint32_t w, uint32_t h) {
 +    return plan && w != 0u && h != 0u && w == plan->width_px && h == plan->height_px;
++}
++
++// One observed projection for the owner-thread wait/submit barrier. Capture
++// renderer inputs as well as protocol mapping: equal scale or pixel count
++// alone does not prove that a pre-wait frame still belongs to this backing.
++typedef struct {
++    uint32_t w, h, gpu_w, gpu_h;
++    float scale, effective_scale;
++    int32_t buffer_scale, destination_w, destination_h;
++} UiWlBackingKey;
++
++typedef struct { UiWlBackingKey key; uint64_t generation; } UiWlBackingEpoch;
++
++static inline void ui_wl_backing_observe(UiWlBackingEpoch *e, UiWlBackingKey k) {
++    UiWlBackingKey old = e->key;
++    if (e->generation != 0 && old.w == k.w && old.h == k.h &&
++        old.gpu_w == k.gpu_w && old.gpu_h == k.gpu_h &&
++        old.scale == k.scale && old.effective_scale == k.effective_scale &&
++        old.buffer_scale == k.buffer_scale && old.destination_w == k.destination_w &&
++        old.destination_h == k.destination_h) return;
++    e->key = k;
++    if (e->generation != UINT64_MAX) ++e->generation;
++}
++
++static inline bool ui_wl_backing_current(const UiWlBackingEpoch *e, uint64_t observed) {
++    return observed != 0 && observed != UINT64_MAX && observed == e->generation;
 +}
