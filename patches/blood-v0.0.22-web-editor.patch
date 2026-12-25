@@ -30,7 +30,7 @@
          )
        })
      },
-@@ -349,12 +351,19 @@
+@@ -349,12 +351,24 @@
          for (let i=0; i<controls.length; i++) {
            const c=controls[i], d=new DataView(buffer,planes.controls.ptr+i*STRIDE.control,STRIDE.control)
            if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0 ||
@@ -40,6 +40,11 @@
                c.posInSet !== 0 || c.setSize !== 0 ||
                d.getUint16(A11Y.reserved,true) !== 0 || d.getUint32(A11Y.pad,true) !== 0)
              throw Error('Invalid control plane')
++          if (c.role===ROLE.textField) {
++            c.metrics=Array.from({length:6},(_,j)=>e.web_field_metric(handle,epoch,i,c.id,j))
++            if (!c.metrics.every(Number.isFinite) || c.metrics[0]<=0 || c.metrics[5]<=0 || c.metrics.slice(1,5).some(v=>v<0))
++              throw Error('Invalid field metrics')
++          }
            seen.add(c.id)
          }
 +        const focusField=controls.find(c=>c.id===focus && c.role===ROLE.textField)
@@ -51,7 +56,7 @@
          const finiteRect = (d,offset) => {
            const v = Array.from({length:4},(_,i)=>d.getFloat32(offset+i*4,true))
            return v.every(Number.isFinite) && v[2] >= 0 && v[3] >= 0
-@@ -375,7 +384,7 @@
+@@ -375,7 +389,7 @@
            const d=new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad)
            const flags=d.getUint32(QUAD.flags,true)
            const indexed=!!(flags&QUAD_CLIP_INDEX)
@@ -62,7 +67,24 @@
                (flags&~allowed) || (indexed && (flags>>>16)>=nc) ||
 --- a/pkg/ui/web/js/host.js
 +++ b/pkg/ui/web/js/host.js
-@@ -311,8 +311,9 @@
+@@ -54,7 +54,7 @@
+   :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+   :is(#access, #access-overlay) button { margin: 0; background: none; border: 0; padding: 0; color: transparent; border-radius: 6px; }
+   :is(#access, #access-overlay) button:focus-visible { outline: 1.5px solid #dee2e7; outline-offset: -5px; border-radius: 12px; }
+-  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; margin: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent; border: 0; padding: 0 10px; font: 13px system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px; min-width: 0; box-sizing: border-box; outline: none; }
++  :is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; margin: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent; border: 0; padding: 0; font: 13px/1.25 system-ui; color: #efeff1; caret-color: #b9d5ff; border-radius: 6px; min-width: 0; box-sizing: border-box; outline: none; }
+   :is(#access, #access-overlay):not(.blood-focus) input:focus-visible,
+   :is(#access, #access-overlay).no-shapes input:focus-visible { outline: 1.5px solid #dee2e7; outline-offset: 2px; }
+   @media (forced-colors: none) {
+@@ -266,6 +266,7 @@
+       mix(Number(c.id & 0xffffffffn)); mix(Number((c.id >> 32n) & 0xffffffffn))
+       mix(c.role); mix(c.flags); mix(c.posInSet || 0); mix(c.setSize || 0)
+       mixF32(c.rect[0]); mixF32(c.rect[1]); mixF32(c.rect[2]); mixF32(c.rect[3])
++      if(c.metrics) for(const value of c.metrics) mixF32(value)
+       mixStr(c.name); mixStr(c.value)
+     }
+   }
+@@ -311,8 +312,13 @@
    const host = c.overlay ? accessOverlay : access
    const surface = access.parentNode
    if (!n || !host || !surface || n.parentNode !== host || !n.isConnected ||
@@ -71,10 +93,14 @@
 +      n.tagName !== (c.role===ROLE.textField?'INPUT':'BUTTON') || n.dataset.id !== c.id.toString(16).padStart(16,'0') ||
 +      n.ariaLabel !== c.name || n.disabled !== !!(c.flags&A11Y_FLAG.disabled) ||
 +      (c.role===ROLE.textField && n.readOnly!==!!(c.flags&A11Y_FLAG.readOnly))) return false
++  if (c.role===ROLE.textField) {
++    const ink=getComputedStyle(n)
++    if (![ink.fontSize,ink.paddingLeft,ink.paddingTop,ink.paddingRight,ink.paddingBottom,ink.lineHeight].every((v,i)=>Math.abs(parseFloat(v)-c.metrics[i])<=.01)) return false
++  }
    const {rect:bounds,width,height}=measureViewport(surface), rect=n.getBoundingClientRect()
    if (!(width>0 && height>0)) return false
    const sx=width/bounds.width, sy=height/bounds.height
-@@ -479,7 +480,10 @@
+@@ -479,7 +485,10 @@
          b,
          id,
          (cid, op, anchor, caret, text, basis) => {
@@ -86,7 +112,7 @@
            return commit(cid, op, anchor, caret, text, basis)
          },
          () => {
-@@ -556,7 +560,10 @@
+@@ -556,7 +565,10 @@
      }
      const wasPointer = !!(getPointerMode && getPointerMode())
      if (isTextTarget(e.target)) {
@@ -98,7 +124,7 @@
        if (e.key === 'Escape' && isEditableTarget(e.target) && inAccess(e.target)) {
          e.preventDefault()
          setClass('pointer-focus', false)
-@@ -566,7 +573,8 @@
+@@ -566,7 +578,8 @@
        }
        if (e.key === 'Tab') {
          setClass('pointer-focus', false)
@@ -108,16 +134,22 @@
        }
        return
      }
-@@ -635,7 +643,7 @@
+@@ -635,7 +648,13 @@
            if (b.readOnly !== readOnly) b.readOnly = readOnly
          }
          if (b.ariaLabel !== c.name) b.ariaLabel = c.name
 -        if (input) b.syncEditor(c, frame)
-+        if (input) { b.dir = "auto"; b.syncEditor(c, frame) }
++        if (input) {
++          const [font,left,top,right,bottom,line]=c.metrics
++          b.style.fontSize=`${font}px`
++          b.style.lineHeight=`${line}px`
++          b.style.padding=`${top}px ${right}px ${bottom}px ${left}px`
++          b.dir = "auto"; b.syncEditor(c, frame)
++        }
          const isPlainButton = !input && c.role !== ROLE.switch
          if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
          else b.removeAttribute('aria-pressed')
-@@ -679,26 +687,9 @@
+@@ -679,26 +698,9 @@
        }
        for (const [id, b] of nodes) {
          if (live.has(id)) continue
@@ -147,7 +179,7 @@
          dropNode(id, b)
        }
        const activeStillComposing = !!(activeWasInAccess && active.isComposing?.())
-@@ -796,7 +787,9 @@
+@@ -796,7 +798,9 @@
      if (clearedParkedFocus && !destroyed && !syncing) action(focus, 0n)
      else if (restoredFocusId !== 0n && !destroyed && !syncing) action(focus, restoredFocusId)
    }
@@ -157,7 +189,7 @@
      destroyed = true
      restoreModalAttrs()
      lastSyncOwned = false
-@@ -921,7 +914,8 @@
+@@ -921,7 +925,8 @@
              expected.some(c=>!c.overlay))) throw Error('Modal projection exposes a background route')
          for (let i=0; i<expected.length; i++) {
            const c=expected[i], n=committed[i]
@@ -167,7 +199,7 @@
              throw Error('Semantic commit differs from exact frame')
          }
        } finally { composing = false }
-@@ -1093,6 +1087,7 @@
+@@ -1093,6 +1098,7 @@
        const envChanged = nextEnv !== envKey
        const now = performance.now()
        if (envChanged) {
@@ -175,7 +207,7 @@
          clearSchedule()
          releasePointer()
          ui.setEnvironment(nextS, font, flags, now)
-@@ -1132,7 +1127,8 @@
+@@ -1132,7 +1138,8 @@
        const changed = nextW !== width || nextH !== height || nextS !== scale ||
          canvases.some(c => c.width !== pxW || c.height !== pxH)
        if (!changed && !envChanged) return

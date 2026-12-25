@@ -113,7 +113,7 @@ priv fn editor_nodes(s: WebState) -> Vec<Node> {
         let value = if !s.flipped {
             match s.tree.value_of(node_id("edit","name")) { .Some(value) => move value, .None => "A👩‍💻中אב" }
         } else { "external" }
-        children.push(Node { key: "name", kind: .Field { label: "Name", value: move value }, layout: ui.Box.fixed(240.0, 38.0) })
+        children.push(Node { key: "name", kind: .Field { label: "Name", value: move value }, layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug } })
     }
     let roots: Vec<Node> = [Node { key: "edit", kind: .Column, children: move children }]
     if s.modal != 0u32 {
@@ -374,6 +374,35 @@ pub fn web_control_role(handle: u64, epoch: u64, index: u32, id: u64) -> u32 {
     control.role.to_u32()
 }
 
+
+// Same declared field typography and presented style used by retained text.
+// The host never guesses a second font scale or changes the admitted rect.
+@export("web_field_metric")
+pub fn web_field_metric(handle: u64, epoch: u64, index: u32, id: u64, metric: u32) -> f32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return -1.0 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || index.to_u64() >= s.projector.controls.len() { return -1.0 }
+    let control = s.projector.controls[index.to_u64()]
+    if control.id != id || control.role != ui.engine.Role.TextField.raw() { return -1.0 }
+    for field in s.tree.scene.slab.v.fields {
+        if field.id.bits != id { continue }
+        let i = field.node.to_u64()
+        let frame = s.tree.scene.slab
+        if i >= frame.v.decl.font.len() || i >= frame.shown.style.len() || i >= frame.shown.presented.len() { return -1.0 }
+        let at = frame.shown.presented[i]
+        let inner = ui.engine.button_text_rect(at, frame.shown.style[i].pad)
+        return match metric {
+            0u32 => frame.v.decl.font[i].effective_pt(),
+            1u32 => inner.x - at.x,
+            2u32 => inner.y - at.y,
+            3u32 => at.x + at.w - inner.x - inner.w,
+            4u32 => at.y + at.h - inner.y - inner.h,
+            5u32 => ui.FontMetrics.fallback(frame.v.decl.font[i].effective_scale()).line_h(),
+            _ => -1.0
+        }
+    }
+    -1.0
+}
 
 @export("read_surface_text")
 pub fn read_surface_text(handle: u64, epoch: u64, mut out: [u8]) -> u32 {

@@ -297,7 +297,12 @@ The existing pinned Projector filters its editable runs and paints its shape;
 the DOM `<input>` paints text, selection, and preedit. No second committed text
 model exists. The Web-only adapter uses the native 64-byte control plane, with
 a checked role witness to reject a corrupted button-to-field projection.
-Neither the native role ordinals nor the native ABI are widened.
+Neither the native role ordinals nor the native ABI are widened. The Web-only
+field metrics are copied from the exact declared font and presented field
+insets, using the same OutlineText line metrics as layout. The DOM uses those
+metrics rather than a hard-coded CSS size; the example field uses intrinsic
+height so 200% text does not clip. A backing scale change does not imply a
+change to logical text size.
 
 Every structured edit carries the exact composed frame stamp, surface epoch,
 full 64-bit field ID and focused admitted text revision. The adapter requires
@@ -316,7 +321,8 @@ cancellation, changed-version rejection, hidden-tab cancellation, modal and
 retired fields, plus a DOM clipboard event with fixture-owned data. An exact
 Wasm opcode/result witness observes actual accepted edits without replacing
 the application model. Chrome's accessibility tree exposes the textbox and
-value. Physical OS IME, real user clipboard, screen-reader interoperability,
+value. The two editor lanes also capture actual field ink at 100% and 200%
+text scale and verify a native edit after enlarging. Physical OS IME, real user clipboard, screen-reader interoperability,
 multiline text, composite choice/tab/range roles, relations and extended
 actions remain **unqualified**; #68 remains open for composite projection and
 these separate qualifications.

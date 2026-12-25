@@ -101,11 +101,46 @@ export async function checkEditor({cdp,evaluate,until,url,lane,target}) {
   }
   await until(async()=>await value()===initial,'foreground restores exact field value')
   result.push('actual hidden-tab cancellation and hidden edit denied')
+  // The HTML editor uses the exact retained field font and text rect, not a
+  // fixed CSS font. Capture actual rasterized editor ink at both scales.
+  const sampleEditor=async()=>{
+    await evaluate("document.activeElement.blur()")
+    await idle()
+    const geom=await evaluate(`(()=>{const n=document.querySelector('#access input'),r=n.getBoundingClientRect(),s=getComputedStyle(n);return {
+      x:r.x+scrollX,y:r.y+scrollY,w:r.width,h:r.height,font:parseFloat(s.fontSize),line:parseFloat(s.lineHeight),
+      top:parseFloat(s.paddingTop),bottom:parseFloat(s.paddingBottom),left:parseFloat(s.paddingLeft),right:parseFloat(s.paddingRight),value:n.value,id:n.dataset.id
+    }})()`)
+    assert.equal(geom.value,initial)
+    assert.ok(geom.h>=geom.line+geom.top+geom.bottom-.5,'actual field can contain the scaled line')
+    const {data}=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:geom.x+geom.left,y:geom.y+geom.top,width:geom.w-geom.left-geom.right,height:geom.h-geom.top-geom.bottom,scale:1}})
+    const pixels=await evaluate(`(async()=>{const bytes=Uint8Array.from(atob('${data}'),c=>c.charCodeAt(0));const bm=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
+      const c=document.createElement('canvas');c.width=bm.width;c.height=bm.height;const ctx=c.getContext('2d');ctx.drawImage(bm,0,0);bm.close();
+      const d=ctx.getImageData(0,0,c.width,c.height).data;let ink=0,lo=c.height,hi=-1;
+      for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++){const i=(y*c.width+x)*4;if(d[i]>180&&d[i+1]>180&&d[i+2]>180){ink++;lo=Math.min(lo,y);hi=Math.max(hi,y)}}
+      return {ink,inkHeight:hi-lo+1,width:c.width,height:c.height}})()`)
+    return {...geom,...pixels}
+  }
+  const baselineFont=await sampleEditor()
+  await cdp('Page.navigate',{url:url+'/editor.html?backend='+(lane==='editor-gpu'?'gpu':'canvas')+'&fontScale=2'})
+  await until(async()=>await value()===initial,'scaled editor')
+  await idle()
+  const enlargedFont=await sampleEditor()
+  assert.equal(baselineFont.font,13)
+  assert.equal(enlargedFont.font,26)
+  assert.equal(enlargedFont.line,baselineFont.line*2)
+  assert.equal(enlargedFont.id,baselineFont.id)
+  assert.ok(enlargedFont.ink>baselineFont.ink*1.5 && enlargedFont.inkHeight>baselineFont.inkHeight*1.4,
+    'actual editor ink must visibly grow '+JSON.stringify({baselineFont,enlargedFont}))
+  await focus()
+  await selection(1,6)
+  await cdp('Input.insertText',{text:'漢'})
+  await until(async()=>await value()==='A漢中אב','scaled native edit')
+  result.push('200% retained field metrics, visible ink, unclipped line and native edit')
   const status=await evaluate("document.querySelector('#status').textContent")
   const adapter=await evaluate('window.testAdapter??null')
   if(lane==='editor-gpu') assert.equal(adapter?.isFallbackAdapter,false)
   assert.equal(status,'Vein / Blood Wasm / '+(lane==='editor-gpu'?'WebGPU':'Canvas 2D'))
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:false}))")
   assert.equal(await value(),null)
-  console.log(JSON.stringify({lane,status,adapter,result,browserAX:true,physicalScreenReader:false,physicalIME:false}))
+  console.log(JSON.stringify({lane,status,adapter,result,fontScale:{baselineFont,enlargedFont},browserAX:true,physicalScreenReader:false,physicalIME:false}))
 }
