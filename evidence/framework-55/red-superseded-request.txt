@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_keyed_collection.a new unavailable request cancels a pending action and another tree cannot authorize it (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_keyed_collection:vein_keyed_collection.a new unavailable request cancels a pending action and another tree cannot authorize it#ed1422847597 (fixtures/keyed-collection/collection_tests.blood:137)
+
+  rerun: blood test 'vein_keyed_collection.a new unavailable request cancels a pending action and another tree cannot authorize it' --engine native
+listed=0 picked=7 executed=7 passed=6 failed=1 skipped=0 refused=0

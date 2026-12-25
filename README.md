@@ -55,3 +55,6 @@ The responsive and planned-grid primitive tracer is documented in
 flow/overlay/layout/identity regression fixtures against the same pinned source.
 
 - [Host-injected environment, logical direction, paint-only palette and device edges](docs/environment.md)
+The [keyed collection contract](docs/keyed-collections.md) binds Blood's
+existing variable-height list and sticky geometry to exact retained frame
+receipts, with a bounded synthetic collection gate.
