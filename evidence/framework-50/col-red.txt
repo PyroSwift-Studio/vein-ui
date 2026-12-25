@@ -1,0 +1,11 @@
+query-v2 test scope=reaching
+vein_constraint_flow.column percentage height uses content not outer extent (depth 0, Direct) unprepared
+vein_constraint_flow.weighted column resolves height from its definite parent (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_constraint_flow:vein_constraint_flow.weighted column resolves height from its definite parent#61d1b9d6be4f (fixtures/constraint-flow/flow_tests.blood:149)
+
+  rerun: blood test 'vein_constraint_flow.weighted column resolves height from its definite parent' --engine native
+refused vein_constraint_flow.column percentage height uses content not outer extent: [check] rejected extra_struct_field: percent_h (vein_constraint_flow.column percentage height uses content not outer extent) at fixtures/constraint-flow/flow_tests.blood:158:55 (expr 24)
+   --> fixtures/constraint-flow/flow_tests.blood:158:55
+    |
+158 |     assert v.flow_options(ui.FlowOptions { percent_h: .Some(0.5) })
+listed=0 picked=10 executed=9 passed=8 failed=1 skipped=0 refused=1

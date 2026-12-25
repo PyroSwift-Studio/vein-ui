@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_constraint_flow.min max and fit intrinsic widths differ under narrow constraints (depth 0, Direct) unprepared
+refused vein_constraint_flow.min max and fit intrinsic widths differ under narrow constraints: [check] rejected extra_struct_field: intrinsic_w (vein_constraint_flow.min max and fit intrinsic widths differ under narrow constraints) at fixtures/constraint-flow/flow_tests.blood:124:57 (expr 20)
+   --> fixtures/constraint-flow/flow_tests.blood:124:57
+    |
+124 |     assert v.flow_options(ui.FlowOptions { intrinsic_w: .MinContent })
+listed=0 picked=8 executed=7 passed=7 failed=0 skipped=0 refused=1

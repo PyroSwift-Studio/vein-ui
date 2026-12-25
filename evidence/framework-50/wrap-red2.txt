@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_constraint_flow.wrapped row uses real line heights and cross gap (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_constraint_flow:vein_constraint_flow.wrapped row uses real line heights and cross gap#887d845d1ea7 (fixtures/constraint-flow/flow_tests.blood:46)
+
+  rerun: blood test 'vein_constraint_flow.wrapped row uses real line heights and cross gap' --engine native
+listed=0 picked=3 executed=3 passed=2 failed=1 skipped=0 refused=0
