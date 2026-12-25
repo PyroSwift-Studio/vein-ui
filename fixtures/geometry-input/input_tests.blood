@@ -354,3 +354,67 @@ test "host_event_to_normalized maps Mac left/right/middle buttons, EV_SCROLL dx/
     let .Some(nk) = vein_host_mac.host_event_to_normalized(key_tab, 0.0, 0.0) else { assert false; return }
     assert nk is .Key { key, mods } && key is .Tab && mods.shift
 }
+
+test "regression: modal portal revokes active pointer capture on wide base control extending past viewport" {
+    let t = vein_ui_engine.Tree.open(64u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let wide_btn = vein_ui_engine.node_id("base", "wide_btn")
+
+    t.commit_nodes(0u64, [
+        vein_ui_engine.Node {
+            key: "base"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: [
+                vein_ui_engine.Node {
+                    key: "wide_btn"
+                    kind: .Button { label: "Wide", action: 1u64, enabled: true }
+                    layout: ui.Box.fixed(500.0, 30.0)
+                }
+            ]
+        }
+    ], mut shell, ui.OutlineText {})?
+    let s1 = confirm_step(mut t, 1u64)
+
+    assert t.route_input(s1, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+    assert t.capture_owner() is .Some(cap) && cap.id == wide_btn
+
+    t.commit_nodes(t.revision(), [
+        vein_ui_engine.Node {
+            key: "base"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: [
+                vein_ui_engine.Node {
+                    key: "wide_btn"
+                    kind: .Button { label: "Wide", action: 1u64, enabled: true }
+                    layout: ui.Box.fixed(500.0, 30.0)
+                }
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: wide_btn
+                    modal: true
+                    dismiss_action: 99u64
+                }
+            }
+            layout: ui.Box.fixed(120.0, 40.0)
+            children: [
+                vein_ui_engine.Node {
+                    key: "ok"
+                    kind: .Button { label: "OK", action: 2u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 30.0)
+                }
+            ]
+        }
+    ], mut shell, ui.OutlineText {})?
+    let s2 = confirm_step(mut t, 2u64)
+
+    assert t.capture_owner() is .None
+    assert t.route_input(s2, .PointerMove { x: 15.0, y: 15.0 }) == .Rejected { reason: .CaptureRevoked }
+    assert t.route_input(s2, .PointerUp { x: 15.0, y: 15.0, button: .Left }) == .Rejected { reason: .CaptureRevoked }
+}

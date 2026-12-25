@@ -204,6 +204,15 @@ priv fn snapshot_is_modal_occluded(snap: PresentedSnapshot, target_ix: u64) -> b
         if vis.w > 0.0 && vis.h > 0.0 { vis } else { t.clip }
     }
     if !(t_area.w > 0.0 && t_area.h > 0.0) { return false }
+    let has_vp = snap.viewport.w > 0.0 && snap.viewport.h > 0.0
+    let vp_rect = if has_vp {
+        ui.Rect { x: 0.0, y: 0.0, w: snap.viewport.w, h: snap.viewport.h }
+    } else if snap.nodes.len() > 0u64 && snap.nodes[0u64].rect.w > 0.0 && snap.nodes[0u64].rect.h > 0.0 {
+        snap.nodes[0u64].rect
+    } else {
+        t_area
+    }
+    let vis_target = ui.engine.clip_to(vp_rect, t_area)
     let t_end = t.node_end.to_u64()
     for k in 0u64..snap.nodes.len() {
         let m = snap.nodes[k]
@@ -213,7 +222,11 @@ priv fn snapshot_is_modal_occluded(snap: PresentedSnapshot, target_ix: u64) -> b
         if (target_ix >= k && target_ix < m_end) || (target_ix < k && k < t_end) { continue }
         if t.overlay && k <= target_ix { continue }
         let cover = if ui.engine.is_no_clip(m.clip) { m.rect } else { ui.engine.clip_to(m.clip, m.rect) }
-        if cover.w > 0.0 && cover.h > 0.0 && ui.engine.clip_to(cover, t_area) == t_area {
+        if !(cover.w > 0.0 && cover.h > 0.0) { continue }
+        if vp_rect.w > 0.0 && vp_rect.h > 0.0 && ui.engine.clip_to(cover, vp_rect) == vp_rect {
+            return true
+        }
+        if vis_target.w > 0.0 && vis_target.h > 0.0 && ui.engine.clip_to(cover, vis_target) == vis_target {
             return true
         }
     }
