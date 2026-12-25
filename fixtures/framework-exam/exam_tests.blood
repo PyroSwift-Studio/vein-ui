@@ -1,0 +1,6 @@
+namespace vein_framework_exam
+
+test "one dashboard combines adaptive cards, virtual rows and admitted modal actions" {
+    let result = run_exam()?
+    assert result.presentations > 0u64 && result.rows > 0u64 && result.measured > 0u64
+}
