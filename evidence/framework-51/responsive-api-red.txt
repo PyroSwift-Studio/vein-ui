@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_responsive_grid.two local allocations in a 900pt viewport choose unlike branches (depth 0, Direct) unprepared
+refused vein_responsive_grid.two local allocations in a 900pt viewport choose unlike branches: [check] rejected extra_struct_field: container_name (vein_responsive_grid.panel) at fixtures/responsive-grid/responsive_tests.blood:12:25 (expr 33)
+  --> fixtures/responsive-grid/responsive_tests.blood:12:25
+   |
+12 |         container_name: .Some("pane"),
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

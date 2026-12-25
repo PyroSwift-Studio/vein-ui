@@ -1,0 +1,435 @@
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -60,6 +60,78 @@
+ 
+ @budget(max_heap_allocs: 0)
+ pub fn GridTrack.auto() -> ui.GridTrack { ui.GridTrack.Auto }
++
++
++/// Bounded extended grid columns. A fixed column has equal min/max; an
++/// intrinsic column takes content contribution, and a fraction shares free room.
++@derive(Copy)
++pub struct GridColumn {
++    min: f32 = 0.0
++    max: Option<f32> = .None
++    fraction: f32 = 0.0
++    intrinsic: bool = false
++}
++pub fn GridColumn.fixed(pt: f32) -> GridColumn { GridColumn { min: pt, max: .Some(pt) } }
++pub fn GridColumn.fr(n: f32) -> GridColumn { GridColumn { fraction: n } }
++pub fn GridColumn.auto() -> GridColumn { GridColumn { intrinsic: true } }
++pub fn GridColumn.valid(c: GridColumn) -> bool {
++    if !std.f32.is_finite(c.min) || c.min < 0.0 || c.min > ui.MAX_LAYOUT_F32 ||
++        !std.f32.is_finite(c.fraction) || c.fraction < 0.0 || c.fraction > 1.0e6 { return false }
++    if c.max is .Some(m) { return std.f32.is_finite(m) && m >= c.min && m <= ui.MAX_LAYOUT_F32 }
++    true
++}
++
++pub const GRID_MAX_COLS: u64 = 64u64
++pub const GRID_MAX_ROWS: u64 = 256u64
++
++@derive(Copy)
++pub struct GridCell {
++    row: u64
++    col: u64
++    row_span: u64 = 1u64
++    col_span: u64 = 1u64
++}
++
++/// All explicit cells or all implicit row-major. Auto-fit repeats the single
++/// column (positive minimum), limited before declaration by max_fit.
++pub struct GridPlan {
++    columns: Vec<GridColumn>
++    max_fit: Option<u64> = .None
++    cells: Vec<GridCell> = []
++}
++pub fn GridPlan.capacity(p: GridPlan) -> u64 {
++    if p.max_fit is .Some(n) { n } else { p.columns.len() }
++}
++pub fn GridPlan.column(p: GridPlan, c: u64) -> GridColumn {
++    p.columns[if p.max_fit is .Some(_) { 0u64 } else { c }]
++}
++pub fn GridPlan.valid(p: GridPlan, child_count: u64) -> bool {
++    let n = p.capacity()
++    if n == 0u64 || n > GRID_MAX_COLS || p.columns.len() == 0u64 || p.columns.len() > GRID_MAX_COLS { return false }
++    for c in p.columns { if !c.valid() { return false } }
++    if p.max_fit is .Some(_) {
++        if p.columns.len() != 1u64 || p.columns[0].min <= 0.0 || !p.cells.is_empty() { return false }
++        return child_count <= GRID_MAX_ROWS
++    }
++    if p.cells.is_empty() { return child_count <= n * GRID_MAX_ROWS }
++    if p.cells.len() != child_count || child_count > n * GRID_MAX_ROWS { return false }
++    let occupied: [u64; 256] = [0u64; 256]
++    for c in p.cells {
++        if c.col >= n || c.row >= GRID_MAX_ROWS || c.col_span == 0u64 || c.row_span == 0u64 ||
++            c.col_span > n - c.col || c.row_span > GRID_MAX_ROWS - c.row { return false }
++        let mask = 0u64
++        for k in c.col..(c.col + c.col_span) { mask = mask | (1u64 << k) }
++        for r in c.row..(c.row + c.row_span) {
++            if occupied[r] & mask != 0u64 { return false }
++            occupied[r] = occupied[r] | mask
++        }
++    }
++    true
++}
++pub fn GridPlan.cell(p: GridPlan, ordinal: u64, cols: u64) -> GridCell {
++    if p.cells.is_empty() { GridCell { row: ordinal / cols, col: ordinal % cols } }
++    else { p.cells[ordinal] }
++}
+ 
+ namespace ui.engine
+ 
+@@ -906,6 +978,7 @@
+     owner_gen: Vec<u64>
+     /// Sparse opt-in flow parameters. Absent columns preserve ordinary layout.
+     flow: Vec<Option<ui.FlowOptions>> = []
++    grid_plans: Vec<Option<ui.GridPlan>> = []
+ }
+ 
+ /// Node `node` shows uploaded image `image`, stretched over its rect.
+@@ -1078,6 +1151,7 @@
+     d.sprung.clear()
+     d.owner_gen.clear()
+     d.flow.clear()
++    d.grid_plans.clear()
+     d.styles.push(ui.Style.plain())
+ }
+ 
+@@ -1099,6 +1173,7 @@
+     flow_line: Vec<u32> = []
+     intrinsic_min: Vec<f32> = []
+     flow_items: Vec<FlowItem> = []
++    grid_rows: Vec<f32> = []
+ }
+ 
+ pub fn Laid.new(cap: u64) -> ui.engine.Laid {
+--- a/pkg/ui/slab/layout.blood
++++ b/pkg/ui/slab/layout.blood
+@@ -138,6 +138,7 @@
+             sy0 + pt + resolved_base_at(decl, heights, laid, c0, ch, true)
+         }
+         ui.engine.Kind.Grid { at: _, cols } => {
++            if j < decl.grid_plans.len() && decl.grid_plans[j] is .Some(_) { return pt }
+             let n = cols.to_u64()
+             let ch = clamp_h(decl, c0, if n > 0 && heights[c0] is ui.Sizing.Fill { grid_row(decl, c0, end, n, laid).h } else { laid.nat[c0].h })
+             pt + resolved_base_at(decl, heights, laid, c0, ch, true)
+@@ -458,9 +459,193 @@
+     total + gaps(decl, i, count) + pad_y(pad_of(decl, i))
+ }
+ 
++// Extended grids share the current Decl/Laid and width-first placement sweeps.
++// Fixed, intrinsic, bounded and fractional tracks use the same stored widths
++// through every row. Extra row storage is temporary, reused for each grid.
++@budget(max_heap_allocs: 0)
++priv fn grid_child_count(decl: Decl, i: u64) -> u64 {
++    let end = decl.end[i].to_u64()
++    let count = 0u64
++    loop (j: u64 = i + 1u64) {
++        if j >= end { break count }
++        count += 1u64
++        continue(decl.end[j].to_u64())
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn fit_column_count(plan: ui.GridPlan, room: f32, gap: f32, count: u64) -> u64 {
++    if plan.max_fit is .Some(cap) {
++        if count == 0u64 { return 0u64 }
++        let n = 1u64
++        while n < cap && n < count {
++            if (n + 1u64).to_f64() * plan.columns[0].min.to_f64() + n.to_f64() * gap.to_f64() > room.to_f64() { break }
++            n += 1u64
++        }
++        return n
++    }
++    plan.columns.len()
++}
++
++@budget(max_heap_allocs: 0)
++priv fn grid_span(values: Vec<f32>, start: u64, count: u64, gap: f32) -> f32 {
++    let total = 0.0f32
++    for c in start..(start + count) { total += values[c] }
++    total + (if count > 1u64 { (count - 1u64).to_f32() * gap } else { 0.0 })
++}
++
++@budget(max_heap_allocs: 0)
++priv fn track_room(c: ui.GridColumn, current: f32) -> f32 {
++    if c.max is .Some(maximum) { ui.nonneg_f32(maximum - current) } else { ui.nonneg_f32(ui.MAX_LAYOUT_F32 - current) }
++}
++
++// Saturating bounded distribution; every round either consumes the remainder
++// or freezes a track at its max. Natural span deficits use equal increments;
++// free parent room uses fraction weights.
++@budget(max_heap_allocs: 0)
++priv fn expand_tracks(plan: ui.GridPlan, at: u64, first: u64, count: u64,
++    amount: f32, fractional: bool, mut laid: Laid) {
++    let remaining = amount
++    for _ in 0u64..(count + 1u64) {
++        if remaining <= 0.0001 { break }
++        let weights = 0.0f64
++        for c in first..(first + count) {
++            let spec = plan.column(c)
++            let weight = if fractional { spec.fraction } else if spec.intrinsic || spec.fraction > 0.0 { 1.0 } else { 0.0 }
++            if track_room(spec, laid.track_w[at + c]) > 0.0 { weights += weight.to_f64() }
++        }
++        if weights <= 0.0 { break }
++        let used = 0.0f32
++        for c in first..(first + count) {
++            let spec = plan.column(c)
++            let weight = if fractional { spec.fraction } else if spec.intrinsic || spec.fraction > 0.0 { 1.0 } else { 0.0 }
++            if weight > 0.0 {
++                let current = laid.track_w[at + c]
++                let share = ((remaining.to_f64() * weight.to_f64()) / weights).to_f32()
++                let extra = std.num.min<f32>(share, track_room(spec, current))
++                laid.track_w[at + c] = current + extra
++                used += laid.track_w[at + c] - current
++            }
++        }
++        if used <= 0.0001 { break }
++        remaining = ui.nonneg_f32(remaining - used)
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn planned_tracks(decl: Decl, i: u64, at: u64, n: u64, plan: ui.GridPlan,
++    mut laid: Laid) -> f32 {
++    if n == 0u64 { return 0.0 }
++    for c in 0u64..n { laid.track_w[at + c] = plan.column(c).min }
++    let gap = gap_of(decl, i)
++    let end = decl.end[i].to_u64()
++    // Single-span intrinsic contributions before multi-column deficits.
++    for phase in 0u64..2u64 {
++        let ordinal = 0u64
++        loop (j: u64 = i + 1u64) {
++            if j >= end { break () }
++            let cell = plan.cell(ordinal, n)
++            if (phase == 0u64 && cell.col_span == 1u64) || (phase == 1u64 && cell.col_span > 1u64) {
++                let want = laid.nat[j].w
++                let have = grid_span(laid.track_w, at + cell.col, cell.col_span, gap)
++                if want > have { expand_tracks(plan, at, cell.col, cell.col_span, want - have, false, mut laid) }
++            }
++            ordinal += 1u64
++            continue(decl.end[j].to_u64())
++        }
++    }
++    grid_span(laid.track_w, at, n, gap)
++}
++
++@budget(max_heap_allocs: 0)
++priv fn place_planned_width(decl: Decl, widths: Vec<ui.Sizing>, i: u64, at: u64,
++    plan: ui.GridPlan, inner: f32, x0: f32, mut laid: Laid) {
++    let gap = gap_of(decl, i)
++    let n = fit_column_count(plan, inner, gap, grid_child_count(decl, i))
++    if n == 0u64 { return }
++    let min_content = planned_tracks(decl, i, at, n, plan, mut laid)
++    let left = ui.nonneg_f32(inner - min_content)
++    expand_tracks(plan, at, 0u64, n, left, true, mut laid)
++    let ordinal = 0u64
++    let end = decl.end[i].to_u64()
++    loop (j: u64 = i + 1u64) {
++        if j >= end { break () }
++        let cell = plan.cell(ordinal, n)
++        let tw = grid_span(laid.track_w, at + cell.col, cell.col_span, gap)
++        let off = grid_span(laid.track_w, at, cell.col, gap) + (if cell.col > 0u64 { gap } else { 0.0 })
++        laid.target[j].x = x0 + off
++        laid.target[j].w = clamp_w(decl, j, preferred_width(decl, widths, laid, i, j, tw, across_len(widths[j], tw, laid.nat[j].w)))
++        ordinal += 1u64
++        continue(decl.end[j].to_u64())
++    }
++}
++
++@budget(max_heap_allocs: 0)
++priv fn planned_rows(decl: Decl, i: u64, n: u64, plan: ui.GridPlan,
++    mut laid: Laid) -> f32 {
++    laid.grid_rows.clear()
++    if n == 0u64 { return 0.0 }
++    let rows = 0u64
++    let end = decl.end[i].to_u64()
++    let ordinal = 0u64
++    loop (j: u64 = i + 1u64) {
++        if j >= end { break () }
++        let cell = plan.cell(ordinal, n)
++        rows = std.num.max<u64>(rows, cell.row + cell.row_span)
++        ordinal += 1u64
++        continue(decl.end[j].to_u64())
++    }
++    if rows == 0u64 { return 0.0 }
++    for _ in 0u64..rows { laid.grid_rows.push(0.0) }
++    let gap = gap_of(decl, i)
++    for phase in 0u64..2u64 {
++        let ordinal = 0u64
++        loop (j: u64 = i + 1u64) {
++            if j >= end { break () }
++            let cell = plan.cell(ordinal, n)
++            if (phase == 0u64 && cell.row_span == 1u64) || (phase == 1u64 && cell.row_span > 1u64) {
++                let want = laid.nat[j].h
++                let have = grid_span(laid.grid_rows, cell.row, cell.row_span, gap)
++                if want > have {
++                    let extra = (want - have) / cell.row_span.to_f32()
++                    for r in cell.row..(cell.row + cell.row_span) { laid.grid_rows[r] += extra }
++                }
++            }
++            ordinal += 1u64
++            continue(decl.end[j].to_u64())
++        }
++    }
++    grid_span(laid.grid_rows, 0u64, rows, gap)
++}
++
++@budget(max_heap_allocs: 0)
++priv fn place_planned_height(decl: Decl, heights: Vec<ui.Sizing>, i: u64,
++    plan: ui.GridPlan, y0: f32, mut laid: Laid) {
++    let gap = gap_of(decl, i)
++    let n = fit_column_count(plan, ui.nonneg_f32(laid.target[i].w - pad_x(pad_of(decl, i))), gap, grid_child_count(decl, i))
++    if n == 0u64 { return }
++    let _ = planned_rows(decl, i, n, plan, mut laid)
++    let ordinal = 0u64
++    let end = decl.end[i].to_u64()
++    loop (j: u64 = i + 1u64) {
++        if j >= end { break () }
++        let cell = plan.cell(ordinal, n)
++        let th = grid_span(laid.grid_rows, cell.row, cell.row_span, gap)
++        let off = grid_span(laid.grid_rows, 0u64, cell.row, gap) + (if cell.row > 0u64 { gap } else { 0.0 })
++        laid.target[j].y = y0 + off
++        laid.target[j].h = clamp_h(decl, j, across_len(heights[j], th, laid.nat[j].h))
++        ordinal += 1u64
++        continue(decl.end[j].to_u64())
++    }
++}
++
+ /// Grid `i`'s natural column widths: fixed tracks their width, the rest their widest cell.
+ @budget(max_heap_allocs: 0)
+ priv fn fit_tracks(decl: ui.engine.Decl, i: u64, at: u64, cols: u64, mut laid: ui.engine.Laid) -> f32 {
++    if i < decl.grid_plans.len() && decl.grid_plans[i] is .Some(plan) {
++        let n = fit_column_count(plan, 0.0, gap_of(decl, i), grid_child_count(decl, i))
++        return planned_tracks(decl, i, at, n, plan, mut laid)
++    }
+     for c in 0..cols {
+         laid.track_w[at + c] = if decl.tracks[at + c] is ui.GridTrack.Fixed { pt } { ui.nonneg_f32(pt) } else { 0.0 }
+     }
+@@ -1052,6 +1237,10 @@
+             }
+         }
+         ui.engine.Kind.Grid { at, cols } => {
++            if i < decl.grid_plans.len() && decl.grid_plans[i] is .Some(plan) {
++                place_planned_width(decl, widths, i, at.to_u64(), plan, inner_w, x0, mut laid)
++                return
++            }
+             let a = at.to_u64()
+             let n = cols.to_u64()
+             let fixed: f32 = 0.0
+@@ -1227,19 +1416,24 @@
+             (if align == ui.Align.Baseline { up + down } else { tall }) + py
+         }
+         ui.engine.Kind.Grid { at: _, cols } => {
+-            let n = cols.to_u64()
+-            let total: f32 = 0.0
+-            let rows: u64 = 0
+-            if n > 0 {
+-                loop (j: u64 = i + 1) {
+-                    if j >= end { break () }
+-                    let row = grid_row(decl, j, end, n, laid)
+-                    total = total + row.h
+-                    rows = rows + 1
+-                    continue(row.next)
+-                }
+-            }
+-            total + gaps(decl, i, rows) + py
++            if i < decl.grid_plans.len() && decl.grid_plans[i] is .Some(plan) {
++                let n = fit_column_count(plan, ui.nonneg_f32(laid.target[i].w - pad_x(pad)), gap_of(decl, i), grid_child_count(decl, i))
++                planned_rows(decl, i, n, plan, mut laid) + py
++            } else {
++                let n = cols.to_u64()
++                let total: f32 = 0.0
++                let rows: u64 = 0
++                if n > 0 {
++                    loop (j: u64 = i + 1) {
++                        if j >= end { break () }
++                        let row = grid_row(decl, j, end, n, laid)
++                        total = total + row.h
++                        rows = rows + 1
++                        continue(row.next)
++                    }
++                }
++                total + gaps(decl, i, rows) + py
++            }
+         }
+         ui.engine.Kind.Stack => {
+             let tall: f32 = 0.0
+@@ -1381,6 +1575,10 @@
+             }
+         }
+         ui.engine.Kind.Grid { at: _, cols } => {
++            if i < decl.grid_plans.len() && decl.grid_plans[i] is .Some(plan) {
++                place_planned_height(decl, heights, i, plan, y0, mut laid)
++                return
++            }
+             let n = cols.to_u64()
+             if n > 0 {
+                 let y = y0
+@@ -1545,6 +1743,12 @@
+ 
+ /// Optional flow scratch is warmed outside the zero-allocation placement phase.
+ fn reserve_flow(decl: Decl, mut laid: Laid) {
++    if !decl.grid_plans.is_empty() {
++        laid.grid_rows.clear()
++        laid.grid_rows.reserve(ui.GRID_MAX_ROWS)
++        laid.track_w.clear()
++        laid.track_w.reserve(decl.tracks.len())
++    }
+     if decl.flow.is_empty() { return }
+     let n = decl.len()
+     laid.flow_items.clear()
+--- a/pkg/ui/slab/memo_layout.blood
++++ b/pkg/ui/slab/memo_layout.blood
+@@ -335,7 +335,7 @@
+ }
+ 
+ priv fn solve_regions_if_ready_with<Msg, T: TextSystem>(mut m: MemoBook<Msg>, d: Decl, vw: f32, vh: f32, text: T, mut l: Laid) -> bool needs { HostTextOps } {
+-    if d.flow.len() > 0 { return false }
++    if d.flow.len() > 0 || d.grid_plans.len() > 0 { return false }
+     let .Some(src) = active_host_memo_source(l.memo) else { return false }
+     if src is .Outline(_) {
+         l.memo.next = l.memo.limit
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -712,6 +712,39 @@
+     open_box_id(mut v, id, ui.engine.Kind.Grid { at, cols: count }, b.gap, b)
+ }
+ 
++
++/// Allocate placeholder slots for an extended grid only after checking the
++/// bounded track count. Install the plan on the closed group with grid_plan.
++pub fn View.open_planned_grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, capacity: u64) -> ui.Group {
++    assert capacity > 0u64 && capacity <= ui.GRID_MAX_COLS
++    let at = v.decl.tracks.len().to_u32()
++    for _ in 0u64..capacity { v.decl.tracks.push(ui.GridTrack.Auto) }
++    let id = scope_id(v).child(key)
++    open_box_id(mut v, id, ui.engine.Kind.Grid { at, cols: capacity.to_u32() }, b.gap, b)
++}
++
++/// Install a plan only on its matching closed grid. No partial mutation on
++/// an overlap/malformed plan, wrong slot count or different node kind.
++pub fn View.grid_plan<Msg>(mut v: ui.View<Msg>, move plan: ui.GridPlan) -> bool {
++    let .Some(node) = last_scoped_node(v) else { return false }
++    let ix = node.to_u64()
++    let .Grid { cols, .. } = v.decl.kind[ix] else { return false }
++    if cols.to_u64() != plan.capacity() || v.last_closed != node { return false }
++    let count = 0u64
++    loop (j: u64 = ix + 1u64) {
++        if j >= v.decl.end[ix].to_u64() { break () }
++        count += 1u64
++        continue(v.decl.end[j].to_u64())
++    }
++    if !plan.valid(count) { return false }
++    while v.decl.grid_plans.len() <= ix { v.decl.grid_plans.push(.None) }
++    v.decl.grid_plans[ix] = .Some(move plan)
++    v.memo_edit(ix)
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    true
++}
++
+ /// Opens a window of a virtual list: declare rows `at.first..at.end` inside it, then, when
+ /// `at.sticky` is set, its header row last, which stays pinned at the top. `Box.gap` is ignored
+ /// because `VList` / `ListAt` tracks contiguous row heights without inter-row gaps. A list reads

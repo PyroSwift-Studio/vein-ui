@@ -33,6 +33,7 @@ export BLOOD_OBJ_CACHE="$out/obj-cache" BLOOD_PKG_CACHE="$out/pkg-cache" BLOOD_N
 git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C "$out/ws"
 "$repo/scripts/stage-constraint-flow.sh" "$out/ws" | tee "$out/constraint-flow-patch.txt"
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
+"$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$repo/fixtures/anchored-overlays" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"

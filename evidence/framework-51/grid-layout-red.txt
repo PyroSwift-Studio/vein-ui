@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_responsive_grid.planned grid shares fixed and fraction widths across explicit rows (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_responsive_grid:vein_responsive_grid.planned grid shares fixed and fraction widths across explicit rows#0d0d9ef6c759 (fixtures/responsive-grid/responsive_tests.blood:131)
+0.0 != 5.00000000e+01
+
+  rerun: blood test 'vein_responsive_grid.planned grid shares fixed and fraction widths across explicit rows' --engine native
+listed=0 picked=4 executed=4 passed=3 failed=1 skipped=0 refused=0
