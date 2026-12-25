@@ -423,3 +423,52 @@ test "environment accessibility flags expose high contrast, scale, reduced motio
     assert t.semantic_snapshot() is .Err(.Hidden)
     assert t.semantic_node(vein_ui_engine.node_id("panel", "agree")) == .Err(.Hidden)
 }
+
+test "regression: modal portal occludes wide base semantic node extending past viewport" {
+    let t = vein_ui_engine.Tree.open(64u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let wide_btn = vein_ui_engine.node_id("base", "wide_btn")
+    let modal_ok = vein_ui_engine.overlay_id("modal").child("ok")
+
+    t.commit_nodes(0u64, [
+        vein_ui_engine.Node {
+            key: "base"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: [
+                vein_ui_engine.Node {
+                    key: "wide_btn"
+                    kind: .Button { label: "Wide", action: 1u64, enabled: true }
+                    layout: ui.Box.fixed(500.0, 30.0)
+                }
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: wide_btn
+                    modal: true
+                    dismiss_action: 99u64
+                }
+            }
+            layout: ui.Box.fixed(120.0, 40.0)
+            children: [
+                vein_ui_engine.Node {
+                    key: "ok"
+                    kind: .Button { label: "OK", action: 2u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 30.0)
+                }
+            ]
+        }
+    ], mut shell, ui.OutlineText {})?
+    let s1 = confirm_receipt(mut t, 1u64)
+
+    assert t.invoke_semantic_action(s1, wide_btn, .None, .Press) == .Err(.Occluded)
+    assert t.semantic_node(wide_btn) == .Err(.Occluded)
+    let .Ok(snap) = t.semantic_snapshot() else { assert false; return }
+    assert snap.modal_active
+    assert snap.node(wide_btn) is .None
+    assert snap.node(modal_ok) is .Some(_)
+}
