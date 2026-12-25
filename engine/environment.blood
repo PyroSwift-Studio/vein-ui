@@ -19,11 +19,54 @@ pub struct Environment {
     contrast: Contrast = .Normal
     motion: ui.MotionPref = .Instant
     visible: bool = true
+    /// Present only when the adapter observes a coherent full-viewport backing
+    /// target; other renderer mappings remain unsupported by this contract.
+    backing: Option<BackingGeometry> = .None
 }
 
 pub fn Environment.valid(e: Environment) -> bool {
     std.f32.is_finite(e.backing_scale) && e.backing_scale >= 0.25 && e.backing_scale <= 8.0 &&
-    std.f32.is_finite(e.font_scale) && e.font_scale >= 0.5 && e.font_scale <= 4.0
+    std.f32.is_finite(e.font_scale) && e.font_scale >= 0.5 && e.font_scale <= 4.0 &&
+    (if e.backing is .Some(b) { b.valid(e.backing_scale) } else { true })
+}
+
+/// Exact backing extent supplied by the host's prepare path. This mapping is
+/// only for a renderer whose whole viewport projects onto the whole target.
+@derive(Copy, Eq)
+pub struct BackingGeometry {
+    logical_width: f32
+    logical_height: f32
+    pixel_width: u32
+    pixel_height: u32
+}
+
+priv fn BackingGeometry.valid(b: BackingGeometry, scale: f32) -> bool {
+    if !std.f32.is_finite(b.logical_width) || !std.f32.is_finite(b.logical_height) ||
+        b.logical_width <= 0.0 || b.logical_height <= 0.0 ||
+        b.pixel_width == 0u32 || b.pixel_height == 0u32 ||
+        b.pixel_width > 16384u32 || b.pixel_height > 16384u32 { return false }
+    // Portable upper bound of 128 MiB for one RGBA8 target. The adapter must
+    // additionally enforce its own actual device/chain allocation budget.
+    if b.pixel_width.to_u64() * b.pixel_height.to_u64() > 33554432u64 { return false }
+    let sx = b.pixel_width.to_f64() / b.logical_width.to_f64()
+    let sy = b.pixel_height.to_f64() / b.logical_height.to_f64()
+    // Accept platform rounding within one device pixel, not an unrelated
+    // aspect ratio or silently downsampled framebuffer.
+    sx >= 0.25 && sx <= 8.0 && sy >= 0.25 && sy <= 8.0 &&
+    std.f64.abs(b.logical_width.to_f64() * scale.to_f64() - b.pixel_width.to_f64()) < 1.0 &&
+    std.f64.abs(b.logical_height.to_f64() * scale.to_f64() - b.pixel_height.to_f64()) < 1.0
+}
+
+fn BackingGeometry.snap(b: BackingGeometry, r: ui.Rect) -> Option<PixelRect> {
+    snap_rect_axes(r, b.pixel_width.to_f64() / b.logical_width.to_f64(), b.pixel_height.to_f64() / b.logical_height.to_f64())
+}
+
+fn BackingGeometry.inverse(b: BackingGeometry, x: f32, y: f32) -> Option<ui.canvas.Pt> {
+    let lx = (x.to_f64() * b.logical_width.to_f64() / b.pixel_width.to_f64()).to_f32()
+    let ly = (y.to_f64() * b.logical_height.to_f64() / b.pixel_height.to_f64()).to_f32()
+    if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { return .None }
+    // Keep finite out-of-bounds coordinates for the existing capture/cancel path.
+    .Some(ui.canvas.Pt { x: lx, y: ly })
 }
 
 /// Integer device edges, not independently rounded dimensions.
@@ -32,11 +75,15 @@ pub struct PixelRect { left: i64, top: i64, right: i64, bottom: i64 }
 
 pub fn snap_rect(r: ui.Rect, scale: f32) -> Option<PixelRect> {
     if !std.f32.is_finite(scale) || scale < 0.25 || scale > 8.0 { return .None }
-    let left = r.x.to_f64() * scale.to_f64()
-    let top = r.y.to_f64() * scale.to_f64()
+    snap_rect_axes(r, scale.to_f64(), scale.to_f64())
+}
+
+priv fn snap_rect_axes(r: ui.Rect, sx: f64, sy: f64) -> Option<PixelRect> {
+    let left = r.x.to_f64() * sx
+    let top = r.y.to_f64() * sy
     // Match the shared layout edge's f32 addition before scale conversion.
-    let right = (r.x + r.w).to_f64() * scale.to_f64()
-    let bottom = (r.y + r.h).to_f64() * scale.to_f64()
+    let right = (r.x + r.w).to_f64() * sx
+    let bottom = (r.y + r.h).to_f64() * sy
     if r.w < 0.0 || r.h < 0.0 { return .None }
     for x in [left, top, right, bottom] {
         // Limit to exactly representable integer edges; fail closed on extreme layouts.
