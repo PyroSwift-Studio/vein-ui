@@ -1,0 +1,570 @@
+namespace vein_host_win
+
+@derive(Copy, Eq)
+pub struct PendingWinReceipt {
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    window_id: u64
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum WinReceiptOutcome {
+    None
+    Promoted { receipt: vein_ui_engine.FrameReceipt }
+    Dropped { receipt: vein_ui_engine.FrameReceipt }
+    Unknown { receipt: vein_ui_engine.FrameReceipt }
+    RejectedStale
+    RejectedForeign
+    RejectedZeroTime
+    RejectedDuplicate
+    RejectedClosed
+}
+
+@derive(Copy, Eq)
+pub struct WinReceiptStats {
+    armed: u64 = 0u64
+    promoted: u64 = 0u64
+    dropped: u64 = 0u64
+    unknown: u64 = 0u64
+    rejected_stale: u64 = 0u64
+    rejected_foreign: u64 = 0u64
+    rejected_zero_time: u64 = 0u64
+    rejected_duplicate: u64 = 0u64
+    rejected_closed: u64 = 0u64
+}
+
+/// Captured `IDXGIAdapter1::GetDesc1` and generation metadata for the active D3D12 adapter.
+pub struct WinAdapterDesc {
+    description: str
+    vendor_id: u32
+    device_id: u32
+    flags: u32
+    is_warp: bool
+    device_gen: u64
+    swapchain_gen: u64
+    layer_gen: u64
+    device_removed_count: u64
+}
+
+priv fn query_identity(handle: u64) -> Option<ui.WinReceiptIdentity> needs { ui.WinReceiptHost } {
+    if handle == 0u64 { return .None }
+    let id_buf: [ui.WinReceiptIdentity; 1] = [ui.WinReceiptIdentity.default()]
+    if ui.WinReceiptHost.identity(handle, mut id_buf) != 1u64 { return .None }
+    if id_buf[0u64].host_handle != handle || id_buf[0u64].device_gen == 0u64 { return .None }
+    .Some(id_buf[0u64])
+}
+
+priv fn query_adapter(handle: u64) -> Option<WinAdapterDesc> needs { ui.WinReceiptHost } {
+    if handle == 0u64 { return .None }
+    let name_buf: [u8; 256] = [0u8; 256]
+    let info_buf: [ui.WinAdapterInfo; 1] = [ui.WinAdapterInfo.default()]
+    if ui.WinReceiptHost.adapter_info(handle, mut name_buf, mut info_buf) != 1u64 { return .None }
+    let info = info_buf[0u64]
+    let dlen = info.desc_len.to_u64()
+    let clamped = if dlen > 256u64 { 256u64 } else { dlen }
+    let desc = if clamped == 0u64 { "" } else { std.text.from_utf8_lossy(name_buf[0u64..clamped]) }
+    .Some(WinAdapterDesc {
+        description: desc
+        vendor_id: info.vendor_id
+        device_id: info.device_id
+        flags: info.adapter_flags
+        is_warp: info.is_warp != 0u32
+        device_gen: info.device_gen
+        swapchain_gen: info.swapchain_gen
+        layer_gen: info.layer_gen
+        device_removed_count: info.device_removed_count
+    })
+}
+
+/// Host-owned native Windows D3D12/DirectComposition window + Vein retained tree session (`#3`).
+/// Consumers cannot invoke `Tree.confirm_present` directly; snapshot promotion occurs
+/// strictly when `WinReceiptHost` delivers a DXGI swapchain + D3D12 fence receipt with matching
+/// `(host_handle, device_gen, layer_gen, window_id, stamp_rev, submit_serial)` and
+/// strictly positive `presented_ns`.
+pub linear struct WinSession {
+    priv window: ui.Window
+    priv tree: vein_ui_engine.Tree
+    priv host_handle: u64
+    priv window_id: u64
+    priv device_gen: u64
+    priv layer_gen: u64
+    priv pending: Option<PendingWinReceipt> = .None
+    priv last_finalized_serial: u64 = 0u64
+    priv last_confirmed: Option<vein_ui_engine.FrameReceipt> = .None
+    priv last_outcome: WinReceiptOutcome = .None
+    priv closed: bool = false
+    priv stats: WinReceiptStats = WinReceiptStats {}
+    priv logical_w: f32 = 0.0
+    priv logical_h: f32 = 0.0
+    priv pointer_x: f32 = -1.0
+    priv pointer_y: f32 = -1.0
+}
+
+pub fn WinSession.open(
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+    cap: u64,
+) -> Option<WinSession> needs { ui.WindowHost, ui.WinReceiptHost } {
+    let window = ui.Window.open(w, h, title, theme, mode)
+    if !window.is_open() { return .None }
+    let handle = window.host_handle()
+    let .Some(ident) = query_identity(handle) else {
+        window.close()
+        return .None
+    }
+    let tree = vein_ui_engine.Tree.open(cap, w, h)
+    tree.set_input_capabilities(windows_native_capabilities())
+    let window_id = tree.window_id()
+    .Some(WinSession {
+        window: move window
+        tree: move tree
+        host_handle: handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+pub fn WinSession.close(move s: WinSession) needs { ui.WindowHost } {
+    let WinSession { window, tree, .. } = move s
+    if window.is_open() { window.close() }
+    vein_ui_engine.Tree.close(move tree)
+}
+
+pub fn WinSession.is_open(s: WinSession) -> bool { !s.closed && s.window.is_open() }
+pub fn WinSession.host_handle(s: WinSession) -> u64 { s.host_handle }
+pub fn WinSession.window_id(s: WinSession) -> u64 { s.window_id }
+pub fn WinSession.device_gen(s: WinSession) -> u64 { s.device_gen }
+pub fn WinSession.layer_gen(s: WinSession) -> u64 { s.layer_gen }
+pub fn WinSession.revision(s: WinSession) -> u64 { s.tree.revision() }
+pub fn WinSession.wants_frame_now(s: WinSession) -> bool { s.tree.wants_frame_now() }
+pub fn WinSession.pending_receipt(s: WinSession) -> Option<PendingWinReceipt> { s.pending }
+pub fn WinSession.last_confirmed_receipt(s: WinSession) -> Option<vein_ui_engine.FrameReceipt> { s.last_confirmed }
+pub fn WinSession.last_outcome(s: WinSession) -> WinReceiptOutcome { s.last_outcome }
+pub fn WinSession.stats(s: WinSession) -> WinReceiptStats { s.stats }
+
+pub fn WinSession.adapter_desc(s: WinSession) -> Option<WinAdapterDesc> needs { ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return .None }
+    query_adapter(s.host_handle)
+}
+
+pub fn WinSession.has_presented(s: WinSession) -> bool { s.tree.has_presented() }
+pub fn WinSession.presented_stamp(s: WinSession) -> ui.authority.Stamp { s.tree.presented_stamp() }
+pub fn WinSession.presented_rect_of(s: WinSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_rect_of(id) }
+pub fn WinSession.presented_laid_of(s: WinSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_laid_of(id) }
+pub fn WinSession.presented_clip_of(s: WinSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_clip_of(id) }
+pub fn WinSession.presented_label(s: WinSession, id: ui.Id) -> Option<str> { s.tree.presented_label(id) }
+pub fn WinSession.presented_scroll_offset(s: WinSession, id: ui.Id) -> Option<f32> { s.tree.presented_scroll_offset(id) }
+pub fn WinSession.presented_node(s: WinSession, id: ui.Id) -> Option<vein_ui_engine.PresentedNode> { s.tree.presented_node(id) }
+pub fn WinSession.logical_rect_of(s: WinSession, id: ui.Id) -> Option<ui.Rect> { s.tree.rect_of(id) }
+pub fn WinSession.focused(s: WinSession) -> ui.Id { s.tree.focused() }
+pub fn WinSession.control(s: WinSession, id: ui.Id) -> Option<ui.authority.Pick> { s.tree.control(id) }
+pub fn WinSession.value_of(s: WinSession, id: ui.Id) -> Option<str> { s.tree.value_of(id) }
+pub fn WinSession.take_action(mut s: WinSession) -> Option<u64> { s.tree.take_action() }
+
+pub fn WinSession.prepare_nodes(
+    s: WinSession,
+    expected_rev: u64,
+    move nodes: Vec<vein_ui_engine.Node>,
+) -> vein_ui_engine.Permit fails { vein_ui_engine.KeyError } {
+    s.tree.prepare_nodes(expected_rev, move nodes)?
+}
+
+pub fn WinSession.accept_prepared(
+    mut s: WinSession,
+    move permit: vein_ui_engine.Permit,
+) fails { vein_ui_engine.KeyError } {
+    s.tree.accept(move permit, mut s.window, ui.OutlineText {})?
+}
+
+pub fn WinSession.commit_nodes(
+    mut s: WinSession,
+    expected_rev: u64,
+    move nodes: Vec<vein_ui_engine.Node>,
+) fails { vein_ui_engine.KeyError } {
+    s.tree.commit_nodes(expected_rev, move nodes, mut s.window, ui.OutlineText {})?
+}
+
+pub fn WinSession.input(mut s: WinSession, ev: ui.Input) {
+    s.tree.input(ev)
+}
+
+pub fn WinSession.set_logical_size(mut s: WinSession, w_pt: u32, h_pt: u32) needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return }
+    s.window.set_logical_size(w_pt, h_pt)
+    s.logical_w = w_pt.to_f32()
+    s.logical_h = h_pt.to_f32()
+    s.sync_identity()
+    s.tree.input(.Resize { width: s.logical_w, height: s.logical_h })
+}
+
+pub fn WinSession.set_ui_scale(mut s: WinSession, scale_milli: u64) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let ok = ui.WindowHost.set_ui_scale(s.host_handle, scale_milli) == 1u64
+    s.sync_identity()
+    ok
+}
+
+pub fn WinSession.adopt(
+    move s: WinSession,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> WinSession needs { ui.WindowHost, ui.WinReceiptHost } {
+    let WinSession {
+        window, tree, host_handle, window_id, device_gen, layer_gen,
+        pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats,
+        logical_w, logical_h, pointer_x, pointer_y
+    } = move s
+    if closed || host_handle == 0u64 {
+        return WinSession {
+            window: move window, tree: move tree, host_handle, window_id,
+            device_gen, layer_gen, pending, last_finalized_serial,
+            last_confirmed, last_outcome, closed, stats,
+            logical_w, logical_h, pointer_x, pointer_y
+        }
+    }
+    let detached = window.detach()
+    let adopted = ui.Window.adopt(detached, theme, mode)
+    let out = WinSession {
+        window: move adopted
+        tree: move tree
+        host_handle: 0u64
+        window_id
+        device_gen
+        layer_gen
+        pending
+        last_finalized_serial
+        last_confirmed
+        last_outcome
+        closed: false
+        stats
+        logical_w
+        logical_h
+        pointer_x
+        pointer_y
+    }
+    if !out.window.is_open() {
+        out.closed = true
+        out.device_gen = 0u64
+        out.layer_gen = 0u64
+        out.retire_pending_as_dropped()
+        return move out
+    }
+    out.host_handle = out.window.host_handle()
+    out.sync_identity()
+    move out
+}
+
+pub fn WinSession.post_event(s: WinSession, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.post_event(kind, mods, a, b)
+}
+
+pub fn WinSession.poll_events(mut s: WinSession, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 0u64 }
+    s.window.poll(wait_ms, mut ev)
+}
+
+pub fn WinSession.route_host_event(mut s: WinSession, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    if ev.kind == ui.engine.EV_QUIT { return false }
+    if s.closed || !s.window.is_open() { return false }
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        s.pointer_x = ev.a.to_f32() / 16.0
+        s.pointer_y = ev.b.to_f32() / 16.0
+    } else if ev.kind == ui.engine.EV_RESIZE {
+        s.logical_w = ev.a.to_f32() / 16.0
+        s.logical_h = ev.b.to_f32() / 16.0
+    }
+    if s.window.event_input(ev, s.pointer_x, s.pointer_y) is .Some(inp) {
+        if inp is .Resize { .. } { s.sync_identity() }
+        s.tree.input(inp)
+    }
+    true
+}
+
+priv fn WinSession.retire_pending_as_dropped(mut s: WinSession) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission {
+            stamp: p.stamp
+            device_gen: p.device_gen
+            fence: p.submit_serial
+        }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+fn WinSession.sync_identity(mut s: WinSession) needs { ui.WinReceiptHost } {
+    let .Some(ident) = query_identity(s.host_handle) else {
+        s.device_gen = 0u64
+        s.layer_gen = 0u64
+        s.retire_pending_as_dropped()
+        return
+    }
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_as_dropped()
+    }
+}
+
+priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let serial = ui.WinReceiptHost.arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingWinReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    s.stats.armed += 1u64
+    let empty: [u8; 0] = []
+    let _ = if offscreen {
+        s.window.flush_offscreen(empty, kind, false)
+    } else {
+        s.window.flush(empty, kind, s.tree.wants_frame_now())
+    }
+    true
+}
+
+pub fn WinSession.step_and_present(mut s: WinSession) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    s.step_and_present_with(false)
+}
+
+pub fn WinSession.step_and_present_offscreen(mut s: WinSession) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    s.step_and_present_with(true)
+}
+
+/// Flushes one headless/offscreen frame without expecting a windowed swapchain receipt (`--headless`).
+pub fn WinSession.step_and_present_headless(mut s: WinSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    let empty: [u8; 0] = []
+    let _ = s.window.flush_offscreen(empty, kind, false)
+    true
+}
+
+pub fn WinSession.read_pixels_size(s: WinSession) -> ui.PixelSize needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return ui.PixelSize { w: 0u32, h: 0u32 } }
+    s.window.pixel_size()
+}
+
+pub fn WinSession.read_pixels(s: WinSession, mut dst: [u8]) -> u64 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 0u64 }
+    ui.WindowHost.read_pixels(s.host_handle, mut dst)
+}
+
+pub fn WinSession.screenshot(s: WinSession, path: str) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let bytes = ui.engine.shell_bytes(path)
+    ui.WindowHost.screenshot(s.host_handle, bytes.view_of()) == 1u64
+}
+
+/// Renders the current retained frame buffers offscreen (`UI_PRESENT_OFFSCREEN`)
+/// without advancing `Tree` presentation stamps or arming swapchain receipts,
+/// preparing the GPU offscreen target for `screenshot` / `read_pixels`.
+pub fn WinSession.render_offscreen_snapshot(mut s: WinSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let empty: [u8; 0] = []
+    let _ = s.window.flush_offscreen(empty, .Paint, false)
+    true
+}
+
+pub fn WinSession.ui_scale(s: WinSession) -> f32 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 1.0 }
+    let u = ui.WindowHost.ui_scale(s.host_handle)
+    if std.f32.is_finite(u) && u >= 0.5 && u <= 2.0 { u } else { 1.0 }
+}
+
+pub fn WinSession.window_scale(s: WinSession) -> f32 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 1.0 }
+    let mon: f32 = match s.window.window_display() {
+        .Some(dm) => if std.f32.is_finite(dm.scale) && dm.scale >= 0.25 && dm.scale <= 8.0 { dm.scale } else { 1.0 }
+        .None => 1.0
+    }
+    let u = s.ui_scale()
+    let eff = mon * u
+    if std.f32.is_finite(eff) && eff >= 0.25 && eff <= 8.0 { eff } else { 1.0 }
+}
+
+priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) -> WinReceiptOutcome needs { ui.WinReceiptHost } {
+    if s.closed || s.host_handle == 0u64 {
+        s.stats.rejected_closed += 1u64
+        s.last_outcome = .RejectedClosed
+        return s.last_outcome
+    }
+    if rec.host_handle == 0u64 || rec.host_handle != s.host_handle || rec.window_id != s.window_id {
+        s.stats.rejected_foreign += 1u64
+        s.last_outcome = .RejectedForeign
+        return s.last_outcome
+    }
+    let .Some(ident) = query_identity(s.host_handle) else {
+        s.stats.rejected_closed += 1u64
+        s.last_outcome = .RejectedClosed
+        return s.last_outcome
+    }
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_as_dropped()
+    }
+    if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.submit_serial == 0u64 || rec.submit_serial <= s.last_finalized_serial {
+        s.stats.rejected_duplicate += 1u64
+        s.last_outcome = .RejectedDuplicate
+        return s.last_outcome
+    }
+    let .Some(p) = s.pending else {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.submit_serial != p.submit_serial || rec.stamp_rev != p.stamp.rev
+        || rec.window_id != p.window_id || rec.device_gen != p.device_gen || rec.layer_gen != p.layer_gen {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.status == ui.WIN_RECEIPT_PENDING {
+        return .None
+    }
+    s.pending = .None
+    s.last_finalized_serial = rec.submit_serial
+    let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+    if rec.status == ui.WIN_RECEIPT_UNKNOWN {
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: fr }
+        return s.last_outcome
+    }
+    if rec.status == ui.WIN_RECEIPT_DROPPED {
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Dropped
+        }
+        s.stats.dropped += 1u64
+        s.last_outcome = .Dropped { receipt: fr }
+        return s.last_outcome
+    }
+    if rec.status == ui.WIN_RECEIPT_DISPLAYED {
+        if rec.presented_ns == 0u64 {
+            let _ = s.tree.confirm_present(sub, .Dropped)
+            s.stats.rejected_zero_time += 1u64
+            s.last_outcome = .RejectedZeroTime
+            return s.last_outcome
+        }
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Confirmed { presented_ns: rec.presented_ns }
+        }
+        if s.tree.confirm_with_receipt(fr) {
+            s.last_confirmed = .Some(fr)
+            s.stats.promoted += 1u64
+            s.last_outcome = .Promoted { receipt: fr }
+            return s.last_outcome
+        }
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    let _ = s.tree.confirm_present(sub, .Dropped)
+    s.stats.unknown += 1u64
+    s.last_outcome = .RejectedStale
+    s.last_outcome
+}
+
+priv fn WinReceiptOutcome.is_settlement(o: WinReceiptOutcome) -> bool {
+    o is .Promoted { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
+}
+
+pub fn WinSession.poll_receipts(mut s: WinSession) -> WinReceiptOutcome needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || s.host_handle == 0u64 { return .RejectedClosed }
+    let empty_rec = ui.WinReceiptRecord.default()
+    let buf: [ui.WinReceiptRecord; 64] = [empty_rec; 64]
+    let n = ui.WinReceiptHost.poll(s.host_handle, mut buf)
+    let latest: WinReceiptOutcome = .None
+    for i in 0u64..n {
+        let out = s.validate_record(buf[i])
+        if !(out is .None) {
+            if out.is_settlement() || !latest.is_settlement() {
+                latest = out
+            }
+        }
+    }
+    if !(latest is .None) { s.last_outcome = latest }
+    latest
+}

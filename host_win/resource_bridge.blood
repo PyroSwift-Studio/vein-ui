@@ -1,0 +1,686 @@
+namespace vein_host_win
+
+@derive(Copy, Eq, Show)
+pub struct WinResourceStats {
+    pool: vein_ui_engine.ResourceStats
+    reclaimed_gpu_textures: u64
+    d3d12_uploads: u64
+    resizes: u64
+    recreates: u64
+    adopts: u64
+    suspends: u64
+    device_losses: u64
+    recoveries: u64
+    explicit_errors: u64
+    warm_heap_allocs_delta: u64
+}
+
+/// Bridges `WinSession` (`Window` + `Tree` + `WinReceiptHost`) to Vein's portable
+/// `ResourcePool` and `SurfaceLifecycle` (`#17` Win), guaranteeing retire-after-in-flight
+/// D3D12 texture release, explicit typed recovery errors, `DXGI_ERROR_DEVICE_REMOVED` /
+/// `DEVICE_RESET` recovery, and zero leaked leases.
+pub struct WinResourceBridge {
+    pool: vein_ui_engine.ResourcePool
+    lifecycle: vein_ui_engine.SurfaceLifecycle
+    simulated_no_adapter: bool = false
+    simulated_loss: bool = false
+    reclaimed_gpu_textures: u64 = 0u64
+    d3d12_uploads: u64 = 0u64
+    adopts: u64 = 0u64
+    explicit_errors: u64 = 0u64
+    warm_heap_allocs_delta: u64 = 0u64
+}
+
+pub fn WinSession.backing_request(s: WinSession) -> Option<vein_ui_engine.BackingRequest> {
+    s.tree.backing_request()
+}
+
+pub fn WinSession.frame_schedule(s: WinSession) -> vein_ui_engine.FrameSchedule {
+    s.tree.frame_schedule()
+}
+
+pub fn WinSession.route_input(
+    mut s: WinSession,
+    stamp: ui.authority.Stamp,
+    ev: vein_ui_engine.NormalizedInput,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.route_input(stamp, ev)
+}
+
+pub fn WinSession.field_route(s: WinSession, id: ui.Id) -> Option<ui.authority.FieldRoute> {
+    s.tree.field_route(id)
+}
+
+pub fn WinSession.edit_field(
+    mut s: WinSession,
+    pick: ui.authority.Pick,
+    change: ui.FieldChange,
+) -> bool {
+    s.tree.edit_field(pick, change)
+}
+
+pub fn WinSession.encodes_count(s: WinSession) -> u64 {
+    s.window.core.presented
+}
+
+pub fn WinResourceBridge.open_for(
+    s: WinSession,
+    max_textures: u64,
+    max_flights: u64,
+    max_uses: u64,
+) -> WinResourceBridge {
+    let pool = vein_ui_engine.ResourcePool.new(
+        max_textures,
+        max_flights,
+        max_uses,
+        s.device_gen,
+        s.layer_gen,
+    )
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(
+        s.window_id,
+        s.host_handle,
+        s.device_gen,
+        s.layer_gen,
+    )
+    WinResourceBridge { pool, lifecycle }
+}
+
+pub fn WinResourceBridge.stats(br: WinResourceBridge) -> WinResourceStats {
+    WinResourceStats {
+        pool: br.pool.stats()
+        reclaimed_gpu_textures: br.reclaimed_gpu_textures
+        d3d12_uploads: br.d3d12_uploads
+        resizes: br.lifecycle.resize_count
+        recreates: br.lifecycle.recreate_count
+        adopts: br.adopts
+        suspends: br.lifecycle.suspend_count
+        device_losses: br.lifecycle.device_loss_count
+        recoveries: br.lifecycle.recovery_count
+        explicit_errors: br.explicit_errors
+        warm_heap_allocs_delta: br.warm_heap_allocs_delta
+    }
+}
+
+pub fn WinResourceBridge.lifecycle(br: WinResourceBridge) -> vein_ui_engine.SurfaceLifecycle {
+    br.lifecycle
+}
+
+pub fn WinResourceBridge.set_simulated_no_adapter(mut br: WinResourceBridge, absent: bool) {
+    br.simulated_no_adapter = absent
+}
+
+priv fn WinResourceBridge.record_err(
+    mut br: WinResourceBridge,
+    err: vein_ui_engine.RecoveryError,
+) -> vein_ui_engine.RecoveryError {
+    br.explicit_errors += 1u64
+    br.lifecycle.last_error = .Some(err)
+    err
+}
+
+priv fn retire_pending_for_bridge(mut s: WinSession) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission {
+            stamp: p.stamp
+            device_gen: p.device_gen
+            fence: p.submit_serial
+        }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+pub fn WinResourceBridge.can_present(
+    mut br: WinResourceBridge,
+    s: WinSession,
+) -> Result<(), vein_ui_engine.RecoveryError> {
+    if br.simulated_no_adapter {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if br.simulated_loss {
+        return .Err(br.record_err(.DeviceLost))
+    }
+    if s.closed || !s.window.is_open() {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    if s.device_gen == 0u64 {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if s.layer_gen == 0u64 || !s.tree.environment().visible {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    if s.tree.backing_request() is .Some(_) {
+        return .Err(br.record_err(.BlockedOnResize))
+    }
+    match br.lifecycle.can_present() {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Synchronizes `WinResourceBridge` (`pool` and `lifecycle`) with `WinSession`'s current
+/// native `device_gen` / `layer_gen` after resize, DPI/UI-scale change, or live adapter loss.
+pub fn WinResourceBridge.sync_session(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return }
+    s.sync_identity()
+    if !(br.lifecycle.state is .Ready) {
+        return
+    }
+    if s.device_gen == br.lifecycle.device_gen && s.layer_gen == br.lifecycle.layer_gen {
+        return
+    }
+    if s.device_gen == 0u64 {
+        br.lifecycle.mark_device_lost(.DeviceLost)
+        retire_pending_for_bridge(mut s)
+        s.tree.prepare_surface_recovery()
+        let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+        for dead in dead_list {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+            br.reclaimed_gpu_textures += 1u64
+        }
+        return
+    }
+    if s.device_gen != br.lifecycle.device_gen {
+        retire_pending_for_bridge(mut s)
+        s.tree.prepare_surface_recovery()
+        let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, true)
+        for dead in dead_list {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+            br.reclaimed_gpu_textures += 1u64
+        }
+        br.lifecycle.device_gen = s.device_gen
+        br.lifecycle.layer_gen = s.layer_gen
+        if s.layer_gen == 0u64 { br.lifecycle.state = .Suspended }
+        return
+    }
+    // Same D3D12 device, new swapchain/composition layer generation (e.g. DPI or UI scale change):
+    // preserve active device-scoped textures while aligning pool/lifecycle flight layer_gen.
+    let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    br.lifecycle.layer_gen = s.layer_gen
+}
+
+pub fn WinResourceBridge.upload_image(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+    rgba: [u8],
+    w: u64,
+    h: u64,
+) -> Result<vein_ui_engine.ResourceLease, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.sync_session(mut s)
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    if w == 0u64 || h == 0u64 || w > 16384u64 || h > 16384u64 || rgba.len < w * h * 4u64 {
+        return .Err(br.record_err(.InvalidHandle))
+    }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() {
+        return .Err(br.record_err(.CapacityExhausted))
+    }
+    br.d3d12_uploads += 1u64
+    match br.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(lease) => .Ok(lease)
+        .Err(e) => {
+            s.window.release_image(img)
+            .Err(br.record_err(e))
+        }
+    }
+}
+
+pub fn WinResourceBridge.replace_image(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+    old_lease: vein_ui_engine.ResourceLease,
+    rgba: [u8],
+    w: u64,
+    h: u64,
+) -> Result<vein_ui_engine.ResourceLease, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.sync_session(mut s)
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    if w == 0u64 || h == 0u64 || w > 16384u64 || h > 16384u64 || rgba.len < w * h * 4u64 {
+        return .Err(br.record_err(.InvalidHandle))
+    }
+    match br.pool.validate_lease(old_lease) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(br.record_err(e))
+    }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() {
+        return .Err(br.record_err(.CapacityExhausted))
+    }
+    br.d3d12_uploads += 1u64
+    let new_lease = match br.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(l) => l
+        .Err(e) => {
+            s.window.release_image(img)
+            return .Err(br.record_err(e))
+        }
+    }
+    match br.pool.retire(old_lease) {
+        .Ok(()) => .Ok(new_lease)
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.retire_image(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+    lease: vein_ui_engine.ResourceLease,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost } {
+    match br.pool.retire(lease) {
+        .Ok(()) => {
+            let _ = br.reclaim_retired(mut s)
+            .Ok(())
+        }
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.reclaim_retired(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> u64 needs { ui.WindowHost } {
+    let released: u64 = 0u64
+    while br.pool.reclaim_one() is .Some(dead) {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+        released += 1u64
+    }
+    released
+}
+
+pub fn WinResourceBridge.step_and_present_with(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+    leases: [vein_ui_engine.ResourceLease],
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.sync_session(mut s)
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    for i in 0u64..leases.len {
+        match br.pool.validate_lease(leases[i]) {
+            .Ok(()) => ()
+            .Err(e) => return .Err(br.record_err(e))
+        }
+    }
+    if !s.step_and_present() {
+        return .Err(br.record_err(.PresentFailed))
+    }
+    let .Some(pending) = s.pending_receipt() else {
+        return .Err(br.record_err(.PresentFailed))
+    }
+    match br.pool.submit_frame(pending.stamp, pending.submit_serial, leases) {
+        .Ok(flight) => .Ok(flight)
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.poll_and_settle(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> Result<WinReceiptOutcome, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if br.simulated_no_adapter {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if br.simulated_loss {
+        return .Err(br.record_err(.DeviceLost))
+    }
+    let pre_pending = s.pending_receipt()
+    let out = s.poll_receipts()
+    match out {
+        .Promoted { receipt } => {
+            let a0 = std.perf.heap_allocs()
+            let res = br.pool.settle_receipt(receipt)
+            let _ = br.reclaim_retired(mut s)
+            let da = std.perf.heap_allocs() - a0
+            br.warm_heap_allocs_delta += da
+            match res {
+                .Ok(()) => {
+                    br.lifecycle.note_confirmed(receipt)
+                    .Ok(out)
+                }
+                .Err(e) => .Err(br.record_err(e))
+            }
+        }
+        .Dropped { receipt } | .Unknown { receipt } => {
+            let _ = br.pool.settle_receipt(receipt)
+            let _ = br.reclaim_retired(mut s)
+            .Err(br.record_err(.PresentFailed))
+        }
+        .RejectedZeroTime => {
+            if pre_pending is .Some(p) {
+                let drop_rec = vein_ui_engine.FrameReceipt {
+                    host_handle: p.host_handle
+                    device_gen: p.device_gen
+                    layer_gen: p.layer_gen
+                    stamp: p.stamp
+                    submit_serial: p.submit_serial
+                    status: .Dropped
+                }
+                let _ = br.pool.settle_receipt(drop_rec)
+                let _ = br.reclaim_retired(mut s)
+            }
+            .Err(br.record_err(.PresentFailed))
+        }
+        .RejectedClosed => .Err(br.record_err(.SurfaceUnavailable))
+        .RejectedStale | .RejectedForeign | .RejectedDuplicate => {
+            .Err(br.record_err(.StaleHandle))
+        }
+        .None => .Ok(.None)
+    }
+}
+
+pub fn WinResourceBridge.begin_resize(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+    w_pt: u32,
+    h_pt: u32,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    br.lifecycle.begin_resize()
+    s.set_logical_size(w_pt, h_pt)
+    let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    .Ok(())
+}
+
+pub fn WinResourceBridge.finish_resize(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if !s.sync_backing() {
+        return .Err(br.record_err(.BlockedOnResize))
+    }
+    if s.device_gen == br.lifecycle.device_gen && s.layer_gen != br.lifecycle.layer_gen {
+        let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+        for dead in dead_list {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+            br.reclaimed_gpu_textures += 1u64
+        }
+    }
+    match br.lifecycle.complete_resize(s.layer_gen) {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.suspend(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    s.window.set_visible(false)
+    let env = vein_ui_engine.Environment { visible: false, ..s.tree.environment() }
+    if !s.tree.set_environment(env) {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    retire_pending_for_bridge(mut s)
+    let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    br.lifecycle.suspend()
+    .Ok(())
+}
+
+pub fn WinResourceBridge.resume(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    s.window.set_visible(true)
+    s.sync_identity()
+    let env = vein_ui_engine.Environment { visible: true, ..s.tree.environment() }
+    if !s.tree.set_environment(env) {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    match br.lifecycle.resume(s.host_handle, s.device_gen, s.layer_gen) {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.adopt_surface(
+    mut br: WinResourceBridge,
+    move s: WinSession,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> (WinSession, Result<(), vein_ui_engine.RecoveryError>) needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.lifecycle.begin_recreate()
+    br.adopts += 1u64
+    let adopted = s.adopt(theme, mode)
+    if adopted.closed || !adopted.window.is_open() {
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let err = br.record_err(.SurfaceUnavailable)
+        return (move adopted, .Err(err))
+    }
+    adopted.tree.prepare_surface_recovery()
+    let dead_list = br.pool.invalidate_for_recovery(adopted.device_gen, adopted.layer_gen, false)
+    for dead in dead_list {
+        adopted.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    match br.lifecycle.complete_recreate(adopted.host_handle, adopted.device_gen, adopted.layer_gen) {
+        .Ok(()) => (move adopted, .Ok(()))
+        .Err(e) => (move adopted, .Err(br.record_err(e)))
+    }
+}
+
+/// Triggers genuine `d3d12_win.c` `DXGI_ERROR_DEVICE_REMOVED` / `DEVICE_RESET` recovery
+/// on the live `WinSession`, retiring all old-device D3D12 textures, advancing `device_gen`
+/// and `layer_gen`, rebinding the DirectComposition swapchain, and preserving `Tree` state.
+pub fn WinResourceBridge.trigger_real_device_removed(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    br.lifecycle.mark_device_lost(.DeviceLost)
+    retire_pending_for_bridge(mut s)
+    s.tree.prepare_surface_recovery()
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    if ui.WinReceiptHost.trigger_device_removed(s.host_handle, 0u64) != 1u64 {
+        return .Err(br.record_err(.DeviceLost))
+    }
+    s.sync_identity()
+    let _ = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, true)
+    match br.lifecycle.recover_device(s.host_handle, s.device_gen, s.layer_gen) {
+        .Ok(()) => .Ok(())
+        .Err(.SurfaceUnavailable) => {
+            // Headless windows have layer_gen == 0 after device recovery; surface remains headless.
+            .Err(br.record_err(.SurfaceUnavailable))
+        }
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+pub fn WinResourceBridge.recreate_window(
+    mut br: WinResourceBridge,
+    move s: WinSession,
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Option<WinSession> needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.lifecycle.begin_recreate()
+    let WinSession {
+        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+    } = move s
+    let old_dead = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in old_dead {
+        if window.is_open() {
+            window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    if window.is_open() { window.close() }
+
+    let new_win = ui.Window.open(w, h, title, theme, mode)
+    if !new_win.is_open() {
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let _ = br.record_err(.SurfaceUnavailable)
+        return .None
+    }
+    let new_handle = new_win.host_handle()
+    let .Some(ident) = query_identity(new_handle) else {
+        new_win.close()
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    tree.prepare_surface_recovery()
+    let _ = br.pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, true)
+    match br.lifecycle.complete_recreate(new_handle, ident.device_gen, ident.layer_gen) {
+        .Ok(()) => ()
+        .Err(.SurfaceUnavailable) => {
+            let _ = br.record_err(.SurfaceUnavailable)
+        }
+        .Err(e) => {
+            let _ = br.record_err(e)
+            new_win.close()
+            vein_ui_engine.Tree.close(move tree)
+            return .None
+        }
+    }
+    .Some(WinSession {
+        window: move new_win
+        tree: move tree
+        host_handle: new_handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+pub fn WinResourceBridge.simulate_device_loss(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.simulated_loss = true
+    br.lifecycle.mark_device_lost(.DeviceLost)
+    retire_pending_for_bridge(mut s)
+    let _ = ui.WinReceiptHost.trigger_device_removed(s.host_handle, 1u64)
+    s.tree.prepare_surface_recovery()
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+}
+
+pub fn WinResourceBridge.recover_from_device_loss(
+    mut br: WinResourceBridge,
+    move s: WinSession,
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Option<WinSession> needs { ui.WindowHost, ui.WinReceiptHost } {
+    br.simulated_loss = false
+    let WinSession {
+        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+    } = move s
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if window.is_open() {
+            window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    if window.is_open() { window.close() }
+
+    let new_win = ui.Window.open(w, h, title, theme, mode)
+    if !new_win.is_open() {
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    let new_handle = new_win.host_handle()
+    let .Some(ident) = query_identity(new_handle) else {
+        new_win.close()
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    tree.prepare_surface_recovery()
+    let _ = br.pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, true)
+    match br.lifecycle.recover_device(new_handle, ident.device_gen, ident.layer_gen) {
+        .Ok(()) => ()
+        .Err(.SurfaceUnavailable) => {
+            let _ = br.record_err(.SurfaceUnavailable)
+        }
+        .Err(e) => {
+            let _ = br.record_err(e)
+            new_win.close()
+            vein_ui_engine.Tree.close(move tree)
+            return .None
+        }
+    }
+    .Some(WinSession {
+        window: move new_win
+        tree: move tree
+        host_handle: new_handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+pub fn WinResourceBridge.teardown(
+    mut br: WinResourceBridge,
+    mut s: WinSession,
+) needs { ui.WindowHost } {
+    retire_pending_for_bridge(mut s)
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    br.lifecycle.mark_closed()
+}
