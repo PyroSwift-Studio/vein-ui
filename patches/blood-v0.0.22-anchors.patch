@@ -1,0 +1,462 @@
+--- a/pkg/ui/a11y.blood
++++ b/pkg/ui/a11y.blood
+@@ -645,6 +645,42 @@
+     } else {
+         (ui.Id.none(), ui.Rect.zero())
+     }
++}
++
++/// A root-layer panel keeps the nearest emitted semantic ancestor of its
++/// logical anchor as parent. A modal's occluded trigger is not emitted, so do
++/// not fabricate a parent or expose the background just to attach a panel.
++@budget(max_heap_allocs: 0)
++priv fn anchor_sem_parent(decl: ui.engine.Decl, shown: ui.engine.Shown, ids: Vec<ui.Id>, i: u64) -> Option<(ui.Id, ui.Rect)> {
++    for a in decl.anchors {
++        if a.gate_only || a.policy is .None || a.node.to_u64() != i { continue }
++        let .Some(anchor) = decl.find(a.anchor) else { return .None }
++        let p = anchor
++        while p != ui.NO_NODE && p.to_u64() < i {
++            let u = p.to_u64()
++            let cid = decl.id[u]
++            if ids.contains(cid) {
++                let in_scroll = false
++                let in_inner_clip = false
++                let anc = decl.parent[u]
++                while anc != ui.NO_NODE {
++                    let au = anc.to_u64()
++                    if decl.kind[au] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } {
++                        in_scroll = true
++                        break
++                    }
++                    if decl.clips_children(au) { in_inner_clip = true }
++                    anc = decl.parent[au]
++                }
++                let r = a11y_local_area(decl, shown, u, in_scroll, in_inner_clip)
++                if r.w > 0.0 && r.h > 0.0 {
++                    return .Some((cid, ui.Rect.new(r.x, r.y, 0.0, 0.0)))
++                }
++            }
++            p = decl.parent[u]
++        }
++    }
++    .None
+ }
+ 
+ /// Visible bounds of node `i` using the active top frame of `clips` (borrowed by `view`).
+@@ -1024,6 +1060,10 @@
+                 }
+             } else {
+                 a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
++            }
++            if anchor_sem_parent(decl, shown, a.curr.ids, i) is .Some((owner, origin)) {
++                sem_parent = owner
++                o = origin
+             }
+             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
+             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
+--- a/pkg/ui/routing/projection.blood
++++ b/pkg/ui/routing/projection.blood
+@@ -345,6 +345,68 @@
+         }
+     }
+     (node_state, p_alpha * st.opacity_window.apply(eff_op), has_fx)
++}
++
++/// Sparse opt-in anchor for one overlay root. Its logical Id is unchanged.
++@derive(Copy)
++pub struct AnchorAt {
++    node: u32, anchor: ui.Id, spec: ui.AnchorSpec, gate_only: bool
++    policy: Option<ui.OverlayPolicy> = .None
++}
++
++@budget(max_heap_allocs: 0)
++priv fn fixed_rect(r: ui.Rect) -> ui.PtRect {
++    ui.PtRect {
++        x: ui.tokens.Pt64.from_f32(r.x).raw, y: ui.tokens.Pt64.from_f32(r.y).raw
++        w: ui.tokens.Pt64.from_f32(r.w).raw, h: ui.tokens.Pt64.from_f32(r.h).raw
++    }
++}
++
++/// A positive AABB intersection can still lie entirely outside a rounded
++/// corner. Check the farthest-inward point of the intersected area against
++/// that corner's arc (the same inherited clip/radii used by paint and hits).
++@budget(max_heap_allocs: 0)
++priv fn corner_hides(clip: ui.Rect, rs: [f32; 4], area: ui.Rect) -> bool {
++    for c in 0..4u64 {
++        let radius = rs[c]
++        if !(radius > 0.0) { continue }
++        let left = c == 0u64 || c == 3u64
++        let top = c == 0u64 || c == 1u64
++        let dx = if left { clip.x + radius - area.right() } else { area.x - (clip.right() - radius) }
++        let dy = if top { clip.y + radius - area.bottom() } else { area.y - (clip.bottom() - radius) }
++        if dx >= 0.0 && dy >= 0.0 && dx.to_f64() * dx.to_f64() + dy.to_f64() * dy.to_f64() >= radius.to_f64() * radius.to_f64() {
++            return true
++        }
++    }
++    false
++}
++
++/// Uses only already-projected nodes in the current preorder, never a prior Shown.
++@budget(max_heap_allocs: 0)
++priv fn anchor_visible(decl: Decl, shown: Shown, id: ui.Id, before: u64, vp: ui.Rect) -> Option<ui.Rect> {
++    let .Some(node) = decl.find(id) else { return .None }
++    let i = node.to_u64()
++    if i >= before || i >= shown.presented.len() || i >= shown.alpha.len() || !(shown.alpha[i] > 0.0) { return .None }
++    let clip = shown.clip[i]
++    let area = clip_to(vp, clip_to(clip, shown.presented[i]))
++    if !(area.w > 0.0 && area.h > 0.0) || corner_hides(clip, shown.clip_radii_at(i), area) { return .None }
++    .Some(area)
++}
++
++/// Clamp the panel to its chosen available side then resolve exactly once more.
++@budget(max_heap_allocs: 0)
++priv fn anchor_rect(a: ui.engine.AnchorAt, target: ui.Rect, placed: ui.Rect, viewport: ui.Rect) -> Option<ui.Rect> {
++    let spec = ui.AnchorSpec { anchor: fixed_rect(target), ..a.spec }
++    let size = fixed_rect(placed)
++    let vp = fixed_rect(viewport)
++    let first = ui.resolve_anchor(spec, size.w, size.h, vp)
++    let w = std.num.min<i64>(size.w, first.available_w)
++    let h = std.num.min<i64>(size.h, first.available_h)
++    if w <= 0 || h <= 0 { return .None }
++    let final_pos = ui.resolve_anchor(ui.AnchorSpec { placement: first.placement, flip: false, ..spec }, w, h, vp)
++    if !final_pos.fits { return .None }
++    .Some(ui.Rect { x: ui.tokens.Pt64.from_raw(final_pos.x).to_f32(), y: ui.tokens.Pt64.from_raw(final_pos.y).to_f32(),
++        w: ui.tokens.Pt64.from_raw(w).to_f32(), h: ui.tokens.Pt64.from_raw(h).to_f32() })
+ }
+ 
+ /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
+@@ -445,6 +507,43 @@
+             r.w = ui.nonneg_f32(l.w + motion.at(id, .OffsetW, t_ns).x)
+             r.h = ui.nonneg_f32(l.h + motion.at(id, .OffsetH, t_ns).x)
+         }
++        // The anchor owns the current transformed visibility. A portal is positioned in
++        // viewport space instead of inheriting the anchor's scroller/clip. A gate-only
++        // wrapper keeps its backdrop at viewport size while sharing anchor visibility.
++        for a in decl.anchors {
++            if a.node.to_u64() != i { continue }
++            let vp = if laid.target.len() > 0u64 { laid.target[0] } else { ui.Rect.zero() }
++            if p_alpha > 0.0 && anchor_visible(decl, shown, a.anchor, i, vp) is .Some(target) {
++                if a.gate_only {
++                    // A viewport modal backdrop cannot remain when its panel has
++                    // no available side. Gate the wrapper using the same panel solver.
++                    let panel_fits = false
++                    for q in decl.anchors {
++                        let j = q.node.to_u64()
++                        if !q.gate_only && q.anchor == a.anchor && decl.parent[j] == a.node {
++                            if anchor_rect(q, target, laid.target[j], vp) is .Some(_) { panel_fits = true }
++                        }
++                    }
++                    if panel_fits {
++                        p_clip = vp
++                        p_clip_radii = [0.0, 0.0, 0.0, 0.0]
++                    } else {
++                        p_alpha = 0.0
++                        p_clip = empty_clip()
++                    }
++                } else if anchor_rect(a, target, r, vp) is .Some(placed) {
++                    r = placed
++                    p_clip = vp
++                    p_clip_radii = [0.0, 0.0, 0.0, 0.0]
++                } else {
++                    p_alpha = 0.0
++                    p_clip = empty_clip()
++                }
++            } else {
++                p_alpha = 0.0
++                p_clip = empty_clip()
++            }
++        }
+         shown.presented.push(r)
+         shown.clip.push(p_clip)
+         shown.clip_radii.push(p_clip_radii)
+--- a/pkg/ui/routing/routes.blood
++++ b/pkg/ui/routing/routes.blood
+@@ -124,6 +124,8 @@
+     focused_field: Option<ui.authority.FieldRoute> = .None
+     focused_input: Option<FocusedInputRoute> = .None
+     top_modal: Option<u32> = .None
++    dismissals: ui.DismissStack = ui.DismissStack.with_capacity(0)
++    overlay_scopes: Vec<ui.OverlayScope> = []
+     tabs: Vec<ui.authority.Target>
+     scrolls: Vec<ScrollRange>
+     editors: Vec<EditorTarget>
+@@ -448,6 +450,8 @@
+     r.staged.drags.clear()
+     r.staged.inputs.clear()
+     r.staged.tabs.clear()
++    r.staged.dismissals.reset()
++    r.staged.overlay_scopes.clear()
+     r.overlays.clear()
+     r.backdrops.clear()
+     let slide: u64 = 0u64
+@@ -465,8 +469,35 @@
+     } else {
+         Option<u32>.None
+     }
++    if aligned && d.anchors.len() > 0u64 {
++        // Anchor mark order can differ from declaration order, so build the stack
++        // in actual paint/hit order. The entries are staged with the route receipt.
++        for i in 0..d.len() {
++            for a in d.anchors {
++                if a.node.to_u64() != i || a.gate_only { continue }
++                let .Some(pol) = a.policy else { continue }
++                if !(shown.alpha[i] > 0.0) { continue }
++                let area = clip_to(shown.clip[i], shown.presented[i])
++                if !(area.w > 0.0 && area.h > 0.0) { continue }
++                let parent_id: Option<u32> = .None
++                let .Some(anchor_node) = d.find(a.anchor) else { continue }
++                for previous in r.staged.overlay_scopes {
++                    let .Some(parent_node) = d.find(previous.id) else { continue }
++                    if anchor_node >= parent_node && anchor_node < d.end[parent_node.to_u64()] {
++                        parent_id = .Some(parent_node)
++                    }
++                }
++                r.staged.dismissals.push(ui.DismissEntry {
++                    id: a.node, node: a.node, parent_id,
++                    bounds: fixed_rect(area), tier: if pol.modal { .Modal } else { .Popover },
++                    modal: pol.modal, dismiss_on_escape: pol.dismiss_on_escape, dismiss_on_outside: pol.dismiss_on_outside
++                })
++                r.staged.overlay_scopes.push(ui.OverlayScope { id: d.id[i], anchor: a.anchor, modal: pol.modal })
++            }
++        }
++    }
++    r.staged.top_modal = top_modal
+     if r.current is .Some(_) && d.keys.len() > 0 && aligned {
+-        r.staged.top_modal = top_modal
+         for k in d.keys {
+             let is_owned = !k.owner.is_none()
+             let ref_id = if is_owned { k.owner } else { k.scope }
+@@ -483,7 +514,7 @@
+                             && std.f32.is_finite(shown.presented[u].w) && std.f32.is_finite(shown.presented[u].h)
+                             && shown.presented[u].w > 0.0 && shown.presented[u].h > 0.0
+                         )
+-                        if visible {
++                        if visible && (d.anchors.len() == 0u64 || (u < shown.alpha.len() && shown.alpha[u] > 0.0)) {
+                             node = ix
+                             overlay = u < shown.style.len() && shown.style[u].overlay
+                             if !is_owned && r.backdrops.len() > 0
+@@ -908,3 +939,25 @@
+         cursor = idx
+     }
+ }
++
++
++namespace ui
++
++/// Policy associated with a projected panel and captured with its route receipt.
++@derive(Copy)
++pub struct OverlayPolicy { modal: bool = false, dismiss_on_escape: bool = true, dismiss_on_outside: bool = true }
++
++@derive(Copy)
++pub struct OverlayScope { id: ui.Id, anchor: ui.Id, modal: bool }
++
++pub fn Scene.overlay_scope_count<Msg>(w: Scene<Msg>) -> u64 { w.routing.displayed.overlay_scopes.len() }
++
++pub fn Scene.overlay_scope<Msg>(w: Scene<Msg>, ix: u64) -> Option<ui.OverlayScope> {
++    if ix < w.routing.displayed.overlay_scopes.len() { .Some(w.routing.displayed.overlay_scopes[ix]) } else { .None }
++}
++
++/// Does not expose staged scopes or fabricate a pick.
++pub fn Scene.overlay_outside_pending<Msg>(w: Scene<Msg>, x: f32, y: f32) -> bool {
++    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return false }
++    w.routing.displayed.dismissals.on_pointer_down(ui.tokens.Pt64.from_f32(x).raw, ui.tokens.Pt64.from_f32(y).raw) is .Some(_)
++}
+--- a/pkg/ui/slab/memo_layout.blood
++++ b/pkg/ui/slab/memo_layout.blood
+@@ -355,6 +355,7 @@
+ 
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
+ fn View.place_regions_with<Msg, T: ui.engine.TextSystem>(mut v: View<Msg>, text: T, mut l: ui.engine.Laid) -> bool needs { ui.engine.HostTextOps } {
++    if v.decl.anchors.len() > 0u64 { return false }
+     ui.engine.solve_regions_if_ready_with(mut v.memo, v.decl, v.vw, v.vh, text, mut l)
+ }
+ 
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -898,6 +898,7 @@
+     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
+     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
+     has_overlay: bool = false
++    anchors: Vec<ui.engine.AnchorAt> = []
+     /// Nodes whose fixed axes participate in placement springs, in declaration order.
+     sprung: Vec<u32>
+     /// Owner generation paired with this declaration; zero for unowned decoration.
+@@ -1073,6 +1074,7 @@
+     d.keys.clear()
+     d.has_routes = false
+     d.has_overlay = false
++    d.anchors.clear()
+     d.sprung.clear()
+     d.owner_gen.clear()
+     d.flow.clear()
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -1302,6 +1302,54 @@
+     }
+ }
+ 
++@derive(Copy)
++priv struct AnchorCapSaved { node: u64, w: ui.Sizing, h: ui.Sizing, min_w: f32, max_w: f32, min_h: f32, max_h: f32 }
++
++/// The first projection yields the side-specific available size, after scroll/clip
++/// transforms. Reuse the same layout kernel once for capped panels. No third
++/// pass: subsequent residual collision is clipped by projection and cannot feed
++/// back into the base. Motion tracks keep the original projection-only path.
++priv fn Scene.remeasure_anchored_once<Msg,T: ui.engine.TextSystem>(mut w: Scene<Msg>, text: T) -> bool needs { ui.engine.HostTextOps } {
++    if w.slab.v.decl.anchors.len() == 0u64 || !(w.motion.pref is .Instant) ||
++        w.motion.items.len() > 0u64 || w.motion.handoffs.len() > 0u64 { return false }
++    let adjusted: Vec<AnchorCapSaved> = []
++    for a in w.slab.v.decl.anchors {
++        if a.gate_only { continue }
++        let i = a.node.to_u64()
++        if i >= w.slab.shown.presented.len() || !(w.slab.shown.alpha[i] > 0.0) { continue }
++        let r = w.slab.shown.presented[i]
++        let desired = w.slab.laid.target[i]
++        if !(r.w < desired.w || r.h < desired.h) { continue }
++        adjusted.push(AnchorCapSaved { node: i,
++            w: w.slab.v.decl.w[i], h: w.slab.v.decl.h[i],
++            min_w: w.slab.v.decl.min_w[i], max_w: w.slab.v.decl.max_w[i],
++            min_h: w.slab.v.decl.min_h[i], max_h: w.slab.v.decl.max_h[i] })
++        if r.w < desired.w {
++            w.slab.v.decl.w[i] = .Fixed { pt: r.w }
++            w.slab.v.decl.min_w[i] = 0.0
++            w.slab.v.decl.max_w[i] = r.w
++        }
++        if r.h < desired.h {
++            w.slab.v.decl.h[i] = .Fixed { pt: r.h }
++            w.slab.v.decl.min_h[i] = 0.0
++            w.slab.v.decl.max_h[i] = r.h
++        }
++    }
++    if adjusted.len() == 0u64 { return false }
++    ui.engine.place_frame_with(w.slab.v.decl, w.slab.v.vw, w.slab.v.vh, text,
++        w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
++    for a in adjusted {
++        w.slab.v.decl.w[a.node] = a.w
++        w.slab.v.decl.h[a.node] = a.h
++        w.slab.v.decl.min_w[a.node] = a.min_w
++        w.slab.v.decl.max_w[a.node] = a.max_w
++        w.slab.v.decl.min_h[a.node] = a.min_h
++        w.slab.v.decl.max_h[a.node] = a.max_h
++    }
++    ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, .Relayout, w.now_ns, mut w.slab.shown)
++    true
++}
++
+ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(
+     mut w: ui.Scene<Msg>,
+     mut shell: S,
+@@ -1318,7 +1366,9 @@
+     if flushed_deferred_selection {
+         kind = kind.join(ui.engine.FrameKind.Paint)
+     }
+-    let layout = build || kind is ui.engine.FrameKind.Relayout
++    let layout = build || kind is ui.engine.FrameKind.Relayout ||
++        (w.slab.v.decl.anchors.len() > 0u64 && !(kind is ui.engine.FrameKind.Idle)
++            && (w.scroll_moved || w.eph.scroll_busy(w.now_ns) || w.slab.prev.scrolling))
+     let paint = !(kind is ui.engine.FrameKind.Idle)
+     if layout {
+         ui.engine.reserve_flow(w.slab.v.decl, mut w.slab.laid)
+@@ -1370,6 +1420,7 @@
+             w.slab.swap_shown()
+             w.prev_pose_gen = old_shown_gen
+             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
++            let _ = w.remeasure_anchored_once(text)
+             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
+             let focus_before = w.eph.focus
+             let vis_before = w.slab.shown.focus_visible
+@@ -3751,6 +3802,7 @@
+             .Some(m) => layer.node == ui.NO_NODE || !layer.overlay || layer.node < m
+         }
+         if !k.binding.owner.is_none() { continue }
++        if !k.binding.scope.is_none() && layer.node == ui.NO_NODE { continue }
+         if behind || layer.occluded { continue }
+         let p = ui.authority.Pick { stamp, target }
+         if ui.authority.admit(w.authority, p) is .None { continue }
+@@ -3775,8 +3827,32 @@
+     .None
+ }
+ 
++/// Resolve a dismiss scope by confirmed frame node index, then admit the exact
++/// retained shortcut target. A caller cannot name a slot or target arbitrarily.
++priv fn overlay_dismiss_slot<Msg>(w: Scene<Msg>, scope: u32) -> Option<(u64, u32)> {
++    let .Some(b) = w.routing.displayed.block else { return .None }
++    let layers = w.routing.displayed.keys
++    let entries = w.bindings[b].keys
++    if layers.len() != entries.len() { return .None }
++    let stamp = w.latch.routes().stamp
++    for i in 0..entries.len() {
++        let k = entries[i]
++        if k.binding.key != .Escape || k.binding.mods != (ui.Mods {}) || !k.binding.owner.is_none() { continue }
++        if layers[i].node != scope || layers[i].occluded { continue }
++        let .Some(target) = k.target else { continue }
++        if ui.authority.admit(w.authority, ui.authority.Pick { stamp, target }) is .Some(_) {
++            return .Some((b, k.binding.msg))
++        }
++    }
++    .None
++}
++
+ fn bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)> {
+     if bound_owned_key_slot(w, key, mods) is .Some(slot) { return .Some(slot) }
++    if key == .Escape && mods == (ui.Mods {}) && !w.routing.displayed.dismissals.is_empty() {
++        let .Some(scope) = w.routing.displayed.dismissals.on_escape_key(w.eph.preedit is .Some(_)) else { return .None }
++        return overlay_dismiss_slot(w, scope)
++    }
+     bound_scope_key_slot(w, key, mods)
+ }
+ 
+@@ -4318,3 +4394,26 @@
+     }
+     done = true
+ }
++
++
++namespace ui
++
++// Dismissal from a pointer uses the confirmed overlay stack and the same admitted
++// scoped shortcut slot as Escape. The caller must cancel prior capture first.
++pub fn Scene.dismiss_outside_with<A, Msg: std.Clone + std.Storable>(
++    mut w: Scene<Msg>, mut app: A, x: f32, y: f32,
++    draw: |A, mut ui.View<Msg>| -> () from { draw },
++    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
++) -> bool {
++    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return false }
++    let .Some(scope) = w.routing.displayed.dismissals.on_pointer_down(ui.tokens.Pt64.from_f32(x).raw, ui.tokens.Pt64.from_f32(y).raw) else { return false }
++    let .Some((b, i)) = overlay_dismiss_slot(w, scope) else { return false }
++    let msg = w.bindings[b].msgs[i.to_u64()].clone()
++    let sink = dispatch_prepare(mut w)
++    let sink2 = on(mut app, move msg, move sink)
++    dispatch_commit(mut w, move sink2)
++    w.invalidate()
++    true
++}
++
++pub fn Scene.overlay_composing<Msg>(w: Scene<Msg>) -> bool { w.eph.preedit is .Some(_) }
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -3089,3 +3089,24 @@
+         accent: ui.Color.from_rgb(0xdc2626u32, 1.0)
+     }
+ }
++
++
++/// Attach a same-frame anchor placement to the current overlay container.
++pub fn View.place_anchor<Msg>(mut v: ui.View<Msg>, anchor: ui.Id, spec: ui.AnchorSpec, gate_only: bool, policy: Option<ui.OverlayPolicy> = .None) -> bool {
++    let .Some(node) = last_scoped_node(v) else { return false }
++    if anchor.is_none() || v.decl.anchors.len() >= 32u64 || v.msg_floor != 0u64 { return false }
++    let i = node.to_u64()
++    if !v.decl.is_overlay(i) { return false }
++    for a in v.decl.anchors { if a.node == node { return false } }
++    v.decl.anchors.push(ui.engine.AnchorAt { node, anchor, spec, gate_only, policy })
++    v.memo_edit(i)
++    // Do not capture unsupported sidecars into a regional memo.
++    if v.memo.recording is .Some(r) {
++        v.memo.entries[r.slot].ready = false
++        v.memo.recording = .None
++    }
++    v.memo_poisoned = true
++    true
++}
++
++pub fn View.anchor_exists<Msg>(v: ui.View<Msg>, anchor: ui.Id) -> bool { v.decl.find(anchor) is .Some(_) }
