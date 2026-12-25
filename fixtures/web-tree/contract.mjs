@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import {mutateExport} from './wasm-mutation.mjs'
+import {corruptExport} from './corrupt-export.mjs'
 import {readFile} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -43,6 +45,20 @@ assert.ok(r2>r)
 assert.equal(e.web_receipt(handle,epoch,w2,r2,1),1)
 assert.equal(e.web_receipt(handle,epoch,w2,r2,1),0,'replay receipt refused')
 assert.equal(step(4,w,r),0,'old route refused')
+assert.equal(step(7,w,r,epoch,13),0,'old keyboard basis refused')
+assert.equal(step(17,w2,r2,foreign,123,456,1),0,'foreign semantic epoch refused')
+const text=()=>{
+  const n=view().getUint32(40,true), ptr=e.blood_alloc(n,16)
+  assert.equal(e.read_surface_text(handle,epoch,ptr,n),n)
+  return new Uint8Array(e.memory.buffer,ptr,n).slice()
+}
+const namesBeforeForeign=names(), textBeforeForeign=text()
+assert.equal(step(17,w2,r2,epoch,123,456,1),1,'unknown semantic id cannot activate')
+assert.equal(names(),namesBeforeForeign,'foreign target cannot mutate retained scene')
+assert.deepEqual(text(),textBeforeForeign,'foreign semantic target cannot activate hidden action')
+if(view().getUint32(108,true)===1) { const [w3,r3]=receipt(); assert.ok(e.web_receipt(handle,epoch,w3,r3,1)) }
+assert.equal(step(10,w2,r2),0,'unsupported event rejected')
+
 const prior=e.memory.buffer
 const old=new Uint8Array(prior,h,128)
 e.memory.grow(1)
@@ -58,41 +74,6 @@ console.log('PASS: zero imports, exact header, pending/foreign/stale/drop/close 
 // trusted embedders, so the production loader, not the recoverable Wasm runtime,
 // retires a whole instance on any trap. Exercise a real runtime trap by replacing
 // only the selected exported function body in a disposable module.
-function mutateExport(bytes, name, replacement) {
-  const src = new Uint8Array(bytes)
-  let at=8, exportIndex=-1, code=null
-  const uleb = (arr, p) => { let value=0, shift=0,b; do { b=arr[p++]; value+=(b&127)*2**shift; shift+=7 } while(b&128); return [value,p] }
-  const leb = value => { const a=[]; do { let b=value&127; value=Math.floor(value/128); if(value)b|=128; a.push(b) } while(value); return Buffer.from(a) }
-  while(at<src.length) {
-    const start=at, id=src[at++]; let len; [len,at]=uleb(src,at)
-    const end=at+len
-    if(id===7) {
-      let count,p; [count,p]=uleb(src,at)
-      for(let i=0;i<count;i++) {
-        let n; [n,p]=uleb(src,p)
-        const key=new TextDecoder().decode(src.subarray(p,p+n)); p+=n
-        const kind=src[p++]; let idx; [idx,p]=uleb(src,p)
-        if(key===name && kind===0) exportIndex=idx
-      }
-    }
-    if(id===10) code={start,at,end}
-    at=end
-  }
-  assert.ok(exportIndex>=0 && code)
-  let count,p; [count,p]=uleb(src,code.at)
-  const bodies=[leb(count)]
-  for(let i=0;i<count;i++) {
-    let len; [len,p]=uleb(src,p)
-    if(i===exportIndex) bodies.push(leb(replacement.length),Buffer.from(replacement))
-    else bodies.push(leb(len),Buffer.from(src.subarray(p,p+len)))
-    p+=len
-  }
-  assert.equal(p,code.end)
-  const payload=Buffer.concat(bodies)
-  const result=Buffer.concat([Buffer.from(src.subarray(0,code.start)),Buffer.from([10]),leb(payload.length),payload,Buffer.from(src.subarray(code.end))])
-  assert.equal(WebAssembly.validate(result),true)
-  return result
-}
 const {openWindow}=await import(pathToFileURL(resolve(process.argv[2],'window.js')).href)
 let composed=0
 const trapped=await openWindow(mutateExport(wasm,'step_surface',[0x00,0x00,0x0b]),400,160,true,()=>{ composed++ })
@@ -112,48 +93,6 @@ console.log('PASS: actual Wasm malformed plane count retires loader before compo
 // export to it, call the original function, preserve its count/status on the
 // stack, then corrupt one field in the actual returned bytes. No fake loader,
 // renderer or buffer; the real module writes every other byte.
-function corruptExport(bytes, name, argc, pointerArg, offset, value, opcode) {
-  const src = new Uint8Array(bytes)
-  const read = (arr,p) => { let v=0,s=0,b; do { b=arr[p++]; v+=(b&127)*2**s;s+=7 } while(b&128); return [v,p] }
-  const leb = v => { const a=[]; do { let b=v&127;v=Math.floor(v/128);if(v)b|=128;a.push(b) } while(v);return a }
-  const sleb = v => { const a=[]; do { let b=v&127;v>>=7;const done=(v===0 && !(b&64))||(v===-1&&(b&64));if(!done)b|=128;a.push(b);if(done)break } while(true); return a }
-  let at=8, original=-1, functionTypes=[], exp=[], sections=[]
-  while (at<src.length) {
-    const id=src[at++]; let len; [len,at]=read(src,at)
-    const payload=src.subarray(at,at+len); sections.push({id,payload}); at+=len
-    if(id===3) {
-      let count,p;[count,p]=read(payload,0)
-      for(let i=0;i<count;i++){let type;[type,p]=read(payload,p);functionTypes.push(type)}
-      assert.equal(p,payload.length)
-    }
-    if(id===7) {
-      let count,p;[count,p]=read(payload,0)
-      for(let i=0;i<count;i++){
-        let n;[n,p]=read(payload,p);const key=payload.subarray(p,p+n);p+=n
-        const kind=payload[p++]; let index;[index,p]=read(payload,p)
-        if(new TextDecoder().decode(key)===name && kind===0) original=index
-        exp.push({key,kind,index})
-      }
-      assert.equal(p,payload.length)
-    }
-  }
-  // This fixture proves zero imports above, so defined and export indices match.
-  assert.ok(original>=0 && original<functionTypes.length)
-  const wrapper=functionTypes.length
-  const body=[0,...Array.from({length:argc},(_,i)=>[0x20,...leb(i)]).flat(),0x10,...leb(original),0x20,...leb(pointerArg),0x41,...sleb(value),opcode,0,...leb(offset),0x0b]
-  const replacement=sections.map(({id,payload})=>{
-    if(id===3) payload=Buffer.from([...leb(wrapper+1),...functionTypes.flatMap(leb),...leb(functionTypes[original])])
-    if(id===7) payload=Buffer.from([...leb(exp.length),...exp.flatMap(({key,kind,index})=>[...leb(key.length),...key,kind,...leb(kind===0 && index===original && new TextDecoder().decode(key)===name?wrapper:index)])])
-    if(id===10) {
-      const [count,p]=read(payload,0);assert.equal(count,wrapper)
-      payload=Buffer.concat([Buffer.from(leb(count+1)),Buffer.from(payload.subarray(p)),Buffer.from(leb(body.length)),Buffer.from(body)])
-    }
-    return Buffer.concat([Buffer.from([id]),Buffer.from(leb(payload.length)),Buffer.from(payload)])
-  })
-  const result=Buffer.concat([Buffer.from(src.subarray(0,8)),...replacement])
-  assert.ok(WebAssembly.validate(result),'malformed-control wrapper must be real valid Wasm')
-  return result
-}
 const malformedCases=[
   ['radius half-float NaN','read_surface_quads',4,2,40,0x7e00,0x3b,/Malformed\/unsupported raw quad/],
   ['fill alpha half-float NaN','read_surface_quads',4,2,62,0x7e00,0x3b,/Malformed\/unsupported raw quad/],

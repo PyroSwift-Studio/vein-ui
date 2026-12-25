@@ -1,0 +1,175 @@
+namespace vein_ui_engine
+
+// Bounded optional image consumer. Same Tree/Scene, same Handoff and logical
+// animation clock; no browser decoder, thread, timer or external texture.
+priv struct WebAsset {
+    source: Vec<u8> = []
+    format: u32 = 0u32
+    gen: u64 = 0u64
+    w: u64 = 0u64
+    h: u64 = 0u64
+    clock: vein_assets.AnimationClock = vein_assets.AnimationClock.new(0u64)
+    handoff: vein_assets.Handoff = vein_assets.Handoff.new()
+    current: Option<vein_assets.FrameSample> = .None
+    completion: Option<vein_assets.Completion> = .None
+    dirty: bool = false
+    refresh: bool = false
+    visible: bool = true
+    reduced: bool = false
+    error: u32 = 0u32
+}
+
+priv fn WebAsset.stamp(a: WebAsset, owner: u64) -> vein_assets.Stamp {
+    vein_assets.Stamp { owner, source_gen: a.gen, device_gen: owner, w: a.w, h: a.h }
+}
+
+priv fn WebAsset.replace(mut a: WebAsset, owner: u64, gen: u64, format: u32, w: u64, h: u64, data: [u8], now: u64) -> u32 {
+    if gen == 0u64 || gen <= a.gen || gen > 0xffffffffu64 { return 0u32 }
+    a.gen = gen
+    a.handoff.cancel()
+    a.source.clear()
+    a.current = .None
+    a.format = 0u32
+    a.refresh = false
+    a.dirty = true
+    a.error = 0u32
+    if format == 0u32 { return 1u32 }
+    if data.len() > 65536u64 || w == 0u64 || h == 0u64 || w > 256u64 || h > 256u64 { a.error = 4u32; return 4u32 }
+    a.w = w
+    a.h = h
+    if format > 6u32 { a.error = 2u32; return 2u32 }
+    a.format = format
+    a.source.push_bytes(data)
+    let start = std.num.max<u64>(now, a.clock.now_ns())
+    a.clock = vein_assets.AnimationClock.new(start)
+    let _ = a.clock.policy(start, a.visible, true, a.reduced)
+    a.refresh = true
+    1u32
+}
+
+priv fn WebAsset.policy(mut a: WebAsset, now: u64, visible: bool, reduced: bool) -> bool {
+    if !a.clock.policy(now, visible, true, reduced) { return false }
+    if a.visible != visible || a.reduced != reduced {
+        a.handoff.cancel()
+        a.current = .None
+        a.refresh = visible && a.format != 0u32
+        if a.gen != 0u64 { a.dirty = true }
+    }
+    a.visible = visible
+    a.reduced = reduced
+    true
+}
+
+priv fn apply_asset_policy(mut a: WebAsset, now: u64, visible: bool, reduced: bool) -> bool {
+    a.policy(now, visible, reduced)
+}
+
+priv fn WebAsset.enqueue(mut a: WebAsset, owner: u64, elapsed: u64) fails { vein_assets.Failure } {
+    let stamp = a.stamp(owner)
+    match a.format {
+        1u32 => a.handoff.request(stamp, .Png, a.source.view_of())?
+        2u32 => a.handoff.request(stamp, .Svg, a.source.view_of())?
+        3u32 => a.handoff.request_gif(stamp, a.source.view_of(), elapsed)?
+        4u32 => a.handoff.request_apng(stamp, a.source.view_of(), elapsed)?
+        5u32 => a.handoff.request_webp(stamp, a.source.view_of(), elapsed)?
+        // Explicit typed motion subset: one TranslateX track on rect id 1.
+        // XML still goes through the shared strict normalizer.
+        6u32 => {
+            let icon = vein_assets.normalize_motion(a.source.view_of(), [vein_assets.MotionTrack { target: 1u64, property: .TranslateX, interpolation: .Linear, keys: [vein_assets.MotionKeyframe { at_ns: 0u64, value: 0i64 }, vein_assets.MotionKeyframe { at_ns: 100_000_000u64, value: 4000i64 }] }], 100_000_000u64, 1u64, .Freeze)?
+            let moment = icon.sample(elapsed)
+            if !a.handoff.request_motion(stamp, moment)? {
+                if a.current.take() is .Some(s) {
+                    s.next_ns = moment.next_ns
+                    s.start_ns = moment.elapsed_ns
+                    a.current = .Some(move s)
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+// Preparation and admission are separate host boundaries. Wasm executes the
+// bounded CPU job synchronously here; it never claims worker-thread latency.
+priv fn asset_error(err: vein_assets.Failure) -> u32 {
+    match err { .Unsupported => 2u32, .Malformed => 3u32, .Budget => 4u32 }
+}
+
+priv fn prepare_asset(mut a: WebAsset, owner: u64, now: u64) {
+    if a.completion is .Some(_) || a.error != 0u32 || a.format == 0u32 || !a.visible { return }
+    let .Some(elapsed) = a.clock.sample_at(now) else { return }
+    let due = if a.current is .Some(s) { if s.next_ns is .Some(next) { elapsed >= next && !a.reduced } else { false } } else { true }
+    if !a.refresh && !due { return }
+    a.refresh = false
+    let error = try { a.enqueue(owner, elapsed)?; 0u32 } catch { err => asset_error(err) }
+    if error != 0u32 {
+        a.error = error
+        a.dirty = true
+        a.current = .None
+        return
+    }
+    if a.handoff.take() is .Some(job) { a.completion = .Some(vein_assets.prepare_job(move job)) }
+}
+
+priv fn accept_asset(mut a: WebAsset, owner: u64) {
+    let .Some(done) = a.completion.take() else { return }
+    let sample = a.handoff.finish_sample(a.stamp(owner), move done)
+    if sample is .Some(_) && a.visible {
+        a.current = move sample
+        a.dirty = true
+    } else if a.handoff.state() is .Rejected(err) {
+        a.current = .None
+        a.error = asset_error(err)
+        a.dirty = true
+    }
+}
+
+priv fn asset_deadline(mut a: WebAsset, now: u64) -> Option<u64> {
+    if a.error != 0u32 || a.format == 0u32 || !a.visible { return .None }
+    let tick = std.num.max<u64>(now, a.clock.now_ns())
+    if a.refresh || a.completion is .Some(_) { return .Some(tick) }
+    if a.current is .Some(s) { return a.clock.deadline(tick, s.next_ns) }
+    .None
+}
+
+@export("web_asset_request")
+pub fn web_asset_request(handle: u64, epoch: u64, generation: u64, format: u32, w: u64, h: u64, data: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) || s.parity || s.routing { return 0u32 }
+    s.asset.replace(epoch, generation, format, w, h, data, s.tree.scene.now_ns)
+}
+
+@export("web_asset_policy")
+pub fn web_asset_policy(handle: u64, epoch: u64, now: u64, visible: bool, reduced: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) || s.parity || s.routing || now < s.tree.scene.now_ns { return false }
+    s.asset.policy(now, visible, reduced)
+}
+
+@export("web_asset_info")
+pub fn web_asset_info(handle: u64, epoch: u64, mut out: [u32]) -> u32 {
+    if out.len() != 4u64 { return 0u32 }
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch { return 0u32 }
+    out[0u64] = if s.asset.error != 0u32 { s.asset.error } else if s.asset.current is .Some(_) { 1u32 } else { 0u32 }
+    out[1u64] = s.asset.w.to_u32()
+    out[2u64] = s.asset.h.to_u32()
+    out[3u64] = s.asset.gen.to_u32()
+    4u32
+}
+
+@export("web_asset_pixels")
+pub fn web_asset_pixels(handle: u64, epoch: u64, gen: u32, mut out: [u8]) -> u32 {
+    if out.len() > 262144u64 { return 0u32 }
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || s.asset.gen != gen.to_u64() || !s.asset.visible { return 0u32 }
+    let .Some(sample) = s.asset.current else { return 0u32 }
+    let px = sample.pixels.pixels.view_of()
+    if out.len() != px.len() { return 0u32 }
+    for i in 0u64..px.len() { out[i] = px[i] }
+    px.len().to_u32()
+}

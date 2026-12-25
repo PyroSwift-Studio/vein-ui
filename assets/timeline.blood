@@ -22,6 +22,9 @@ pub fn AnimationClock.new(now: u64) -> AnimationClock {
     AnimationClock { elapsed: 0u64, last_now: now }
 }
 
+/// Last accepted host timestamp, independent of paused logical elapsed time.
+pub fn AnimationClock.now_ns(c: AnimationClock) -> u64 { c.last_now }
+
 priv fn AnimationClock.advance(mut c: AnimationClock, now: u64) -> bool {
     if now < c.last_now { return false }
     if c.visible && c.playing && !c.reduced {

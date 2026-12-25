@@ -47,5 +47,5 @@ for file in fixtures/anchored-overlays/overlay_tests.blood fixtures/constraint-f
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/anchored-overlays.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/anchored-overlays/*.blood fixtures/constraint-flow/*.blood fixtures/identity/*.blood patches/blood-v0.0.22-flow* patches/blood-v0.0.22-anchors* scripts/stage-constraint-flow.sh scripts/stage-overlay-anchors.sh scripts/anchored-overlays.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh patches/blood-v0.0.22-wheel-residual.*) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

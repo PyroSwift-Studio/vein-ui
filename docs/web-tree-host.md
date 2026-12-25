@@ -123,3 +123,168 @@ successful synchronous command submission and semantic DOM commit, **not**
 GPU completion or physical display. Runtime asynchronous failures can arrive
 later; no physical scanout permission is inferred. See the
 [renderer parity evidence](../evidence/ticket-66/README.md).
+
+## Web 04 input and scope qualification
+
+`WEB_PREVIEW_ROUTING=1 scripts/web-preview.sh /path/to/pin --vein-tree`
+opens the 360pt routing fixture through the same Wasm bridge, renderer and
+semantic mirror. It retains the two prior fixture sizes unchanged. Logical
+hit coordinates are normalized from the CSS bounding rectangle into the
+current viewport (1/16pt signed wire values), independently of backing DPR.
+The owned surface is border/padding/transform-free. Measurement uses actual
+CSS bounding geometry quantized to the existing wire, rather than rounded
+clientWidth. Pointer, DOM semantic focus/press, keyboard, page scroll and
+wheel all require exact current composed geometry/backing basis. Thus even
+a fractional same-task CSS resize before ResizeObserver runs cannot reuse
+an old route. Cancellation and resize still service their lifecycle; a
+denied DOM focus is reconciled from the next legitimate Tree projection.
+
+The browser captures only a primary left pointer on the surface itself.
+Uncapturable pointers, window blur, actual hidden-tab transition, cancel and
+resize release/cancel the Tree's grip. It uses the existing Blood owner
+generation and displayed pick, including across reorder; no window-global
+pointer-capture fallback or keyboard hook. A touch tap uses the same button
+path. A thresholded touch drag cancels that grip before sending vertical
+scroll deltas through the same route; native page gestures are deliberately
+disabled only within the owned surface, not the surrounding page. Horizontal
+touch panning is not implemented.
+
+Wheel pixel/line/page deltas are normalized to the existing content-motion
+wire convention. The shared, post-environment Blood stage preserves partial
+wheel residual: a 60pt inner scroll can consume only 60pt of an 88pt event,
+leaving 28pt for the next admitted enclosing viewport. No new route or
+second scroll state machine is introduced. The browser prevents its default
+wheel/page action if the retained frame consumed movement or a modal owns
+the event; otherwise the ordinary host page may scroll. Partial movement is
+not replayed to the browser, which would double-scroll.
+
+Plain-button DOM focus/press actions now pass through the confirmed Tree's
+focus/dispatch paths. The compositor verifies projected IDs, roles, names,
+enabled state, logical rectangles, container membership and order in both
+base and overlay planes. It refuses modal frames exposing base controls.
+DOM action callbacks also check the current keyed node against its last
+validated projection; detached, foreign, tampered and disabled targets do
+not mint a pick. Keyboard events use normal DOM Tab outside a modal, and
+Blood's confirmed focus traversal within a modal. Space/Enter suppress
+native duplicate activation; external interactive elements and browser
+shortcut combinations keep their native behavior.
+
+A portal can escape an ancestor scroll clip only through Blood's existing
+anchored panel and route. Nested modal dismissal, outside press and its
+matching release, and restoration to the live owner are Tree behavior.
+The host does not restore a saved DOM ID independently. A successful
+`web_receipt` returns 1, or 2 if confirmation generated further frame work
+(e.g. modal focus restoration); 0 is a refusal. The loader requests the
+next frame only after accepting the receipt. The 32-word ABI header and
+64-byte native accessibility-node stride remain unchanged. Overlay-control
+flags are now admitted for plain buttons; editor/IME and richer semantic
+roles are separately scoped to #68.
+
+Both actual Chrome Canvas2D and nonfallback Apple Metal-3 WebGPU lanes
+exercise captured pointer reorder/resize, key activation, touch tap/cancel
+and drag, actual hidden-tab cancel, clipped portal and nested modal focus.
+The same pinned wheel patch is used by the portable native replay; native
+GPU/window, physical screen, physical touch hardware, assistive technology,
+DPR-only lifecycle and recovery are not qualified by this slice. See
+[evidence](../evidence/ticket-67/README.md).
+
+## Web 06: environment, scheduling and reopening
+
+The browser owner sends one bounded environment request to the retained
+Tree before a resize/route frame. `web_set_environment(handle, epoch, scale,
+font_scale, flags, now_ns)` uses existing Vein Environment: bit 0 visible, bit 1
+reduced motion, bit 2 light, bit 3 high contrast. Unknown flags, nonfinite or
+out-of-range scales, foreign or closed handles and pending receipts refuse
+without changing the environment. A valid change clears the composed route
+and cancels capture. The hidden Tree refuses all frame steps. A visible
+transition requires a fresh composed receipt before normal input. The
+32-word frame and desktop ABI are unchanged.
+
+CSS geometry remains in logical points (wire precision 1/16pt); canvas
+buffers use the exact ResizeObserver device-pixel content box when it
+matches the current logical extent and browser DPR to within one device
+pixel. A browser without a current device box falls back to rounding the
+CSS extent multiplied by DPR. CSS and device-box observers are independent
+so a fractional CSS change can invalidate layout even without a physical
+extent change. The browser resolution query is rearmed on each DPR change.
+A stale observer snapshot is not trusted after a window/monitor change.
+The current content rect is sampled against the same 1/16pt wire both at
+resize and before input. A same-task 488→487.75px CSS change is visible even
+though clientWidth rounds both to 488: the old action is refused, the new
+extent composes, and only a new input may target the new route. The
+Canvas2D renderer may replace the initial HTML canvas, so equality and
+resize work are checked against all live owned canvas planes.
+Renderers redraw their existing logical geometry and text at target scale,
+rather than scaling last frame's bitmap. Both renderers use the same
+nominal scale: exact independent pixel-axis transform and native platform
+pixel snapping are separate density qualification work. The fixture has
+horizontal writing mode, no borders or padding; arbitrary transformed
+host elements are not claimed. Backing bounds are 4096 logical pt, 16384 px
+per edge and 16 Mi physical pixels per plane; out-of-policy input fails
+closed. The supported Tree backing and font ranges are 0.25–8 and 0.5–4.
+
+Browser media preferences update the same typed palette and motion
+policy. The demo Actions label binds the existing Surface/Text palette
+roles; literal artwork and outer HTML styling are not recolored.
+`?fontScale=2` takes the explicit logical text-scale path, independent of
+device pixel ratio. This is not a claim of complete WCAG or physical
+font-raster parity. Real browser zoom uses its changed CSS viewport and
+DPR, not resampling pre-rendered pixels.
+
+When the initial surface has zero extent, a bounded placeholder opens
+the retained owner, but no frame/input is exposed: the first environment
+admission is hidden and the first visible nonzero extent must compose.
+The initial visible canvas and Wasm instance are retained on reveal.
+When zero-sized, hidden, frozen or in BFCache, the owner clears its one RAF
+or bounded timer, releases pointer state, parks semantic containers with
+their previous inert state saved and leaves the retained Tree quiescent.
+Resuming keeps the same keyed owner and admits only a fresh composition.
+A browser owner of a managed collection must call the existing
+`KeyedList.cancel_request` on an admitted environment transition; the
+portable default deliberately permits delayed requests after a fresh
+receipt. A portable regression proves explicit cancellation, but this
+raw-button browser tracer does not own a KeyedList. The integrated browser
+exam #71 must wire and exercise that policy at its collection owner; this
+slice does not qualify the browser integrated pending-list request.
+The host uses existing wakeup/deadline scheduling; idle makes no periodic
+poll. No hidden frame or second animation clock is introduced.
+
+Device loss or real Wasm trap retires the exact host, clears the old
+canvases/semantic targets, disconnects the observers/listeners and clears
+scheduling. A user-facing Reopen action creates fresh graphics contexts,
+a fresh Wasm instance and epoch. It deliberately starts a fresh demo state
+rather than pretending the retired owner's application state can be
+restored. It neither revives stale targets nor automatically retries a
+failing device. A Canvas context failure can take the same retirement/reopen
+path; no actual native Canvas 2D context exhaustion is claimed.
+
+Run with `WEB_PREVIEW_ENVIRONMENT=1` for the actual private-browser lanes.
+The proofs include real CDP tab hiding/foregrounding and frozen/active,
+logical width+DPR changes, fractional CSS size, 100–300% emulated DPR,
+theme/motion/contrast, 200% logical text enlargement, actual GPUDevice
+loss/reopen and actual mutated Wasm trap/reopen. Chrome CDP DPR-only
+overrides do not emit physical-monitor notifications at constant viewport;
+the test records an injected resize notification when needed, not
+automatic monitor discovery proof. Physical mixed-DPI monitors, OS zoom,
+native text/AA parity, full integrated list, real video and OS scanout
+remain outside this qualification.
+
+## Web 07 bounded assets
+
+The separately qualified one-slot raster subset uses the existing retained
+image plane, shared asset clock and strict decoders. See [Browser raster
+slot](web-asset-host.md) for supported planes, typed refusals, memory limits,
+and actual Canvas2D/WebGPU pixel evidence. The ordinary #66 parity scene
+continues to exercise its original non-image planes.
+
+## Combined Web 04/06/07 host
+
+The full environment request includes the monotonic event timestamp shared
+with the retained asset clock. Stale time refuses before changing Tree or
+asset policy, while out-of-order low-level ticks clamp to both the Scene and
+asset's latest admitted timestamp. The optional initial asset declaration
+is admitted after the first environment, so an initially hidden or reduced
+motion owner begins under the correct policy. The explicit local
+asset-host fixture runs the ordinary host's bounded timer/RAF, actual
+hidden/visible events and reduced-motion poster; it does not manually step
+frames or introduce a separate scheduler.
