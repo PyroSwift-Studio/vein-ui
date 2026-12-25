@@ -1,0 +1,52 @@
+namespace vein_render_replay
+
+fn source() -> str { "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/></svg>" }
+fn asset_stamp(device:u64) -> vein_assets.Stamp { vein_assets.Stamp { owner:1u64, source_gen:1u64, device_gen:device, w:16u64, h:16u64 } }
+fn declarations(slot:u32, value:str) -> Vec<vein_ui_engine.Node> {
+    [vein_ui_engine.Node { key:"panel",kind:.Column,layout:ui.Box {w:.Fill,h:.Hug,gap:4.0},children:[
+        vein_ui_engine.Node {key:"title",kind:.Text {label:"Render replay"},layout:ui.Box.fixed(128.0,20.0),paint:vein_ui_engine.NodePaint {color:.Some(ui.Color.srgb(255u8,255u8,255u8,1.0))}},
+        vein_ui_engine.Node {key:"asset",kind:.Raster {slot},layout:ui.Box.fixed(16.0,16.0)},
+        vein_ui_engine.Node {key:"run",kind:.Button {label:"Run",action:7u64},layout:ui.Box.fixed(72.0,24.0)},
+        vein_ui_engine.Node {key:"field",kind:.Field {label:"Name",value:value.clone()},layout:ui.Box.fixed(100.0,24.0)}
+    ] }]
+}
+fn id(key:str)->ui.Id { vein_ui_engine.node_id("panel",key) }
+fn plan(tex:ui.render_plan.Texture, device:u64)->ui.render_plan.RenderPlan {
+    ui.render_plan.RenderPlan {device_gen:device,passes:[.Color,.External {color:ui.render_plan.PassId {index:0u32},texture:tex},.Present {color:ui.render_plan.PassId {index:1u32}}]}
+}
+fn receipt(t:vein_ui_engine.Tree,device:u64,fence:u64)->ui.authority.Submission {
+    let .Some(stamp)=t.prepared_stamp() else {assert false;return ui.authority.Submission {stamp:ui.authority.Stamp {window:0u64,rev:0u64},device_gen:0u64,fence:0u64}}
+    ui.authority.Submission {stamp,device_gen:device,fence}
+}
+fn fixture_geometry(t:vein_ui_engine.Tree)->bool {
+    let .Some(a)=t.rect_of(id("asset")) else {return false}
+    let .Some(title)=t.rect_of(id("title")) else {return false}
+    let .Some(button)=t.rect_of(id("run")) else {return false}
+    a.w==16.0 && a.h==16.0 && title.w==128.0 && title.h==20.0 && button.w==72.0 && button.h==24.0 &&
+        a.y>=title.y+title.h && button.y>=a.y+a.h && t.label(id("run")).contains("Run")
+}
+
+// Canonical ASCII logical snapshot intentionally omits process-unique window,
+// texture and fence identities. Those are checked as exact live receipts in
+// the replay, never compared across separate executions.
+fn rect_text(r:ui.Rect)->str { "${r.x},${r.y},${r.w},${r.h}" }
+fn snapshot(t:vein_ui_engine.Tree)->str {
+    let .Some(title)=t.rect_of(id("title")) else {return "missing"}
+    let .Some(asset)=t.rect_of(id("asset")) else {return "missing"}
+    let .Some(run)=t.rect_of(id("run")) else {return "missing"}
+    let .Some(field)=t.rect_of(id("field")) else {return "missing"}
+    let title_label=t.label(id("title"));let button_label=t.label(id("run"));let field_label=t.label(id("field"))
+    let value=t.value_of(id("field")) ?? "missing"
+    "schema=1 seed=constant clock_ns=1000000000 text=OutlineText dpr=1 viewport=160x120 title=${rect_text(title)} asset=${rect_text(asset)} run=${rect_text(run)} field=${rect_text(field)} title_label=$title_label button_label=$button_label field_label=$field_label value=$value"
+}
+fn replay_snapshot()->str fails {vein_ui_engine.KeyError} {
+    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell=ui.FakeShell {}
+    t.input(.Tick {now_ns:1000000000u64})
+    t.commit_nodes(0u64,declarations(1u32,"abc"),mut shell,ui.OutlineText {})?
+    assert fixture_geometry(t)
+    assert shell.quads<=32u64 && shell.runs<=16u64 && shell.hits<=16u64
+    assert t.control(id("run")).is_none()
+    snapshot(t)
+}

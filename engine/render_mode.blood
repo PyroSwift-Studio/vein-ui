@@ -1,0 +1,48 @@
+namespace vein_ui_engine
+
+/// Host reports the native path actually in use, not the requested launch flag.
+/// Metal here identifies the backend only, not a verified adapter or scanout.
+@derive(Copy, Eq)
+pub enum Renderer { Metal, D3D12Hardware, D3D12Warp, VulkanHardware, VulkanLavapipe }
+@derive(Copy, Eq)
+pub enum RenderHost { Mac, Windows, Linux }
+@derive(Copy, Eq)
+pub enum RenderPreference { Default, HardwareOnly, SoftwareDriverOnly }
+@derive(Copy, Eq)
+pub enum RendererObservation { Active(Renderer), Unverified, Unavailable, Lost }
+@derive(Copy, Eq)
+pub enum RenderFailure { Unsupported, UnverifiedAdapter, Unavailable, DeviceLost, WrongMode }
+
+/// A report policy, not an adapter enumerator or a second rendering backend.
+/// A trusted host must attest actual native evidence before reporting Active;
+/// neither a request flag nor CPU asset preparation is a renderer witness.
+pub fn active_renderer(host: RenderHost, preference: RenderPreference, observation: RendererObservation) -> Result<Renderer, RenderFailure> {
+    if host == .Mac && preference == .SoftwareDriverOnly { return .Err(.Unsupported) }
+    let mode = match observation {
+        .Active(r) => r
+        .Unverified => { return .Err(.UnverifiedAdapter) }
+        .Unavailable => { return .Err(.Unavailable) }
+        .Lost => { return .Err(.DeviceLost) }
+    }
+    let family = match mode {
+        .Metal => RenderHost.Mac
+        .D3D12Hardware | .D3D12Warp => RenderHost.Windows
+        .VulkanHardware | .VulkanLavapipe => RenderHost.Linux
+    }
+    if family != host { return .Err(.WrongMode) }
+    if preference == .HardwareOnly && mode == .Metal { return .Err(.UnverifiedAdapter) }
+    let software = mode == .D3D12Warp || mode == .VulkanLavapipe
+    if (preference == .HardwareOnly && software) || (preference == .SoftwareDriverOnly && !software) { return .Err(.WrongMode) }
+    .Ok(mode)
+}
+
+/// Forward text and the already-encoded frame to the upstream *offscreen*
+/// path. The caller owns the corresponding Window and must use the same one
+/// that encoded this Tree. True means a submission request, not completion;
+/// the caller must verify public readback independently. This never mints a
+/// Displayed confirmation or grants on-screen input authority.
+pub fn Tree.present_offscreen(mut t: Tree, mut sh: ui.Window, stamp: ui.authority.Stamp) -> bool needs { ui.WindowHost } {
+    if !sh.is_open() || t.prepared_stamp() != .Some(stamp) { return false }
+    let _ = sh.present_offscreen(mut t.scene, .Paint, false)
+    true
+}
