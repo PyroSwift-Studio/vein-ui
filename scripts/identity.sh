@@ -45,6 +45,7 @@ cp fixtures/identity/identity_tests.blood "$out/positive.blood"
 for negative in fixtures/identity/negative/*.blood.txt; do
     name=$(basename "$negative" .blood.txt)
     case "$name" in
+        node-cycle) expected=use_after_move ;;
         *-clone) expected=not_copyable ;;
         *-copy) expected=invalid_copy ;;
         tree-unclosed|permit-uncanceled) expected=linear_not_consumed ;;

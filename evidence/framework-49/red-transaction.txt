@@ -1,0 +1,12 @@
+query-v2 test scope=reaching
+vein_identity_replay.invalid leaf children and unsupported layout reject without changing prior live scene (depth 0, Direct) native
+  fail cases=1: blood trap: assertion_failed in vein_identity_replay:vein_identity_replay.reject_nodes at fixtures/identity/identity_tests.blood:680
+backtrace:
+  #0 vein_identity_replay_vein_identity_replay.reject_nodes (0x104c63794)
+  #1 vein_identity_replay_vein_identity_replay.invalid_leaf_children_ (0x104c399d4)
+  #2 0x1050ed4b0
+  #3 0x1050ed890
+  #4 0x18c7d3dfc
+
+  rerun: blood test 'vein_identity_replay.invalid leaf children and unsupported layout reject without changing prior live scene' --engine native
+listed=0 picked=17 executed=17 passed=16 failed=1 skipped=0 refused=0

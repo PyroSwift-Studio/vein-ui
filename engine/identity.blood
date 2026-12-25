@@ -22,8 +22,61 @@ pub struct Row { key: str, label: str, action: u64, animate: bool = false, enabl
 pub struct TextInput { key: str, label: str, value: str }
 pub struct Group { key: str, rows: Vec<Row>, fields: Vec<TextInput> = [] }
 
+/// A closed, owned declaration vocabulary. No callbacks, frame-local style IDs,
+/// shared references, or renderer handles are part of a desired Node.
+pub enum NodeKind {
+    Row
+    Column
+    Stack
+    Text { label: str }
+    Rect
+    Button { label: str, action: u64, enabled: bool = true }
+    Field { label: str, value: str }
+}
+
+@derive(Copy)
+pub struct NodePaint {
+    bg: Option<ui.Color> = .None
+    color: Option<ui.Color> = .None
+    radius: f32 = 0.0
+    animate: bool = false
+    clip_children: bool = false
+}
+
+pub struct Node {
+    key: str
+    kind: NodeKind
+    layout: ui.Box = ui.Box {}
+    paint: NodePaint = NodePaint {}
+    children: Vec<Node> = []
+}
+
+priv fn draw_node(n: Node, mut v: ui.View<Message>) {
+    let desired = ui.Style {
+        bg: n.paint.bg, color: n.paint.color, radius: n.paint.radius,
+        animate: n.paint.animate, clip_children: n.paint.clip_children, pad: n.layout.pad
+    }
+    let style = if desired == ui.Style.plain() { ui.StyleId.none() } else { v.style(desired) }
+    let box = ui.Box { style, ..n.layout }
+    match n.kind {
+        .Row => v.row(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Column => v.col(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Stack => v.stack(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Rect => { v.rect(n.key, box); v.decorative() }
+        .Text { label } => v.text_box(n.key, label, box.w, box.h, style)
+        .Button { label, action, enabled } => {
+            v.button_box(n.key, label, box.w, box.h, style, Message.Action { action })
+            if !enabled { v.describe(ui.DISABLED, "") }
+        }
+        .Field { label, value } => {
+            let id = v.scope_id().child(n.key)
+            v.field(n.key, label, value, ui.FieldSpec { w: box.w, h: box.h, style }, |move value| .Text { id, value: move value })
+        }
+    }
+}
+
 enum Message { Action { action: u64 }, Text { id: ui.Id, value: str } }
-struct Model { groups: Vec<Group> = [], delivered: Option<u64> = .None, rev: u64 = 0u64 }
+struct Model { nodes: Vec<Node> = [], delivered: Option<u64> = .None, rev: u64 = 0u64 }
 
 /// The underlying retained scene never escapes. Only a validated owned declaration
 /// can change its structure; admitted text edits may change a field value.
@@ -50,36 +103,34 @@ pub fn Tree.close(move t: Tree) {
 priv fn draw_model(m: Model, mut v: ui.View<Message>) {
     v.stack(ROOT_KEY, ui.Box.fill()) { mut v =>
         v.col(CONTENT_KEY, ui.Box.fill()) { mut v =>
-            for group in m.groups {
-                v.col(group.key, ui.Box { gap: 4.0 }) { mut v =>
-                    for row in group.rows {
-                        let style = if row.animate { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
-                        v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), style, Message.Action { action: row.action })
-                        if !row.enabled { v.describe(ui.DISABLED, "") }
-                    }
-                    for field in group.fields {
-                        let id = v.scope_id().child(field.key)
-                        v.field(field.key, field.label, field.value, ui.FieldSpec {}, |move value| .Text { id, value: move value })
-                    }
-                }
-            }
+            for n in m.nodes { draw_node(n, mut v) }
         }
     }
+}
+
+priv fn update_node_field(mut nodes: Vec<Node>, parent: ui.Id, target: ui.Id, value: str) -> bool {
+    for n in mut nodes {
+        let id = parent.child(n.key)
+        if id == target {
+            if n.kind is .Field { label, value: old } {
+                if old == value { return false }
+                n.kind = .Field { label: label.clone(), value: value.clone() }
+                return true
+            }
+            return false
+        }
+        if update_node_field(mut n.children, id, target, value) { return true }
+    }
+    false
 }
 
 priv fn deliver(mut m: Model, move msg: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match move msg {
         .Action { action } => m.delivered = .Some(action)
         .Text { id, value } => {
-            for group in mut m.groups {
-                let parent = group_id(group.key)
-                for field in mut group.fields {
-                    if parent.child(field.key) == id && field.value != value && m.rev != std.u64.MAX {
-                        field.value = move value
-                        m.rev += 1u64
-                        return cmds
-                    }
-                }
+            if m.rev != std.u64.MAX && update_node_field(mut m.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id, value) {
+                m.rev += 1u64
+                return cmds
             }
         }
     }
@@ -87,32 +138,144 @@ priv fn deliver(mut m: Model, move msg: Message, move cmds: ui.Cmds<Message>) ->
 }
 
 /// Immutable, owned validated declaration. Only prepare can construct it.
-pub linear struct Permit { priv groups: Vec<Group>, priv window: u64, priv revision: u64 }
+pub linear struct Permit { priv nodes: Vec<Node>, priv window: u64, priv revision: u64 }
 
 pub fn Permit.cancel(move p: Permit) {
     let Permit { .. } = move p
 }
 
-pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Permit fails { KeyError } {
-    if expected_rev != t.model.rev || t.model.rev == 18446744073709551615u64 { fail KeyError.Stale }
-    let seen = std.Set.new<u64>()
-    record_id(ui.key(ROOT_KEY), mut seen)?
-    record_id(ui.key(ROOT_KEY).child(CONTENT_KEY), mut seen)?
-    for group in groups {
-        validate_name(group.key)?
-        let parent = group_id(group.key)
-        record_id(parent, mut seen)?
-        for row in group.rows {
-            validate_name(row.key)?
-            record_id(parent.child(row.key), mut seen)?
+/// Compatibility adapter: older declaration keys and dimensions are unchanged.
+priv fn legacy_nodes(move groups: Vec<Group>) -> Vec<Node> {
+    let roots: Vec<Node> = []
+    for group in move groups {
+        let Group { key, rows, fields } = move group
+        let children: Vec<Node> = []
+        for row in move rows {
+            let Row { key, label, action, animate, enabled } = move row
+            children.push(Node { key: move key, kind: .Button { label: move label, action, enabled },
+                layout: ui.Box.fixed(100.0, 30.0), paint: NodePaint { animate } })
         }
-        for field in group.fields {
-            validate_name(field.key)?
-            record_id(parent.child(field.key), mut seen)?
-            if field.value != ui.field_single_line(field.value) { fail KeyError.Invalid }
+        for field in move fields {
+            let TextInput { key, label, value } = move field
+            children.push(Node { key: move key, kind: .Field { label: move label, value: move value },
+                layout: ui.Box { w: .Fill, h: .Fixed(34.0) } })
+        }
+        roots.push(Node { key: move key, kind: .Column, layout: ui.Box { gap: 4.0 }, children: move children })
+    }
+    roots
+}
+
+pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Permit fails { KeyError } {
+    if expected_rev != t.model.rev || t.model.rev == std.u64.MAX { fail KeyError.Stale }
+    t.prepare_nodes(expected_rev, legacy_nodes(move groups))?
+}
+
+// Count owned nodes and bytes before the scene sees a declaration. The recursive
+// value has no reference/back-edge operation, so cycles cannot be constructed
+// through this safe API. Depth still needs its own bound for validation/lowering.
+pub const MAX_NODES: u64 = 16384u64
+pub const MAX_DEPTH: u64 = 64u64
+pub const MAX_DECL_BYTES: u64 = 16777216u64
+priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64 }
+
+priv fn validate_points(pt: f32) fails { KeyError } {
+    if !std.f32.is_finite(pt) || pt < 0.0 || pt > 1000000.0 { fail KeyError.Invalid }
+}
+
+priv fn validate_sizing(s: ui.Sizing) fails { KeyError } {
+    if s is .Fixed { pt } { validate_points(pt)? }
+}
+
+priv fn validate_color(opt: Option<ui.Color>) fails { KeyError } {
+    if opt is .Some(c) {
+        for x in [c.r, c.g, c.b, c.a] {
+            if !std.f32.is_finite(x) || x < 0.0 || x > 1.0 { fail KeyError.Invalid }
         }
     }
-    Permit { groups: move groups, window: t.window, revision: t.model.rev }
+}
+
+priv fn decl_bytes(mut budget: DeclBudget, text: str) fails { KeyError } {
+    if text.len > MAX_DECL_BYTES - budget.bytes { fail KeyError.Invalid }
+    budget.bytes += text.len
+}
+
+// The current model is already admitted and bounded. Index its exact local
+// keys and parent IDs, not every historical key or concatenated full paths.
+// If a shared numeric ID names a different parent or local key, reject the
+// next declaration before Blood can carry the old owner across that alias.
+// Applying this at every ancestor proves equality of the whole shared path.
+priv fn index_prior(nodes: Vec<Node>, parent: ui.Id, mut prior: std.Map<u64, (u64, str)>) {
+    for n in nodes {
+        let id = parent.child(n.key)
+        prior.insert(id.bits, (parent.bits, n.key.clone()))
+        index_prior(n.children, id, mut prior)
+    }
+}
+
+priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget, mut seen: std.Set<u64>, prior: std.Map<u64, (u64, str)>) fails { KeyError } {
+    if depth > MAX_DEPTH || budget.nodes == MAX_NODES { fail KeyError.Invalid }
+    budget.nodes += 1u64
+    validate_name(n.key)?
+    decl_bytes(mut budget, n.key)?
+    let id = parent.child(n.key)
+    record_id(id, mut seen)?
+    if prior.get_cloned(id.bits) is .Some((old_parent, old_key)) {
+        if old_parent != parent.bits || old_key != n.key { fail KeyError.Duplicate }
+    }
+    let box = n.layout
+    // No caller-side frame-local style handle may leak into an owned declaration.
+    if !box.style.is_none() { fail KeyError.Invalid }
+    validate_sizing(box.w)?
+    validate_sizing(box.h)?
+    for pt in [box.gap, box.min_w, box.max_w, box.min_h, box.max_h,
+               box.pad.left, box.pad.top, box.pad.right, box.pad.bottom, n.paint.radius] {
+        validate_points(pt)?
+    }
+    if (box.max_w > 0.0 && box.min_w > box.max_w) || (box.max_h > 0.0 && box.min_h > box.max_h) {
+        fail KeyError.Invalid
+    }
+    validate_color(n.paint.bg)?
+    validate_color(n.paint.color)?
+
+    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack
+    if !container && n.children.len() != 0u64 { fail KeyError.Invalid }
+    // These Blood leaves expose size and Style only: reject unused box settings
+    // instead of silently promising to apply them. #50 will extend this seam.
+    if n.kind is .Text { .. } || n.kind is .Button { .. } || n.kind is .Field { .. } {
+        if box.gap != 0.0 || box.min_w != 0.0 || box.max_w != 0.0
+            || box.min_h != 0.0 || box.max_h != 0.0 || box.align != .Start
+            || box.justify != .Start || box.snap || n.paint.clip_children { fail KeyError.Invalid }
+    }
+    match n.kind {
+        .Text { label } => decl_bytes(mut budget, label)?
+        .Button { label, .. } => decl_bytes(mut budget, label)?
+        .Field { label, value } => {
+            decl_bytes(mut budget, label)?
+            decl_bytes(mut budget, value)?
+            if value != ui.field_single_line(value) { fail KeyError.Invalid }
+        }
+        _ => ()
+    }
+    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior)? }
+}
+
+pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> Permit fails { KeyError } {
+    if expected_rev != t.model.rev || t.model.rev == std.u64.MAX { fail KeyError.Stale }
+    let seen = std.Set.new<u64>()
+    let root = ui.key(ROOT_KEY)
+    let content = root.child(CONTENT_KEY)
+    record_id(root, mut seen)?
+    record_id(content, mut seen)?
+    let budget = DeclBudget {}
+    let prior: std.Map<u64, (u64, str)> = std.Map.new<u64, (u64, str)>()
+    index_prior(t.model.nodes, content, mut prior)
+    for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen, prior)? }
+    Permit { nodes: move nodes, window: t.window, revision: t.model.rev }
+}
+
+pub fn Tree.commit_nodes<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, expected_rev: u64, move nodes: Vec<Node>, mut shell: S, text: T) fails { KeyError } {
+    let permit = t.prepare_nodes(expected_rev, move nodes)?
+    t.accept(move permit, mut shell, text)?
 }
 
 priv fn record_id(id: ui.Id, mut seen: std.Set<u64>) fails { KeyError } {
@@ -127,9 +290,9 @@ pub fn Tree.commit<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, ex
 }
 
 pub fn Tree.accept<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, move permit: Permit, mut shell: S, text: T) fails { KeyError } {
-    let Permit { groups, window, revision } = move permit
+    let Permit { nodes, window, revision } = move permit
     if window != t.window || revision != t.model.rev { fail KeyError.Stale }
-    t.model.groups = move groups
+    t.model.nodes = move nodes
     t.scene.invalidate()
     let _ = t.step_frame(mut shell, text)
     t.model.rev = t.model.rev + 1u64
@@ -169,14 +332,20 @@ pub fn Tree.restore_focus(mut t: Tree, saved: ui.authority.Pick) -> bool {
     t.input(.Focus { id })
     t.scene.focused() == id
 }
-pub fn Tree.value_of(t: Tree, id: ui.Id) -> Option<str> {
-    for group in t.model.groups {
-        let parent = group_id(group.key)
-        for field in group.fields {
-            if parent.child(field.key) == id { return .Some(field.value.clone()) }
+priv fn node_value(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> Option<str> {
+    for n in nodes {
+        let id = parent.child(n.key)
+        if id == target {
+            if n.kind is .Field { value, .. } { return .Some(value.clone()) }
+            return .None
         }
+        if node_value(n.children, id, target) is .Some(value) { return .Some(move value) }
     }
     .None
+}
+
+pub fn Tree.value_of(t: Tree, id: ui.Id) -> Option<str> {
+    node_value(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id)
 }
 pub fn Tree.field_route(t: Tree, id: ui.Id) -> Option<ui.authority.FieldRoute> { t.scene.field_route(id) }
 

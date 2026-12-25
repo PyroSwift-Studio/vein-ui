@@ -27,6 +27,9 @@ deferred receipt contract, run `scripts/identity.sh /path/to/pin` (arm64 Mac;
 no window required). See [identity contract](docs/identity-contract.md) for the
 supported transaction boundary, pinned upstream callback rollback limitation, and [replay evidence](evidence/ticket-5/README.md).
 
+The engine supports [owned nested declarations](docs/nested-declarations.md)
+through the same linear Permit and retained Scene.
+
 The 0.2.0 pre-release engine uses one retained layout root. Use the canonical
 `vein_ui_engine.group_id` and `vein_ui_engine.node_id` constructors instead of
 computing upstream IDs directly; see the [identity migration](docs/identity-contract.md#keys-generations-revisions).
