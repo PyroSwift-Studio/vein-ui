@@ -263,3 +263,50 @@ test "closed Tree lifetime cannot authorize a reopened Tree and unused permits c
     assert scene.revision() == 1u64 && scene.label(a) == "Fresh, button"
     assert scene.control(a) is .Some(_) && shell.presented == 1u64
 }
+
+test "input-driven frames are serviced without a new declaration and idle ticks do not render" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    assert scene.wants_frame_now()
+    scene.commit(0u64, one("Original"), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = ui.key("content").child("a")
+    let .Some(rect) = scene.rect_of(a) else { assert false; return }
+    let initial = scene.control(a)
+    assert !scene.wants_frame_now() && shell.presented == 1u64
+    scene.input(.Move { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5 })
+    assert scene.hovered() == a && scene.wants_frame_now()
+    assert scene.step_frame(mut shell, ui.OutlineText {}) == .Paint
+    assert scene.revision() == 1u64 && shell.presented == 2u64
+    assert scene.control(a) == initial
+    let .Some(hover_stamp) = scene.prepared_stamp() else { assert false; return }
+    let hover_receipt = ui.authority.Submission { stamp: hover_stamp, device_gen: 1u64, fence: 2u64 }
+    assert scene.submit_present(hover_receipt)
+    scene.input(.Resize { width: 480.0, height: 320.0 })
+    assert scene.wants_frame_now()
+    let resized = scene.step_frame(mut shell, ui.OutlineText {})
+    assert resized is .Relayout | .Rebuild { cause: _ }
+    assert shell.presented == 3u64 && scene.revision() == 1u64
+    assert scene.label(a) == "Original, button" && scene.control(a) == initial
+    let .Some(resize_stamp) = scene.prepared_stamp() else { assert false; return }
+    assert resize_stamp.rev > hover_stamp.rev
+    let resize_receipt = ui.authority.Submission { stamp: resize_stamp, device_gen: 1u64, fence: 3u64 }
+    assert !scene.submit_present(resize_receipt)
+    for i in 1u64..121u64 {
+        scene.input(.Tick { now_ns: i * 16666667u64 })
+        assert !scene.wants_frame_now()
+        assert scene.step_frame(mut shell, ui.OutlineText {}) == .Idle
+    }
+    assert shell.presented == 3u64 && scene.revision() == 1u64
+    assert scene.control(a) == initial && scene.prepared_stamp() == .Some(resize_stamp)
+    assert !scene.confirm_present(resize_receipt, .Displayed)
+    assert scene.confirm_present(hover_receipt, .Dropped) && scene.control(a) == initial
+    assert scene.submit_present(resize_receipt)
+    assert !scene.confirm_present(hover_receipt, .Displayed)
+    assert scene.confirm_present(resize_receipt, .Displayed)
+    let .Some(pick) = scene.control(a) else { assert false; return }
+    let .Some(original) = initial else { assert false; return }
+    assert pick.stamp == resize_stamp && pick.target.owner == original.target.owner
+    assert scene.revision() == 1u64
+}
