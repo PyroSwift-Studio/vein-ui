@@ -1,0 +1,442 @@
+namespace vein_host_mac
+
+@derive(Copy, Eq)
+pub struct PendingReceipt {
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    window_id: u64
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReceiptOutcome {
+    None
+    Promoted { receipt: vein_ui_engine.FrameReceipt }
+    Dropped { receipt: vein_ui_engine.FrameReceipt }
+    Unknown { receipt: vein_ui_engine.FrameReceipt }
+    RejectedStale
+    RejectedForeign
+    RejectedZeroTime
+    RejectedDuplicate
+    RejectedClosed
+}
+
+@derive(Copy, Eq)
+pub struct MacReceiptStats {
+    armed: u64 = 0u64
+    promoted: u64 = 0u64
+    dropped: u64 = 0u64
+    unknown: u64 = 0u64
+    rejected_stale: u64 = 0u64
+    rejected_foreign: u64 = 0u64
+    rejected_zero_time: u64 = 0u64
+    rejected_duplicate: u64 = 0u64
+    rejected_closed: u64 = 0u64
+}
+
+/// Host-owned native Mac window + Vein retained tree session.
+/// Consumers cannot invoke `Tree.confirm_present` directly; snapshot promotion occurs
+/// strictly when `MacReceiptHost` delivers a single-base-drawable `MTLDrawable` receipt
+/// with matching `(host_handle, device_gen, layer_gen, window_id, stamp_rev, submit_serial)`
+/// and strictly positive `presentedTime`.
+pub linear struct MacSession {
+    priv window: ui.Window
+    priv tree: vein_ui_engine.Tree
+    priv host_handle: u64
+    priv window_id: u64
+    priv device_gen: u64
+    priv layer_gen: u64
+    priv pending: Option<PendingReceipt> = .None
+    priv last_finalized_serial: u64 = 0u64
+    priv last_confirmed: Option<vein_ui_engine.FrameReceipt> = .None
+    priv last_outcome: ReceiptOutcome = .None
+    priv closed: bool = false
+    priv stats: MacReceiptStats = MacReceiptStats {}
+}
+
+priv fn query_identity(handle: u64) -> Option<ui.MacReceiptIdentity> needs { ui.MacReceiptHost } {
+    if handle == 0u64 { return .None }
+    let id_buf: [ui.MacReceiptIdentity; 1] = [ui.MacReceiptIdentity.default()]
+    if ui.MacReceiptHost.identity(handle, mut id_buf) != 1u64 { return .None }
+    if id_buf[0u64].host_handle != handle || id_buf[0u64].device_gen == 0u64 { return .None }
+    .Some(id_buf[0u64])
+}
+
+pub fn MacSession.open(
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+    cap: u64,
+) -> Option<MacSession> needs { ui.WindowHost, ui.MacReceiptHost } {
+    let window = ui.Window.open(w, h, title, theme, mode)
+    if !window.is_open() { return .None }
+    let handle = window.host_handle()
+    let .Some(ident) = query_identity(handle) else {
+        window.close()
+        return .None
+    }
+    let tree = vein_ui_engine.Tree.open(cap, w, h)
+    let window_id = tree.window_id()
+    .Some(MacSession {
+        window: move window
+        tree: move tree
+        host_handle: handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+    })
+}
+
+pub fn MacSession.close(move s: MacSession) needs { ui.WindowHost } {
+    let MacSession { window, tree, .. } = move s
+    if window.is_open() { window.close() }
+    vein_ui_engine.Tree.close(move tree)
+}
+
+pub fn MacSession.is_open(s: MacSession) -> bool { !s.closed && s.window.is_open() }
+pub fn MacSession.host_handle(s: MacSession) -> u64 { s.host_handle }
+pub fn MacSession.window_id(s: MacSession) -> u64 { s.window_id }
+pub fn MacSession.device_gen(s: MacSession) -> u64 { s.device_gen }
+pub fn MacSession.layer_gen(s: MacSession) -> u64 { s.layer_gen }
+pub fn MacSession.revision(s: MacSession) -> u64 { s.tree.revision() }
+pub fn MacSession.wants_frame_now(s: MacSession) -> bool { s.tree.wants_frame_now() }
+pub fn MacSession.pending_receipt(s: MacSession) -> Option<PendingReceipt> { s.pending }
+pub fn MacSession.last_confirmed_receipt(s: MacSession) -> Option<vein_ui_engine.FrameReceipt> { s.last_confirmed }
+pub fn MacSession.last_outcome(s: MacSession) -> ReceiptOutcome { s.last_outcome }
+pub fn MacSession.stats(s: MacSession) -> MacReceiptStats { s.stats }
+
+pub fn MacSession.has_presented(s: MacSession) -> bool { s.tree.has_presented() }
+pub fn MacSession.presented_stamp(s: MacSession) -> ui.authority.Stamp { s.tree.presented_stamp() }
+pub fn MacSession.presented_rect_of(s: MacSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_rect_of(id) }
+pub fn MacSession.presented_laid_of(s: MacSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_laid_of(id) }
+pub fn MacSession.presented_clip_of(s: MacSession, id: ui.Id) -> Option<ui.Rect> { s.tree.presented_clip_of(id) }
+pub fn MacSession.presented_label(s: MacSession, id: ui.Id) -> Option<str> { s.tree.presented_label(id) }
+pub fn MacSession.presented_scroll_offset(s: MacSession, id: ui.Id) -> Option<f32> { s.tree.presented_scroll_offset(id) }
+pub fn MacSession.presented_node(s: MacSession, id: ui.Id) -> Option<vein_ui_engine.PresentedNode> { s.tree.presented_node(id) }
+pub fn MacSession.logical_rect_of(s: MacSession, id: ui.Id) -> Option<ui.Rect> { s.tree.rect_of(id) }
+pub fn MacSession.focused(s: MacSession) -> ui.Id { s.tree.focused() }
+pub fn MacSession.control(s: MacSession, id: ui.Id) -> Option<ui.authority.Pick> { s.tree.control(id) }
+pub fn MacSession.take_action(mut s: MacSession) -> Option<u64> { s.tree.take_action() }
+
+pub fn MacSession.prepare_nodes(
+    s: MacSession,
+    expected_rev: u64,
+    move nodes: Vec<vein_ui_engine.Node>,
+) -> vein_ui_engine.Permit fails { vein_ui_engine.KeyError } {
+    s.tree.prepare_nodes(expected_rev, move nodes)?
+}
+
+pub fn MacSession.accept_prepared(
+    mut s: MacSession,
+    move permit: vein_ui_engine.Permit,
+) fails { vein_ui_engine.KeyError } {
+    s.tree.accept(move permit, mut s.window, ui.OutlineText {})?
+}
+
+pub fn MacSession.commit_nodes(
+    mut s: MacSession,
+    expected_rev: u64,
+    move nodes: Vec<vein_ui_engine.Node>,
+) fails { vein_ui_engine.KeyError } {
+    s.tree.commit_nodes(expected_rev, move nodes, mut s.window, ui.OutlineText {})?
+}
+
+pub fn MacSession.input(mut s: MacSession, ev: ui.Input) {
+    s.tree.input(ev)
+}
+
+pub fn MacSession.set_logical_size(mut s: MacSession, w_pt: u32, h_pt: u32) needs { ui.WindowHost, ui.MacReceiptHost } {
+    if s.closed || !s.window.is_open() { return }
+    s.window.set_logical_size(w_pt, h_pt)
+    s.sync_identity()
+    s.tree.input(.Resize { width: w_pt.to_f32(), height: h_pt.to_f32() })
+}
+
+pub fn MacSession.adopt(
+    move s: MacSession,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> MacSession needs { ui.WindowHost, ui.MacReceiptHost } {
+    let MacSession {
+        window, tree, host_handle, window_id, device_gen, layer_gen,
+        pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats
+    } = move s
+    if closed || host_handle == 0u64 {
+        return MacSession {
+            window: move window, tree: move tree, host_handle, window_id,
+            device_gen, layer_gen, pending, last_finalized_serial,
+            last_confirmed, last_outcome, closed, stats
+        }
+    }
+    let detached = window.detach()
+    let adopted = ui.Window.adopt(detached, theme, mode)
+    let out = MacSession {
+        window: move adopted
+        tree: move tree
+        host_handle: 0u64
+        window_id
+        device_gen
+        layer_gen
+        pending
+        last_finalized_serial
+        last_confirmed
+        last_outcome
+        closed: false
+        stats
+    }
+    if !out.window.is_open() {
+        out.closed = true
+        out.device_gen = 0u64
+        out.layer_gen = 0u64
+        out.retire_pending_as_dropped()
+        return move out
+    }
+    out.host_handle = out.window.host_handle()
+    out.sync_identity()
+    move out
+}
+
+pub fn MacSession.poll_events(mut s: MacSession, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 0u64 }
+    s.window.poll(wait_ms, mut ev)
+}
+
+pub fn MacSession.route_host_event(mut s: MacSession, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    if ev.kind == ui.engine.EV_QUIT { return false }
+    if s.closed || !s.window.is_open() { return false }
+    if s.window.event_input(ev, 0.0, 0.0) is .Some(inp) {
+        if inp is .Resize { .. } { s.sync_identity() }
+        s.tree.input(inp)
+    }
+    true
+}
+
+priv fn MacSession.retire_pending_as_dropped(mut s: MacSession) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission {
+            stamp: p.stamp
+            device_gen: p.device_gen
+            fence: p.submit_serial
+        }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+priv fn MacSession.sync_identity(mut s: MacSession) needs { ui.MacReceiptHost } {
+    let .Some(ident) = query_identity(s.host_handle) else {
+        s.device_gen = 0u64
+        s.layer_gen = 0u64
+        s.retire_pending_as_dropped()
+        return
+    }
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_as_dropped()
+    }
+}
+
+priv fn MacSession.step_and_present_with(mut s: MacSession, offscreen: bool) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let serial = ui.MacReceiptHost.arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    s.stats.armed += 1u64
+    let empty: [u8; 0] = []
+    let _ = if offscreen {
+        s.window.flush_offscreen(empty, kind, false)
+    } else {
+        s.window.flush(empty, kind, s.tree.wants_frame_now())
+    }
+    true
+}
+
+pub fn MacSession.step_and_present(mut s: MacSession) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    s.step_and_present_with(false)
+}
+
+pub fn MacSession.step_and_present_offscreen(mut s: MacSession) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    s.step_and_present_with(true)
+}
+
+priv fn MacSession.validate_record(mut s: MacSession, rec: ui.MacReceiptRecord) -> ReceiptOutcome needs { ui.MacReceiptHost } {
+    if s.closed || s.host_handle == 0u64 {
+        s.stats.rejected_closed += 1u64
+        s.last_outcome = .RejectedClosed
+        return s.last_outcome
+    }
+    if rec.host_handle == 0u64 || rec.host_handle != s.host_handle || rec.window_id != s.window_id {
+        s.stats.rejected_foreign += 1u64
+        s.last_outcome = .RejectedForeign
+        return s.last_outcome
+    }
+    let .Some(ident) = query_identity(s.host_handle) else {
+        s.stats.rejected_closed += 1u64
+        s.last_outcome = .RejectedClosed
+        return s.last_outcome
+    }
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_as_dropped()
+    }
+    if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.submit_serial == 0u64 || rec.submit_serial <= s.last_finalized_serial {
+        s.stats.rejected_duplicate += 1u64
+        s.last_outcome = .RejectedDuplicate
+        return s.last_outcome
+    }
+    let .Some(p) = s.pending else {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.submit_serial != p.submit_serial || rec.stamp_rev != p.stamp.rev
+        || rec.window_id != p.window_id || rec.device_gen != p.device_gen || rec.layer_gen != p.layer_gen {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    if rec.status == ui.MAC_RECEIPT_PENDING {
+        return .None
+    }
+    s.pending = .None
+    s.last_finalized_serial = rec.submit_serial
+    let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+    if rec.status == ui.MAC_RECEIPT_UNKNOWN {
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: fr }
+        return s.last_outcome
+    }
+    if rec.status == ui.MAC_RECEIPT_DROPPED {
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Dropped
+        }
+        s.stats.dropped += 1u64
+        s.last_outcome = .Dropped { receipt: fr }
+        return s.last_outcome
+    }
+    if rec.status == ui.MAC_RECEIPT_DISPLAYED {
+        if rec.presented_ns == 0u64 {
+            let _ = s.tree.confirm_present(sub, .Dropped)
+            s.stats.rejected_zero_time += 1u64
+            s.last_outcome = .RejectedZeroTime
+            return s.last_outcome
+        }
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle
+            device_gen: rec.device_gen
+            layer_gen: rec.layer_gen
+            stamp: p.stamp
+            submit_serial: rec.submit_serial
+            status: .Confirmed { presented_ns: rec.presented_ns }
+        }
+        if s.tree.confirm_with_receipt(fr) {
+            s.last_confirmed = .Some(fr)
+            s.stats.promoted += 1u64
+            s.last_outcome = .Promoted { receipt: fr }
+            return s.last_outcome
+        }
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
+    let _ = s.tree.confirm_present(sub, .Dropped)
+    s.stats.unknown += 1u64
+    s.last_outcome = .RejectedStale
+    s.last_outcome
+}
+
+priv fn ReceiptOutcome.is_settlement(o: ReceiptOutcome) -> bool {
+    o is .Promoted { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
+}
+
+pub fn MacSession.poll_receipts(mut s: MacSession) -> ReceiptOutcome needs { ui.WindowHost, ui.MacReceiptHost } {
+    if s.closed || s.host_handle == 0u64 { return .RejectedClosed }
+    let empty_rec = ui.MacReceiptRecord.default()
+    let buf: [ui.MacReceiptRecord; 64] = [empty_rec; 64]
+    let n = ui.MacReceiptHost.poll(s.host_handle, mut buf)
+    let latest: ReceiptOutcome = .None
+    for i in 0u64..n {
+        let out = s.validate_record(buf[i])
+        if !(out is .None) {
+            if out.is_settlement() || !latest.is_settlement() {
+                latest = out
+            }
+        }
+    }
+    if !(latest is .None) { s.last_outcome = latest }
+    latest
+}
