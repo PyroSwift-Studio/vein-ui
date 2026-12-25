@@ -243,3 +243,24 @@ test "embedded collection binds full ordinary parent path and exact receipts" {
         catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
     assert bad && t.revision() == rev
 }
+
+test "offscreen focus seats below a tall known sticky header" {
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    data.push(vein_ui_engine.ListRecord { key: 1u64,
+        label: "abcdefghijklmnop abcdefghijklmnop abcdefghijklmnop abcdefghijklmnop abcdefghijklmnop abcdefghijklmnop abcdefghijklmnop",
+        detail: "section", estimate: 128.0, header: true })
+    for i in 2u64..101u64 {
+        data.push(vein_ui_engine.ListRecord { key: i, label: "row", detail: "value", estimate: 16.0 })
+    }
+    let l = vein_ui_engine.KeyedList.open(move data, 240.0, 160.0, 40.0)?
+    let t = vein_ui_engine.Tree.open(128, 240.0, 160.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    assert l.request(40u64, .Focus)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(sticky) = t.rect_of(vein_ui_engine.list_sticky_id(1u64)) else { assert false; return }
+    assert sticky.h > 80.0 && sticky.h < 160.0
+    assert l.complete_request(mut t)
+    assert t.focused() == l.mounted_action(40u64)
+}
