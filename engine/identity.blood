@@ -596,7 +596,8 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         budget.composite = true
         let admissible = match sem.role {
             .Option | .Tab | .Range | .Checkbox | .Radio => n.kind is .Button { .. }
-            .ListBox | .TabList | .TabPanel => n.kind is .Row | .Column | .Stack | .Scroll | .Responsive { .. } | .Grid { .. }
+            .ListBox => n.kind is .Row | .Column | .Stack | .Scroll | .Responsive { .. } | .Grid { .. } | .VirtualList { .. }
+            .TabList | .TabPanel => n.kind is .Row | .Column | .Stack | .Scroll | .Responsive { .. } | .Grid { .. }
             .Alert => n.kind is .Text { .. } | .Row | .Column | .Stack
             .TextEntry => n.kind is .Field { .. }
         }

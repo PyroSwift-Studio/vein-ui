@@ -21,6 +21,7 @@ priv fn managed_toolbar(l: KeyedList, result: u32, measured: u64) -> Vec<Node> {
     let selected = match l.selection() { .Some(key) => "Selected ${key}", .None => "Selected none" }
     let status = "${selected}; ${l.count()} records; ${l.realized_count()} realized; ${measured} measured; result ${result}"
     [Node { key: "managed-tools", kind: .Column, children: [
+        Node { key: "label", kind: .Text { label: "Records" }, layout: ui.Box { w: .Fixed(280.0), h: .Hug } },
         route_button("ask", "Request record 55555", WEB_MANAGED_REQUEST, 280.0, 32.0),
         route_button("complete", "Complete request", WEB_MANAGED_COMPLETE, 280.0, 32.0),
         route_button("measure", "Measure realized rows", WEB_MANAGED_MEASURE, 280.0, 32.0),
@@ -43,6 +44,13 @@ pub fn web_managed_word(handle: u64, epoch: u64, word: u32) -> u64 {
         5u32 => s.list_result.to_u64(),
         6u32 => s.list_measured,
         7u32 => s.tree.revision(),
+        8u32 => match s.list.focused_key(s.tree) { .Some(key) => key, .None => 0u64 },
+        9u32 | 10u32 | 11u32 | 12u32 => {
+            if s.tree.display_current() && s.tree.rect_of(s.list.mounted_id()) is .Some(r) {
+                let metric = match word { 9u32 => r.x, 10u32 => r.y, 11u32 => r.w, _ => r.h }
+                (metric * 16.0).to_u64()
+            } else { 0u64 }
+        },
         _ => 0u64
     }
 }

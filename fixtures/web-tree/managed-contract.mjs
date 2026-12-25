@@ -38,7 +38,9 @@ function compose(drawn=1){
   if(view().getUint32(108,true)===0)return
   assert.equal(view().getUint32(108,true),1)
   stamp=[view().getBigUint64(112,true),view().getBigUint64(120,true)]
-  assert.ok(e.web_receipt(handle,epoch,...stamp,drawn))
+  const receipt=e.web_receipt(handle,epoch,...stamp,drawn)
+  assert.ok(receipt)
+  return receipt
 }
 function press(name, basis=stamp){
   const c=controls().find(c=>c.name===name)
@@ -49,6 +51,47 @@ assert.equal(step(),1); compose()
 const cold=performance.now()-start
 assert.equal(word(0),100000);assert.equal(word(4),0)
 assert.ok(cold<=30000)
+// Focus the last currently visible stable key. Down requests an unrealized
+// successor in the existing KeyedList, and cannot complete until the exact
+// requested frame is acknowledged and a later frame tick performs focus.
+const rows=()=>controls().filter(c=>/^record [0-9]+$/.test(c.name))
+const keyOf=c=>Number(c.name.split(' ')[1])
+const focus=c=>{assert.equal(step(EV.a11yAction,A11Y_ACT.focus,Number(c.id&0xffffffffn),Number(c.id>>32n)),1);compose();assert.equal(word(8),keyOf(c))}
+const successor=key=>key%100===0?key+2:key+1
+const keyboard=(c,drawn=1)=>{
+  focus(c)
+  const next=successor(keyOf(c)), previous=stamp
+  assert.equal(step(EV.key,0,63233),1)
+  assert.equal(step(EV.key,0,63233,0,previous),0,'pending focus request cannot authorize another input')
+  assert.equal(compose(drawn),drawn?2:1)
+  assert.notEqual(word(8),next,'focus still not committed on acknowledging request frame')
+  assert.equal(step(),1);compose()
+  assert.equal(word(4),0,'focus navigation cannot select')
+  if(drawn)assert.equal(word(8),next)
+  else assert.notEqual(word(8),next,'dropped realization cancels deferred keyboard request')
+  return next
+}
+const boundary=rows().at(-1)
+assert.ok(!rows().some(c=>keyOf(c)===successor(keyOf(boundary))))
+const firstFocus=keyboard(boundary)
+keyboard(rows().find(c=>keyOf(c)===firstFocus),0)
+const active=rows().find(c=>keyOf(c)===firstFocus)??rows()[0]
+focus(active)
+const canceledFocus=successor(keyOf(active))
+assert.equal(step(EV.key,0,63233),1);assert.equal(compose(),2)
+assert.ok(e.web_set_environment(handle,epoch,1,1,3,++now))
+assert.equal(step(),1);compose()
+assert.notEqual(word(8),canceledFocus,'environment change cancels pending keyboard focus')
+// Navigate across an actual section header (record 101 is noninteractive).
+for(let i=0;i<40&&!rows().some(c=>keyOf(c)===100);i++){
+  const r=rows()[Math.floor(rows().length/2)], [x,y,w,h]=r.rect
+  assert.equal(step(EV.move,0,Math.round((x+w/2)*16),Math.round((y+h/2)*16)),1);compose()
+  assert.equal(step(EV.scroll,0,0,word(2)>100?96*16:-96*16),1);compose()
+}
+const beforeHeader=rows().find(c=>keyOf(c)===100)
+assert.ok(beforeHeader,'real row immediately before section header')
+assert.equal(keyboard(beforeHeader),102)
+console.log('PASS: exact pending/receipt/tick keyboard focus, unrealized successor, dropped/environment cancellation, skip section header, selection unchanged')
 const old=stamp
 assert.equal(press('Request record 55555'),1)
 assert.equal(word(5),1);assert.equal(word(4),0)

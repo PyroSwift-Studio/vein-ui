@@ -11,7 +11,15 @@ Count envelopes inherit #56: <=32 realized rows (including sticky clone),
 <=128 projected controls, <=512 quads, <=128 text runs. No record-wide work on
 scroll. Require one request activation after confirmed browser compose; deny
 request before confirmation and after any changed environment (including
-hidden/resize), or explicit cancellation. Scroll pointer scope must be within
+hidden/resize), or explicit cancellation. A focus-owned Up/Down request must realize the
+next nonheader stable key, wait for that exact successful browser receipt,
+then restore focus on a following tick without changing selection. Drop,
+hidden, environment change or intervening input cancels deferred keyboard
+focus. The named listbox and realized Option ownership must be observable
+through actual browser AX; its native row-seat ancestor and stable 64-bit
+identity must agree with the retained Tree. Logical row positions include
+section headers, so the first tracer does not misrepresent them as ARIA
+option ordinals. Scroll pointer scope must be within
 list; preserve keyed anchor through font epoch and resize. Zero additional
 browser steps while settled idle. Capture cold ready and action-to-composed
 latencies, Wasm memory sizes and projected counts; report measurements, not

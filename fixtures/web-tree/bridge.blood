@@ -10,6 +10,7 @@ priv linear struct WebState {
     list_result: u32 = 0u32
     list_measured: u64 = 0u64
     list_epoch: u64 = 0u64
+    keyboard_request: bool = false
     projector: ui.web.Projector
     epoch: u64
     pending: Option<ui.authority.Submission> = .None
@@ -216,6 +217,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     let list = try { KeyedList.open(managed_records(managed), 280.0, 160.0, 40.0)? } catch { _ => return 0u64 }
     let cap = if managed { 128u64 } else { 64u64 }
     let state = WebState { tree: Tree.open(cap, width, height), list: move list, managed, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
+    if managed { state.list.set_semantic_label(node_id("managed-tools","label")) }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
@@ -258,6 +260,7 @@ pub fn web_set_environment(handle: u64, epoch: u64, scale: f32, font: f32, flags
         if !s.tree.set_environment(env) { return false }
         if s.managed {
             s.list.cancel_request()
+            s.keyboard_request = false
             if old.font_scale != env.font_scale {
                 if s.list_epoch == std.u64.MAX { return false }
                 s.list_epoch += 1u64
@@ -286,9 +289,14 @@ pub fn web_receipt(handle: u64, epoch: u64, window: u64, rev: u64, drawn: bool) 
     if !s.tree.confirm_present(rec, if drawn { .Displayed } else { .Dropped }) { return 0u32 }
     s.pending = .None
     if drawn { s.composed = .Some(rec.stamp) }
-    else { s.composed = .None; s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.scene.invalidate(); s.tree.input(.Cancel) }
+    else {
+        s.composed = .None; s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.scene.invalidate(); s.tree.input(.Cancel)
+        if s.keyboard_request { s.list.cancel_request(); s.keyboard_request = false }
+    }
     s.poisoned = false
-    if drawn && s.tree.wants_frame_now() { 2u32 } else { 1u32 }
+    // Request focus completion on the NEXT tick, after this exact receipt,
+    // not while JS is acknowledging the old DOM projection.
+    if drawn && (s.tree.wants_frame_now() || s.keyboard_request) { 2u32 } else { 1u32 }
 }
 
 @export("step_surface")
@@ -306,6 +314,12 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         kind == ui.engine.EV_SCROLL || kind == ui.engine.EV_KEY || kind == ui.engine.EV_BLUR ||
         kind == ui.engine.EV_A11Y_ACTION) { return 0u32 }
     s.poisoned = true
+    if s.keyboard_request {
+        if (kind == 0u32 || kind == ui.engine.EV_TICK) && s.composed is .Some(_) {
+            if !s.list.complete_request(mut s.tree) { s.list.cancel_request() }
+        } else { s.list.cancel_request() }
+        s.keyboard_request = false
+    }
     // Raw events use the one retained Tree and exact composed receipt.
     let now = std.num.max<u64>(now_ns, std.num.max<u64>(s.tree.scene.now_ns, s.asset.clock.now_ns()))
     s.tree.input(.Tick { now_ns: now })
@@ -338,6 +352,13 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         if ev.input(s.pointer_x, s.pointer_y) is .Some(input) {
             if s.managed && input is .Wheel { x, y, dy, .. } {
                 if !s.managed_scroll(x,y,dy) { s.tree.input(input) }
+            } else if s.managed && input is .Key { key, mods } && !mods.cmd && !mods.shift && !mods.opt && !mods.ctrl && (key == .Up || key == .Down) {
+                if s.list.focused_key(s.tree) is .Some(from) {
+                    if s.list.request_step(from, key == .Down) {
+                        s.keyboard_request = true
+                        if !s.rebuild() { return 0u32 }
+                    }
+                } else { s.tree.input(input) }
             } else { s.tree.input(input) }
         }
     }
@@ -537,6 +558,12 @@ pub fn web_semantic_word(handle: u64, epoch: u64, id: u64, word: u32) -> u64 {
     if word == 10u32 { return node.label_at.to_u64() }
     if word == 11u32 { return node.label_len.to_u64() }
     if word == 12u32 { return node.parent.bits }
+    // Native role and row-seat metadata remain a separate Web query, not an
+    // enlarged native A11yNode. Used to validate the virtual ListItem ancestor.
+    if word == 13u32 { return node.role.raw().to_u64() + 1u64 }
+    if word == 14u32 { return node.pos_in_set }
+    if word == 15u32 { return node.set_size }
+    if word == 16u32 { return node.flags.to_u64() }
     let .Some(sem) = node.composite else {
         if word == 0u32 && node.role == .Label { return 11u64 }
         return 0u64
