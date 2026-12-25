@@ -401,3 +401,87 @@ test "instant default and non-opted-in rows retain the existing snap behavior" {
     plain.commit(1u64, rows(1u64), mut plain_shell, ui.OutlineText {})?
     assert plain.rect_of(a) == .Some(plain_target) && !plain.wants_frame_now()
 }
+
+fn focus_rows(mode: u64) -> Vec<vein_ui_engine.Group> {
+    let group = vein_ui_engine.Group { key: "content", rows: [
+        vein_ui_engine.Row { key: "a", label: "Alpha", action: 11u64 },
+        vein_ui_engine.Row { key: "c", label: "Disabled", action: 33u64, enabled: false }
+    ] }
+    if mode != 2u64 {
+        group.rows.push(vein_ui_engine.Row { key: "b", label: "Beta", action: 22u64, enabled: mode != 1u64 })
+    }
+    [move group]
+}
+
+test "keyboard traversal skips disabled controls and live admission rejects newly disabled actions" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let c = ui.key("content").child("c")
+    scene.commit(0u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    assert scene.control(c) is .None && scene.rect_of(c) is .Some(_)
+    assert scene.label(c) == "Disabled, button, dimmed"
+    scene.input(.Key { key: .Tab })
+    assert scene.focused() == a
+    scene.input(.Key { key: .Tab })
+    assert scene.focused() == b
+    scene.input(.Key { key: .Tab })
+    assert scene.focused() == a
+    scene.input(.Key { key: .Tab, mods: ui.Mods { shift: true } })
+    assert scene.focused() == b
+    scene.input(.Key { key: .Enter })
+    assert scene.take_action() == .Some(22u64)
+    let .Some(saved) = scene.control(b) else { assert false; return }
+    scene.commit(1u64, focus_rows(1u64), mut shell, ui.OutlineText {})?
+    assert scene.control(b) is .None && scene.rect_of(b) is .Some(_)
+    assert scene.label(b) == "Beta, button, dimmed"
+    scene.dispatch(saved)
+    scene.input(.Key { key: .Enter })
+    assert scene.take_action() is .None
+    scene.input(.Focus { id: b })
+    assert scene.focused() != b
+    scene.input(.Key { key: .Tab })
+    assert scene.focused() == a
+    confirm(mut scene, 2u64)
+    assert scene.control(b) is .None && scene.control(c) is .None
+    scene.input(.Key { key: .Enter })
+    assert scene.take_action() == .Some(11u64)
+}
+
+test "focus restoration requires the same live owner in the current confirmed route" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    let other = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move other)
+    let other_shell = ui.FakeShell {}
+    let b = ui.key("content").child("b")
+    scene.commit(0u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let .Some(saved) = scene.control(b) else { assert false; return }
+    scene.commit(1u64, focus_rows(1u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 2u64)
+    assert !scene.restore_focus(saved)
+    scene.commit(2u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
+    assert !scene.restore_focus(saved)
+    confirm(mut scene, 3u64)
+    assert scene.restore_focus(saved) && scene.focused() == b
+    scene.commit(3u64, focus_rows(2u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 4u64)
+    assert !scene.restore_focus(saved)
+    scene.commit(4u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 5u64)
+    let .Some(replacement) = scene.control(b) else { assert false; return }
+    assert replacement.target.owner.gen != saved.target.owner.gen
+    let a = ui.key("content").child("a")
+    scene.input(.Focus { id: a })
+    assert !scene.restore_focus(saved) && scene.focused() == a
+    assert scene.restore_focus(replacement) && scene.focused() == b
+
+    other.commit(0u64, focus_rows(0u64), mut other_shell, ui.OutlineText {})?
+    confirm(mut other, 1u64)
+    assert !other.restore_focus(replacement) && other.focused().is_none()
+}

@@ -1,0 +1,82 @@
+Evidence directory: <isolated-stage>
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+ok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0
+query-v2 test scope=reaching
+vein_identity_replay.Permit cannot clone into another owner (depth 0, Direct) unprepared
+refused vein_identity_replay.Permit cannot clone into another owner: [access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (vein_identity_replay:vein_identity_replay.Permit cannot clone into another owner) at fixtures/identity/identity_tests.blood:7:18 (expr 18)
+ --> fixtures/identity/identity_tests.blood:7:18
+  |
+7 |     let copied = p.clone()
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+query-v2 test scope=reaching
+vein_identity_replay.Permit cannot become Copy (depth 0, Direct) unprepared
+refused vein_identity_replay.Permit cannot become Copy: [contract] rejected invalid_copy: field `value` holds a type not declared `@derive(Copy)`, which never copies: drop `Copy` from the type's `@derive(...)`, or change the field (CopiedPermit) (in fixtures/identity/identity_tests.blood:2:1)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+query-v2 test scope=reaching
+vein_identity_replay.Permit must be consumed (depth 0, Direct) unprepared
+refused vein_identity_replay.Permit must be consumed: [access] rejected linear_not_consumed: linear value `p` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (vein_identity_replay:vein_identity_replay.Permit must be consumed) at fixtures/identity/identity_tests.blood:5:13 (expr 10)
+ --> fixtures/identity/identity_tests.blood:5:13
+  |
+5 |     let p = t.prepare(0u64, [])?
+  hint: consume `p` on every exit path (e.g. `close(move p)` or return it)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+query-v2 test scope=reaching
+vein_identity_replay.Tree cannot clone into another owner (depth 0, Direct) unprepared
+refused vein_identity_replay.Tree cannot clone into another owner: [access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (vein_identity_replay:vein_identity_replay.Tree cannot clone into another owner) at fixtures/identity/identity_tests.blood:5:18 (expr 9)
+ --> fixtures/identity/identity_tests.blood:5:18
+  |
+5 |     let copied = t.clone()
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+query-v2 test scope=reaching
+vein_identity_replay.Tree cannot become Copy (depth 0, Direct) unprepared
+refused vein_identity_replay.Tree cannot become Copy: [contract] rejected invalid_copy: field `value` holds a type not declared `@derive(Copy)`, which never copies: drop `Copy` from the type's `@derive(...)`, or change the field (CopiedTree) (in fixtures/identity/identity_tests.blood:2:1)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+query-v2 test scope=reaching
+vein_identity_replay.Tree must close (depth 0, Direct) unprepared
+refused vein_identity_replay.Tree must close: [access] rejected linear_not_consumed: linear value `t` must be consumed before scope exit (vein_identity_replay:vein_identity_replay.Tree must close) at fixtures/identity/identity_tests.blood:4:12 (expr 7)
+ --> fixtures/identity/identity_tests.blood:4:12
+  |
+4 |     assert t.revision() == 0u64
+ at fixtures/identity/identity_tests.blood:3:13 (expr 1): `t` bound here
+ --> fixtures/identity/identity_tests.blood:3:13
+  |
+3 |     let t = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+  hint: consume `t` on every exit path (e.g. `close(move t)` or return it)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2
+3141d4d3ec054f2c05e031ec1fcb20032c3de2e85edb019714584123faadffd2  engine/package.blood
+86e1a1164936f1f1ea165513740b1068e8581ee00fcce0a48163f8f640fe2a69  engine/identity.blood
+373a76a55a494d2867cec92df9aaa0a417f646ec50921ebfe9313fa5395b9dd3  fixtures/identity/package.blood
+49062ac1d1443aa8a8e73c9ecff5c14b2bf6d898811c0d3590cca2060a73023d  fixtures/identity/identity_tests.blood
+7f0832725a339bc7368bb25f742c763e1d17f3c7874207ae1ab1dc2e46041b7c  fixtures/identity/negative/permit-clone.blood.txt
+302c6ed9b3be7a1730f3941730239f8a9d0b07f2cb1384ee67fd3d5738cdf3f8  fixtures/identity/negative/permit-copy.blood.txt
+cec5c261704652f9b64139f47a38070ea7f4ae6c67e5125174128c1679bc9e03  fixtures/identity/negative/permit-uncanceled.blood.txt
+3b784a6bffafe0da08cfa5e83f1a0b4d9b73ed6bf6edf412507e39b30eb8e01f  fixtures/identity/negative/tree-clone.blood.txt
+0fa08504c64570374e052eba4147371143d0f3fb0306d0e57ab6698171eb1eb5  fixtures/identity/negative/tree-copy.blood.txt
+d3b6cbb24c7fef86020bcd30009b00ab13b32d0e05c73ffc9445198783750a52  fixtures/identity/negative/tree-unclosed.blood.txt
+engine/package.blood: OK
+engine/identity.blood: OK
+fixtures/identity/package.blood: OK
+fixtures/identity/identity_tests.blood: OK
+fixtures/identity/negative/permit-clone.blood.txt: OK
+fixtures/identity/negative/permit-copy.blood.txt: OK
+fixtures/identity/negative/permit-uncanceled.blood.txt: OK
+fixtures/identity/negative/tree-clone.blood.txt: OK
+fixtures/identity/negative/tree-copy.blood.txt: OK
+fixtures/identity/negative/tree-unclosed.blood.txt: OK
