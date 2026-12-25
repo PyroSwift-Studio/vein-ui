@@ -3,8 +3,14 @@
 set -euo pipefail
 die() { printf "BLOCKED: %s\n" "$*" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
-[[ $# == 1 || ($# == 2 && $2 == --vein-tree) ]] || { echo "usage: $0 <Blood-v0.0.22-directory> [--vein-tree]" >&2; exit 2; }
+[[ $# == 1 || ($# == 2 && ($2 == --vein-tree || $2 == --vein-tree-full)) ]] || { echo "usage: $0 <Blood-v0.0.22-directory> [--vein-tree|--vein-tree-full]" >&2; exit 2; }
 mode=${2:-upstream}
+if [[ "$mode" == --vein-tree-full ]]; then
+    [[ ${WEB_PREVIEW_BUILD_ONLY:-0} != 1 ]] || die "full browser gate cannot skip browser proof"
+    mode=--vein-tree
+    export WEB_PREVIEW_PARITY=1 WEB_PREVIEW_ROUTING=1
+    export WEB_PREVIEW_ENVIRONMENT=1 WEB_PREVIEW_ASSETS=1
+fi
 entry=preview
 if [[ "$mode" == --vein-tree ]]; then entry=vein_ui_engine; fi
 pin=$(cd "$1" && pwd)
