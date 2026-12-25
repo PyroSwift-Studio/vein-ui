@@ -1,0 +1,318 @@
+namespace vein_constraint_flow
+
+fn approx(a: f32, b: f32) -> bool { (a - b < 0.01) && (b - a < 0.01) }
+
+test "weighted grow redistributes after a max bound" {
+    let v = ui.View.new<u64>(8, 300.0, 160.0)
+    let row = v.open_row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    v.rect("a", ui.Box.fixed(50.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { grow: 1.0, bounds: ui.LayoutOptions { max_w: 6400 } })
+    v.rect("b", ui.Box.fixed(50.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { grow: 2.0 })
+    v.end(move row)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 300.0, 160.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 100.0)
+    assert approx(laid.target[2].w, 190.0)
+    assert approx(laid.target[2].x, 110.0)
+}
+
+test "negative room is shared by basis-weighted shrink and minimums freeze" {
+    let v = ui.View.new<u64>(8, 150.0, 160.0)
+    let row = v.open_row("toolbar", ui.Box { w: .Fill, h: .Hug })
+    v.rect("a", ui.Box.fixed(100.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { shrink: 1.0, bounds: ui.LayoutOptions { min_w: 4480 } })
+    v.rect("b", ui.Box.fixed(200.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { shrink: 1.0 })
+    v.end(move row)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 150.0, 160.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 70.0)
+    assert approx(laid.target[2].w, 80.0)
+}
+
+test "wrapped row uses real line heights and cross gap" {
+    let v = ui.View.new<u64>(8, 170.0, 160.0)
+    let root = v.open_col("panel", ui.Box {})
+    let row = v.open_row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    v.rect("a", ui.Box.fixed(80.0, 20.0))
+    v.rect("b", ui.Box.fixed(80.0, 30.0))
+    v.rect("c", ui.Box.fixed(80.0, 15.0))
+    v.end(move row)
+    assert v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { wrap: .Wrap }, cross_gap: .Some(5.0) })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 170.0, 160.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].h, 50.0)
+    assert approx(laid.target[2].y, 0.0)
+    assert approx(laid.target[3].x, 90.0)
+    assert approx(laid.target[4].x, 0.0)
+    assert approx(laid.target[4].y, 35.0)
+    ui.engine.place(v.decl, 169.0, 160.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].h, 75.0)
+    assert approx(laid.target[4].y, 60.0)
+}
+
+test "percent consumes parent content width not viewport and aspect drives hug height" {
+    let v = ui.View.new<u64>(8, 320.0, 200.0)
+    let root = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(20.0, 0.0) })
+    let panel = v.open_col("half", ui.Box.hug())
+    v.rect("quarter", ui.Box.hug())
+    assert v.flow_options(ui.FlowOptions { percent_w: .Some(0.5), bounds: ui.LayoutOptions { aspect_num: 7, aspect_den: 3 } })
+    v.end(move panel)
+    assert v.flow_options(ui.FlowOptions { percent_w: .Some(0.5) })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 320.0, 200.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 140.0)
+    assert approx(laid.target[2].w, 70.0)
+    assert approx(laid.target[2].h, 30.0)
+}
+
+test "percentage on a hug parent is intrinsic fallback rather than viewport" {
+    let v = ui.View.new<u64>(8, 320.0, 200.0)
+    let root = v.open_col("root", ui.Box.fill())
+    let panel = v.open_col("panel", ui.Box.hug())
+    v.rect("content", ui.Box.fixed(40.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { percent_w: .Some(0.5) })
+    v.end(move panel)
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 320.0, 200.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 40.0)
+    assert approx(laid.target[2].w, 40.0)
+}
+
+test "explicit zero maximum and invalid option are distinct from unspecified" {
+    let v = ui.View.new<u64>(8, 100.0, 100.0)
+    let root = v.open_row("r", ui.Box {})
+    v.rect("a", ui.Box.fixed(30.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { max_w: 0 } })
+    assert !v.flow_options(ui.FlowOptions { grow: -1.0 })
+    assert !v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { min_w: 3, max_w: 0 } })
+    assert !v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { aspect_num: 16, aspect_den: 0 } })
+    v.rect("b", ui.Box.fixed(30.0, 20.0))
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 100.0, 100.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 0.0)
+    assert approx(laid.target[2].w, 30.0)
+}
+
+test "wrapping uses assigned text width for CJK emoji and mixed direction" {
+    let v = ui.View.new<u64>(8, 70.0, 200.0)
+    let root = v.open_col("r", ui.Box.fill())
+    let row = v.open_row("toolbar", ui.Box {})
+    v.text("label", "中文🙂 hello שלום", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { basis: .Some(70.0), shrink: 1.0 })
+    v.rect("other", ui.Box.fixed(70.0, 15.0))
+    v.end(move row)
+    assert v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { wrap: .Wrap }, cross_gap: .Some(2.0) })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 70.0, 200.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[2].w, 70.0)
+    assert laid.target[2].h > 16.0
+    assert approx(laid.target[3].y, laid.target[2].h + 2.0)
+    assert laid.probes[2] == 2u8
+}
+
+test "min max and fit intrinsic widths differ under narrow constraints" {
+    let v = ui.View.new<u64>(8, 35.0, 200.0)
+    let root = v.open_col("r", ui.Box.fill())
+    v.text("min", "aa bbbb", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { intrinsic_w: .MinContent })
+    v.text("max", "aa bbbb", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { intrinsic_w: .MaxContent })
+    v.text("fit", "aa bbbb", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { intrinsic_w: .FitContent })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 35.0, 200.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].w, 28.0)
+    assert approx(laid.target[2].w, 49.0)
+    assert approx(laid.target[3].w, 35.0)
+    ui.engine.place(v.decl, 20.0, 200.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[3].w, 28.0)
+}
+
+test "weighted column resolves height from its definite parent" {
+    let v = ui.View.new<u64>(8, 150.0, 300.0)
+    let root = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0 })
+    v.rect("a", ui.Box.fixed(50.0, 50.0))
+    assert v.flow_options(ui.FlowOptions { grow: 1.0, bounds: ui.LayoutOptions { max_h: 6400 } })
+    v.rect("b", ui.Box.fixed(50.0, 50.0))
+    assert v.flow_options(ui.FlowOptions { grow: 2.0 })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 150.0, 300.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].h, 100.0)
+    assert approx(laid.target[2].h, 190.0)
+    assert approx(laid.target[2].y, 110.0)
+}
+
+test "column percentage height uses content not outer extent" {
+    let v = ui.View.new<u64>(8, 150.0, 240.0)
+    let root = v.open_col("panel", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 20.0) })
+    v.rect("half", ui.Box.hug())
+    assert v.flow_options(ui.FlowOptions { percent_h: .Some(0.5) })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 150.0, 240.0, ui.OutlineText {}, mut laid)
+    assert approx(laid.target[1].h, 100.0)
+    assert approx(laid.target[1].y, 20.0)
+}
+
+test "Vein commits weighted nested geometry and rejects invalid flow without replacing receipt" {
+    let scene = vein_ui_engine.Tree.open(16, 300.0, 160.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    let nodes: Vec<vein_ui_engine.Node> = [vein_ui_engine.Node { key: "r", kind: .Row, layout: ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, children: [
+        vein_ui_engine.Node { key: "a", kind: .Button { label: "a", action: 1u64 }, layout: ui.Box.fixed(50.0, 20.0), flow: .Some(ui.FlowOptions { grow: 1.0, bounds: ui.LayoutOptions { max_w: 6400 } }) },
+        vein_ui_engine.Node { key: "b", kind: .Button { label: "b", action: 2u64 }, layout: ui.Box.fixed(50.0, 20.0), flow: .Some(ui.FlowOptions { grow: 2.0 }) }
+    ] }]
+    scene.commit_nodes(0u64, move nodes, mut shell, ui.OutlineText {})?
+    let a = vein_ui_engine.node_id("r", "a")
+    let b = vein_ui_engine.node_id("r", "b")
+    let .Some(ra) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb) = scene.rect_of(b) else { assert false; return }
+    assert approx(ra.w, 100.0)
+    assert approx(rb.w, 190.0)
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence: 1u64 }
+    assert scene.submit_present(rec) && scene.confirm_present(rec, .Displayed)
+    let old_pick = scene.control(a)
+    let old_prepared = scene.prepared_stamp()
+    let before = shell
+    let bad: Vec<vein_ui_engine.Node> = [vein_ui_engine.Node { key: "r", kind: .Rect, flow: .Some(ui.FlowOptions { bounds: ui.LayoutOptions { aspect_num: 1, aspect_den: 0 } }) }]
+    let rejected = try {
+        scene.commit_nodes(1u64, move bad, mut shell, ui.OutlineText {})?
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert rejected && scene.revision() == 1u64
+    assert scene.prepared_stamp() == old_prepared
+    assert scene.rect_of(a) == .Some(ra) && scene.control(a) == old_pick
+    assert shell.presented == before.presented && shell.quads == before.quads && shell.hits == before.hits
+}
+
+@budget(max_heap_allocs: 0)
+fn warm_flow(v: ui.View<u64>, mut laid: ui.engine.Laid) {
+    for i in 0u64..16u64 {
+        ui.engine.place(v.decl, 170.0 + i.to_f32(), 160.0, ui.OutlineText {}, mut laid)
+    }
+}
+
+test "opt-in scratch preserves zero allocation on warm relayout" {
+    let v = ui.View.new<u64>(8, 170.0, 160.0)
+    let root = v.open_col("r", ui.Box.fill())
+    let row = v.open_row("row", ui.Box { w: .Fill, gap: 10.0 })
+    v.text("text", "aa bbbb", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { intrinsic_w: .FitContent, grow: 1.0, shrink: 1.0 })
+    v.rect("b", ui.Box.fixed(80.0, 20.0))
+    v.end(move row)
+    assert v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { wrap: .Wrap } })
+    v.end(move root)
+    let laid = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 170.0, 160.0, ui.OutlineText {}, mut laid)
+    warm_flow(v, mut laid)
+}
+
+test "impossible minima preserve explicit overflow and finite geometry" {
+    let v = ui.View.new<u64>(8, 150.0, 160.0)
+    let root = v.open_row("r", ui.Box {})
+    v.rect("a", ui.Box.fixed(100.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { shrink: 1.0, bounds: ui.LayoutOptions { min_w: 5760 } })
+    v.rect("b", ui.Box.fixed(200.0, 20.0))
+    assert v.flow_options(ui.FlowOptions { shrink: 1.0, bounds: ui.LayoutOptions { min_w: 5760 } })
+    assert !v.flow_options(ui.FlowOptions { grow: std.f32.NAN })
+    assert !v.flow_options(ui.FlowOptions { percent_h: .Some(std.f32.INFINITY) })
+    v.end(move root)
+    let l = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 150.0, 160.0, ui.OutlineText {}, mut l)
+    assert approx(l.target[1].w, 90.0) && approx(l.target[2].w, 90.0)
+    assert approx(l.target[2].x + l.target[2].w, 180.0)
+}
+
+fn memo_draw(mut v: ui.View<u64>) {
+    v.begin()
+    let root = v.open_row("r", ui.Box {})
+    if v.begin_memo("m", 1u64) is .Some(g) {
+        v.rect("a", ui.Box.fixed(50.0, 20.0))
+        assert v.flow_options(ui.FlowOptions { grow: 1.0 })
+        v.rect("b", ui.Box.fixed(50.0, 20.0))
+        assert v.flow_options(ui.FlowOptions { grow: 1.0 })
+        v.end_memo(move g)
+    }
+    v.end(move root)
+}
+
+test "legacy memo cannot silently strip an opt-in flow declaration" {
+    let v = ui.View.new<u64>(8, 300.0, 160.0)
+    let l = ui.engine.Laid.new(8)
+    for _ in 0..3u64 {
+        memo_draw(mut v)
+        ui.engine.place(v.decl, 300.0, 160.0, ui.OutlineText {}, mut l)
+        assert approx(l.target[1].w, 150.0) && approx(l.target[2].w, 150.0)
+    }
+}
+
+test "wrapped baseline rows use first line ascent and descent independently" {
+    let v = ui.View.new<u64>(8, 150.0, 160.0)
+    let root = v.open_col("root", ui.Box.fill())
+    let row = v.open_row("r", ui.Box { w: .Fill, gap: 10.0, align: .Baseline })
+    let large = v.style(ui.Style { font: ui.Font.sized(26.0, ui.FACE_REGULAR) })
+    v.text("a", "a", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { basis: .Some(70.0) })
+    v.text("b", "b", large)
+    assert v.flow_options(ui.FlowOptions { basis: .Some(70.0) })
+    v.text("c", "c", ui.StyleId.none())
+    assert v.flow_options(ui.FlowOptions { basis: .Some(70.0) })
+    v.end(move row)
+    assert v.flow_options(ui.FlowOptions { bounds: ui.LayoutOptions { wrap: .Wrap }, cross_gap: .Some(5.0) })
+    v.end(move root)
+    let l = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 150.0, 160.0, ui.OutlineText {}, mut l)
+    assert approx(l.target[2].y + 12.0, l.target[3].y + 24.0)
+    assert approx(l.target[4].y, 37.0)
+    assert approx(l.target[1].h, 53.0)
+}
+
+fn flexible_plan(swapped: bool) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node { key: "a", kind: .Button { label: "A", action: 10u64 }, layout: ui.Box.fixed(80.0, 20.0), flow: .Some(ui.FlowOptions { grow: 1.0 }) }
+    let b = vein_ui_engine.Node { key: "b", kind: .Button { label: "B", action: 20u64 }, layout: ui.Box.fixed(80.0, 30.0), flow: .Some(ui.FlowOptions { grow: 1.0 }) }
+    [vein_ui_engine.Node { key: "toolbar", kind: .Row, layout: ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, flow: .Some(ui.FlowOptions { bounds: ui.LayoutOptions { wrap: .Wrap }, cross_gap: .Some(5.0) }), children: if swapped { [move b, move a] } else { [move a, move b] } }]
+}
+
+fn confirm(mut scene: vein_ui_engine.Tree, fence: u64) {
+    let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
+    let receipt = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert scene.submit_present(receipt) && scene.confirm_present(receipt, .Displayed)
+}
+
+test "Vein wraps at resized viewport and preserves keyed owner through reorder" {
+    let scene = vein_ui_engine.Tree.open(16, 170.0, 160.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.commit_nodes(0u64, flexible_plan(false), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = vein_ui_engine.node_id("toolbar", "a")
+    let b = vein_ui_engine.node_id("toolbar", "b")
+    let .Some(old) = scene.control(a) else { assert false; return }
+    let .Some(before) = scene.rect_of(b) else { assert false; return }
+    assert approx(before.x, 90.0)
+    scene.input(.Resize { width: 169.0, height: 160.0 })
+    let _ = scene.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut scene, 2u64)
+    let .Some(after) = scene.rect_of(b) else { assert false; return }
+    assert approx(after.x, 0.0) && approx(after.y, 25.0)
+    scene.commit_nodes(1u64, flexible_plan(true), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 3u64)
+    let .Some(reordered) = scene.rect_of(a) else { assert false; return }
+    let .Some(live) = scene.control(a) else { assert false; return }
+    assert approx(reordered.y, 35.0)
+    assert live.target.owner == old.target.owner
+    scene.dispatch(old)
+    assert scene.take_action() is .None
+    scene.dispatch(live)
+    assert scene.take_action() == .Some(10u64)
+}
