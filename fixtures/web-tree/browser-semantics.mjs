@@ -103,10 +103,14 @@ export async function checkSemantics({cdp,evaluate,until,url,lane,target}) {
   result.push('retired stale DOM owner refused, modal background gone, exact restore')
   // A stale same-task fractional CSS geometry change cannot activate the
   // still-connected old semantic target. The next legitimate frame refreshes.
+  const priorGeometry=await evaluate("document.querySelector('#counter').textContent")
   await evaluate(`(()=>{const s=document.querySelector('#surface');window.oldWidth=s.style.width;s.style.width=(s.getBoundingClientRect().width-.25)+'px';(${dom('Second')}).click()})()`)
   assert.equal(await evaluate(dom('First')+".getAttribute('aria-selected')"),'true')
+  await until(()=>evaluate(`document.querySelector('#counter').textContent!==${JSON.stringify(priorGeometry)}`),'fractional resize composed')
   await idle()
+  const narrowGeometry=await evaluate("document.querySelector('#counter').textContent")
   await evaluate("document.querySelector('#surface').style.width=window.oldWidth")
+  await until(()=>evaluate(`document.querySelector('#counter').textContent!==${JSON.stringify(narrowGeometry)}`),'restored geometry composed')
   await idle()
   // The semantic group ownership is a real DOM relation, not a CSS label.
   // Tampering with it must refuse the target until the next valid projection.
@@ -115,6 +119,36 @@ export async function checkSemantics({cdp,evaluate,until,url,lane,target}) {
   assert.equal(await evaluate(dom('First')+".getAttribute('aria-selected')"),'true')
   await button('Basic') // valid other owner produces a fresh semantic sync
   assert.equal(await evaluate("document.querySelector('[role=listbox]').getAttribute('aria-owns').includes('malformed')"),false)
+  // A group can retain the exact aria-owns string even when a referenced
+  // sibling is removed. Refuse that incomplete connected graph.
+  const beforeSibling=await evaluate('window.semanticWitness.length')
+  await evaluate(`(()=>{const group=document.querySelector('[role=listbox]');window.oldOwns=group.getAttribute('aria-owns');(${dom('Disabled option')}).remove();window.assertSibling=group.getAttribute('aria-owns')===window.oldOwns;(${dom('Second')}).click()})()`)
+  assert.equal(await evaluate('window.assertSibling'),true)
+  const afterSibling=await evaluate('window.semanticWitness.length')
+  assert.equal(afterSibling,beforeSibling)
+  assert.equal(await evaluate(dom('First')+".getAttribute('aria-selected')"),'true')
+  await button('Basic') // independent graph resynchronizes owned nodes
+  assert.ok(await evaluate(dom('Disabled option')+'?.isConnected'))
+  await button('Second')
+  assert.equal(await evaluate(dom('Second')+".getAttribute('aria-selected')"),'true')
+  await button('First')
+  // A slider remains physically connected after its separate tabpanel is
+  // detached; keyboard authority must still reject the missing ancestor.
+  await focus('Amount')
+  const beforeParent=await evaluate('window.semanticWitness.length')
+  await evaluate("document.querySelector('[role=tabpanel]').remove()")
+  await key('ArrowRight',39)
+  const afterParent=await evaluate('window.semanticWitness.length')
+  assert.equal(afterParent,beforeParent)
+  assert.equal(await evaluate(dom('Amount')+".getAttribute('aria-valuenow')"),'0')
+  await button('Retire choice') // independent plain-button route refreshes
+  await button('Restore choice')
+  assert.ok(await evaluate("document.querySelector('[role=tabpanel]')?.isConnected"))
+  await focus('Amount')
+  await key('ArrowRight',39)
+  assert.equal(await evaluate(dom('Amount')+".getAttribute('aria-valuenow')"),'2')
+  result.push('removed group sibling and removed tabpanel deny semantic actions until a fresh connected projection')
+  const recoveredWitness=await evaluate('window.semanticWitness.slice('+beforeSibling+')')
   const secondTab=await cdp('Target.createTarget',{url:'about:blank',background:false})
   await cdp('Target.activateTarget',{targetId:secondTab.targetId})
   try {
@@ -131,5 +165,5 @@ export async function checkSemantics({cdp,evaluate,until,url,lane,target}) {
   assert.equal(status,'Vein / Blood Wasm / '+(lane==='semantics-gpu'?'WebGPU':'Canvas 2D'))
   await evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:false}))")
   assert.equal(await evaluate("document.querySelectorAll('#access button,#access [data-semantic-aux]').length"),0)
-  console.log(JSON.stringify({lane,status,adapter,result,actionWitness:witness.filter(([mod])=>mod===1||mod>=4),physicalScreenReader:false}))
+  console.log(JSON.stringify({lane,status,adapter,result,actionWitness:witness.filter(([mod])=>mod===1||mod>=4),membershipWitness:{siblingBefore:beforeSibling,siblingAfter:afterSibling,parentBefore:beforeParent,parentAfter:afterParent,recovered:recoveredWitness},physicalScreenReader:false}))
 }

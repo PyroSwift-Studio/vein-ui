@@ -122,7 +122,7 @@
    const {rect:bounds,width,height}=measureViewport(surface), rect=n.getBoundingClientRect()
    if (!(width>0 && height>0)) return false
    const sx=width/bounds.width, sy=height/bounds.height
-@@ -329,10 +340,44 @@
+@@ -329,10 +340,63 @@
  // The DOM is a keyboard and accessibility surface split between base (`#access`) and overlay
  // (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
  // controls cross in the middle of a spring.
@@ -144,31 +144,50 @@
 +  let projected = new Map(), projectedExtras=new Map(), members=new Map()
 +  function currentComposite(c,n) {
 +    if(!c.semantic)return true
-+    const sem=c.semantic, host=c.overlay?accessOverlay:access
-+    if(n.id!==domId(c.id))return false
-+    const live=(id)=>{
-+      const a=nodes.get(id)??extras.get(id)
-+      return a&&a.id===domId(id)&&a.isConnected&&a.parentNode===host?a:null
++    const host=c.overlay?accessOverlay:access
++    if(!host||host.inert||host.getAttribute('aria-hidden')==='true'||n.id!==domId(c.id))return false
++    const seen=new Set()
++    // Validate the exact connected relationship graph, not just ID ref strings.
++    // Cycles are ordinary (group owns option, option's parent is group;
++    // tab controls panel, panel is labelled by tab), so visit each owner once.
++    function visit(id) {
++      if(seen.has(id))return true
++      const element=nodes.get(id)??extras.get(id), control=projected.get(id)
++      const meta=control?.semantic??projectedExtras.get(id)
++      if(!element||element.id!==domId(id)||document.getElementById(element.id)!==element||
++         !element.isConnected||element.parentNode!==host||element.hidden||element.inert||
++         element.getAttribute('aria-hidden')==='true')return false
++      const style=getComputedStyle(element)
++      if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse')return false
++      if(control&&!matchesControl(control,element,access,accessOverlay))return false
++      if(!meta)return !!control
++      if(meta.overlay!==c.overlay)return false
++      seen.add(id)
++      if(!control) {
++        if(!element.dataset.semanticAux)return false
++        if(meta.role===11) {
++          if(element.tagName!=='SPAN'||element.hasAttribute('role')||element.hasAttribute('aria-label')||element.textContent!==meta.label)return false
++        } else {
++          const role=['','listbox','','tablist','','tabpanel'][meta.role]
++          const children=members.get(id)??[]
++          if(!role||element.role!==role||element.ariaLabel!==meta.label||
++             element.getAttribute('aria-owns')!==children.map(x=>domId(x.id)).join(' ')||
++             !children.every(child=>visit(child.id)))return false
++        }
++      }
++      for(const [key,ref] of [['aria-labelledby',meta.labelledby],['aria-describedby',meta.description],['aria-controls',meta.controls],['aria-activedescendant',meta.active]]) {
++        if(ref ? element.getAttribute(key)!==domId(ref)||!visit(ref) : element.hasAttribute(key))return false
++      }
++      if(projectedExtras.has(meta.parent)&&!visit(meta.parent))return false
++      return true
 +    }
-+    for(const [key,id] of [['aria-labelledby',sem.labelledby],['aria-describedby',sem.description],['aria-controls',sem.controls]]) {
-+      if(id ? n.getAttribute(key)!==live(id)?.id : n.hasAttribute(key))return false
-+      const related=projectedExtras.get(id)
-+      if(related?.role===11&&live(id)?.textContent!==related.label)return false
-+      if(related?.role===5&&live(id)?.role!=='tabpanel')return false
-+    }
-+    if([2,4].includes(sem.role)){
-+      const group=live(sem.parent),meta=projectedExtras.get(sem.parent)
-+      if(!group||!meta||group.role!==(sem.role===2?'listbox':'tablist')||
-+         group.getAttribute('aria-owns')!==(members.get(sem.parent)??[]).map(x=>domId(x.id)).join(' ')||
-+         (meta.active&&group.getAttribute('aria-activedescendant')!==live(meta.active)?.id)||
-+         (meta.labelledby&&(group.getAttribute('aria-labelledby')!==live(meta.labelledby)?.id || (projectedExtras.get(meta.labelledby)?.role===11&&live(meta.labelledby)?.textContent!==projectedExtras.get(meta.labelledby).label))))return false
-+    }
-+    return true
++    return visit(c.id)
 +  }
++
    const pendingMoves = new Map()
    const pendingBlurDrops = new Map()
    const parked = new Set()
-@@ -360,7 +405,7 @@
+@@ -360,7 +424,7 @@
      if (document.visibilityState === 'hidden' || !canRoute()) return
      if (id !== 0n) {
        const c = projected.get(id), n=nodes.get(id)
@@ -177,7 +196,7 @@
      }
      return send(ev.access, kind, Number(id & 0xffffffffn), Number(id >> 32n))
    }
-@@ -531,7 +576,7 @@
+@@ -531,7 +595,7 @@
          commit(id, EDIT_OP.select, end, end, '', b.syncEditor.rev())
        }
      }
@@ -186,7 +205,7 @@
      nodes.set(id, b)
      return b
    }
-@@ -558,11 +603,17 @@
+@@ -558,11 +622,17 @@
        const raw = e.target.dataset.id
        const id = /^[a-f0-9]{16}$/.test(raw) ? BigInt('0x'+raw) : 0n
        const c = projected.get(id)
@@ -205,7 +224,7 @@
      const wasPointer = !!(getPointerMode && getPointerMode())
      if (isTextTarget(e.target)) {
        if (e.target.isComposing?.()) {
-@@ -618,6 +669,18 @@
+@@ -618,6 +688,18 @@
      try {
        lastFocus = nextFocus
        projected = new Map(frame.controls.map(c=>[c.id,c]))
@@ -224,7 +243,7 @@
        const pointerFocus = !!(pointerDown || frame.pointerFocus || (getPointerMode && getPointerMode()))
        setClass('blood-focus', !!frame.ring && !pointerFocus)
        if (pointerFocus) setClass('pointer-focus', true)
-@@ -655,7 +718,7 @@
+@@ -655,7 +737,7 @@
            b.style.padding=`${top}px ${right}px ${bottom}px ${left}px`
            b.dir = "auto"; b.syncEditor(c, frame)
          }
@@ -233,7 +252,7 @@
          if (isPlainButton && (c.flags & A11Y_FLAG.selectable)) b.ariaPressed = String(!!(c.flags & A11Y_FLAG.selected))
          else b.removeAttribute('aria-pressed')
          // Only emit aria-expanded="true" on plain buttons: the 6-bit A11Y_FLAG ABI has no EXPANDABLE
-@@ -671,13 +734,25 @@
+@@ -671,13 +753,25 @@
            const checked = isMixedSwitch ? 'mixed' : String(!!(c.flags & A11Y_FLAG.checked))
            if (b.role !== wantRole) b.role = wantRole
            if (b.ariaChecked !== checked) b.ariaChecked = checked
@@ -260,7 +279,7 @@
          const ref = host.children[idx] ?? null
          if (b.parentNode === host && (ref === b || b.nextSibling === ref)) {
            pendingMoves.delete(c.id)
-@@ -702,7 +777,21 @@
+@@ -702,7 +796,21 @@
          // DOM target. The next frame can create a fresh owner only.
          if (isInputElement(b)) { b.readOnly = true; b.cancelComposition?.(false) }
          dropNode(id, b)
@@ -282,7 +301,7 @@
        const activeStillComposing = !!(activeWasInAccess && active.isComposing?.())
        const wantModal = !!(frame.modal && accessOverlay)
        let modalJustOpened = false
-@@ -814,6 +903,8 @@
+@@ -814,6 +922,8 @@
      parked.clear()
      pendingMoves.clear()
      nodes.clear()
@@ -291,7 +310,7 @@
    }
    return sync
  }
-@@ -919,14 +1010,37 @@
+@@ -919,14 +1029,37 @@
          // Verify the semantic DOM actually committed the same raw button
          // geometry/identity, rather than merely assuming sync returned.
          const expected = [...frame.controls.filter(c=>!c.overlay), ...frame.controls.filter(c=>c.overlay)]
