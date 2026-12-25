@@ -1,0 +1,159 @@
+namespace vein_desktop_gate
+
+priv fn confirm_fake_receipt(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+test "frozen 10k workload and Mac ceilings reject regressions honestly without fudging" {
+    let c = MacGateCeilings {}
+    let sorted: Vec<u64> = [8_333_333u64, 12_000_000u64, 16_666_667u64, 25_000_000u64, 33_333_333u64]
+    assert percentile_u64(sorted, 50u64) == 16_666_667u64
+    assert percentile_u64(sorted, 95u64) == 33_333_333u64
+    assert count_over_ns(sorted, 16_700_000u64) == 2u64
+    assert count_over_ns(sorted, 33_333_333u64) == 0u64
+
+    // Honest partial pass: sync ping-pong exceeds 16.7ms while pipelined passes, and <7200s soak is partial.
+    let v_partial = evaluate_mac_gate(c, GateMetrics {
+        cold_p95_ns: 360_000_000u64
+        input_p95_ns: 30_000_000u64
+        idle_cpu_pct: 0.25
+        live_cpu_pct: 2.5
+        sync_dt_p95_ns: 25_000_000u64
+        pipelined_dt_p95_ns: 16_666_667u64
+        window_cycles_ok: 100u64
+        peak_rss_bytes: 110_000_000u64
+        leaked_leases: 0u64
+        leaked_gpu_textures: 0u64
+        soak_seconds: 15u64
+    })
+    assert !v_partial.sync_frame_target_ok
+    assert v_partial.pipelined_frame_target_ok
+    assert v_partial.core_mac_ok()
+    assert !v_partial.full_2h_soak_done
+
+    // Negative controls: any ceiling violation fails cleanly.
+    let v_bad_cycles = evaluate_mac_gate(c, GateMetrics {
+        cold_p95_ns: 360_000_000u64
+        input_p95_ns: 30_000_000u64
+        idle_cpu_pct: 0.25
+        live_cpu_pct: 2.5
+        sync_dt_p95_ns: 25_000_000u64
+        pipelined_dt_p95_ns: 16_666_667u64
+        window_cycles_ok: 99u64
+        peak_rss_bytes: 110_000_000u64
+        leaked_leases: 0u64
+        leaked_gpu_textures: 0u64
+        soak_seconds: 7200u64
+    })
+    assert !v_bad_cycles.cycles_ok && !v_bad_cycles.core_mac_ok() && v_bad_cycles.full_2h_soak_done
+
+    let v_bad_leak = evaluate_mac_gate(c, GateMetrics {
+        cold_p95_ns: 1_200_000_000u64
+        input_p95_ns: 110_000_000u64
+        idle_cpu_pct: 1.5
+        live_cpu_pct: 6.0
+        sync_dt_p95_ns: 25_000_000u64
+        pipelined_dt_p95_ns: 20_000_000u64
+        window_cycles_ok: 100u64
+        peak_rss_bytes: 600_000_000u64
+        leaked_leases: 1u64
+        leaked_gpu_textures: 0u64
+        soak_seconds: 15u64
+    })
+    assert !v_bad_leak.cold_ok && !v_bad_leak.input_ok && !v_bad_leak.idle_cpu_ok && !v_bad_leak.live_cpu_ok
+    assert !v_bad_leak.pipelined_frame_target_ok && !v_bad_leak.rss_ok && !v_bad_leak.leaks_ok && !v_bad_leak.core_mac_ok()
+}
+
+test "100 portable open/commit/present/interact/close cycles with 10k records and ResourcePool leak zero leases or nodes" {
+    let base = seeded_records(RECORD_COUNT)
+    assert base.len() == RECORD_COUNT
+    let chart0 = compute_chart(base, .None)
+    let total_alloc: u64 = 0u64
+    let total_reclaim: u64 = 0u64
+
+    for cycle in 0u64..WINDOW_CYCLES_TARGET {
+        let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+        defer vein_ui_engine.KeyedList.close(move l)
+        let t = vein_ui_engine.Tree.open(128u64, 400.0, 440.0)
+        defer vein_ui_engine.Tree.close(move t)
+        let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 8u64, cycle + 1u64, 1u64)
+        let shell = ui.FakeShell {}
+        let .Ok(lease) = pool.acquire(1u32, .Image, 64u32, 64u32) else {
+            assert false
+            return
+        }
+
+        l.commit_with(mut t, inspector_before_nodes("", .KeyAsc, .All, chart0, .None, 1u64, LIST_WIDTH, .Some(1u32)), [], mut shell, ui.OutlineText {})?
+        let stamp1 = confirm_fake_receipt(mut t, 1u64)
+        let .Ok(flight1) = pool.submit_frame(stamp1, 1u64, [lease]) else {
+            assert false
+            return
+        }
+        let rec1 = vein_ui_engine.FrameReceipt {
+            host_handle: 1u64
+            device_gen: cycle + 1u64
+            layer_gen: 1u64
+            stamp: stamp1
+            submit_serial: 1u64
+            status: .Confirmed { presented_ns: (cycle + 1u64) * 16_666_667u64 }
+        }
+        assert pool.settle_receipt(rec1) is .Ok(_)
+        let _ = flight1
+
+        // Scroll and select 1 record per cycle, verifying bounded realization and offscreen absence.
+        let sel = (cycle * 97u64) % RECORD_COUNT + 1u64
+        assert l.select(sel)
+        let _ = l.scroll_delta(28.0)
+        assert l.realized_count() <= 24u64
+        assert t.presented_geometry(vein_ui_engine.list_row_id(9999u64)) == .Err(.NotMounted)
+
+        let dead = pool.invalidate_for_recovery(0u64, 0u64, true)
+        assert dead.len() == 1u64
+        let st = pool.stats()
+        assert st.active_count == 0u64 && st.retired_pending_count == 0u64 && st.in_flight_count == 0u64
+        assert st.allocated_total == 1u64 && st.reclaimed_total == 1u64 && st.live_bytes_estimate == 0u64
+        total_alloc += st.allocated_total
+        total_reclaim += st.reclaimed_total
+    }
+
+    assert total_alloc == WINDOW_CYCLES_TARGET && total_reclaim == WINDOW_CYCLES_TARGET
+}
+
+test "frozen 10k chart bars and ui.canvas Ctx reuse stay within bounds without silent drops" {
+    let base = seeded_records(RECORD_COUNT)
+    let chart = compute_chart(base, .Some(77u64))
+    let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+    defer vein_ui_engine.KeyedList.close(move l)
+    let t = vein_ui_engine.Tree.open(128u64, 400.0, 440.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    l.commit_with(mut t, inspector_before_nodes("", .KeyAsc, .All, chart, .Some(77u64), 1u64, LIST_WIDTH, .None), [], mut shell, ui.OutlineText {})?
+    let _ = confirm_fake_receipt(mut t, 1u64)
+
+    for k in 0u64..CHART_BUCKETS {
+        let .Ok(g) = t.presented_geometry(chart_bar_id(k)) else { assert false; return }
+        let exp_h = expected_bar_height(chart.buckets[k], chart.max_count, 48.0)
+        assert (g.rect.h - exp_h).abs() < 0.05
+    }
+
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, LIST_WIDTH, 48.0), 0u64)
+    let a0 = std.perf.heap_allocs()
+    for f in 0u64..60u64 {
+        ctx.t_ns = f * 16_666_667u64
+        paint_chart_canvas(chart, mut ctx, LIST_WIDTH, 48.0)
+        assert ctx.len() == 18u64 && ctx.tri_len() == 32u64
+    }
+    assert std.perf.heap_allocs() == a0
+}

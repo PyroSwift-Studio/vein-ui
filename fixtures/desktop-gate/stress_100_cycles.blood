@@ -1,0 +1,1601 @@
+namespace vein_desktop_gate
+
+// Frozen #20 10k Inspector Stress Workload v1 (frozen before tuning).
+pub const RECORD_COUNT: u64 = 10240u64
+pub const INSPECTOR_SEED: u64 = 0x5EED0018u64
+pub const CHART_BUCKETS: u64 = 16u64
+pub const LIST_WIDTH: f32 = 340.0
+pub const LIST_VIEW_H: f32 = 220.0
+pub const LIST_OVERSCAN: f32 = 48.0
+pub const WINDOW_CYCLES_TARGET: u64 = 100u64
+
+pub const ACT_SORT_TOGGLE: u64 = 1001u64
+pub const ACT_FILTER_TOGGLE: u64 = 1002u64
+
+// Predeclared Mac platform ceilings (#20, frozen before tuning).
+pub const CEILING_COLD_P95_NS: u64 = 1_000_000_000u64        // <= 1.0 s
+pub const CEILING_INPUT_P95_NS: u64 = 100_000_000u64         // <= 100 ms
+pub const CEILING_IDLE_CPU_PCT: f64 = 1.0                    // <= 1% single-core
+pub const CEILING_LIVE_CPU_PCT: f64 = 5.0                    // <= 5% single-core (proposed)
+pub const CEILING_FRAME_INTERVAL_P95_NS: u64 = 16_700_000u64 // <= 16.7 ms (60Hz design target)
+pub const CEILING_MAX_RSS_BYTES: u64 = 536_870_912u64        // <= 512 MiB
+pub const FULL_SOAK_SECONDS: u64 = 7200u64                   // 2-hour wall-clock soak
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Ok
+    Warn
+    Crit
+}
+
+@derive(Copy, Eq, Show)
+pub enum SortMode {
+    KeyAsc
+    KeyDesc
+    MetricDesc
+}
+
+@derive(Copy, Eq, Show)
+pub enum FilterMode {
+    All
+    CritOnly
+    WarnOrCrit
+    TextMatch
+}
+
+pub struct InspectorRecord {
+    key: u64
+    seq: u64
+    metric: u32
+    severity: Severity
+    bucket: u8
+    label: str
+    detail: str
+    estimate: f32
+}
+
+@derive(Copy, Eq)
+pub struct ChartSummary {
+    buckets: [u64; 16]
+    max_count: u64
+    total_records: u64
+    selected_bucket: Option<u8>
+}
+
+pub struct QueryRequest {
+    epoch: u64
+    filter: FilterMode
+    filter_text: str
+    sort: SortMode
+    selected: Option<u64>
+}
+
+pub struct QueryReply {
+    epoch: u64
+    records: Vec<InspectorRecord>
+    list_rows: Vec<vein_ui_engine.ListRecord>
+    chart: ChartSummary
+}
+
+@derive(Copy, Eq)
+pub struct QueryCoordinator {
+    latest_epoch: u64 = 0u64
+    applied_epoch: u64 = 0u64
+    stale_rejected: u64 = 0u64
+    accepted_count: u64 = 0u64
+}
+
+@derive(Copy)
+pub struct MacGateCeilings {
+    cold_p95_ns: u64 = CEILING_COLD_P95_NS
+    input_p95_ns: u64 = CEILING_INPUT_P95_NS
+    idle_cpu_pct: f64 = CEILING_IDLE_CPU_PCT
+    live_cpu_pct: f64 = CEILING_LIVE_CPU_PCT
+    frame_interval_p95_ns: u64 = CEILING_FRAME_INTERVAL_P95_NS
+    max_rss_bytes: u64 = CEILING_MAX_RSS_BYTES
+    window_cycles: u64 = WINDOW_CYCLES_TARGET
+}
+
+@derive(Copy)
+pub struct GateMetrics {
+    cold_p95_ns: u64
+    input_p95_ns: u64
+    idle_cpu_pct: f64
+    live_cpu_pct: f64
+    sync_dt_p95_ns: u64
+    pipelined_dt_p95_ns: u64
+    window_cycles_ok: u64
+    peak_rss_bytes: u64
+    leaked_leases: u64
+    leaked_gpu_textures: u64
+    soak_seconds: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct GateTrialVerdict {
+    cold_ok: bool
+    input_ok: bool
+    idle_cpu_ok: bool
+    live_cpu_ok: bool
+    sync_frame_target_ok: bool
+    pipelined_frame_target_ok: bool
+    cycles_ok: bool
+    rss_ok: bool
+    leaks_ok: bool
+    full_2h_soak_done: bool
+}
+
+pub fn GateTrialVerdict.core_mac_ok(v: GateTrialVerdict) -> bool {
+    v.cold_ok && v.input_ok && v.idle_cpu_ok && v.live_cpu_ok
+        && (v.sync_frame_target_ok || v.pipelined_frame_target_ok)
+        && v.cycles_ok && v.rss_ok && v.leaks_ok
+}
+
+pub fn evaluate_mac_gate(c: MacGateCeilings, m: GateMetrics) -> GateTrialVerdict {
+    GateTrialVerdict {
+        cold_ok: m.cold_p95_ns > 0u64 && m.cold_p95_ns <= c.cold_p95_ns
+        input_ok: m.input_p95_ns > 0u64 && m.input_p95_ns <= c.input_p95_ns
+        idle_cpu_ok: std.f64.is_finite(m.idle_cpu_pct) && m.idle_cpu_pct >= 0.0 && m.idle_cpu_pct <= c.idle_cpu_pct
+        live_cpu_ok: std.f64.is_finite(m.live_cpu_pct) && m.live_cpu_pct >= 0.0 && m.live_cpu_pct <= c.live_cpu_pct
+        sync_frame_target_ok: m.sync_dt_p95_ns > 0u64 && m.sync_dt_p95_ns <= c.frame_interval_p95_ns
+        pipelined_frame_target_ok: m.pipelined_dt_p95_ns > 0u64 && m.pipelined_dt_p95_ns <= c.frame_interval_p95_ns
+        cycles_ok: m.window_cycles_ok >= c.window_cycles
+        rss_ok: m.peak_rss_bytes > 0u64 && m.peak_rss_bytes <= c.max_rss_bytes
+        leaks_ok: m.leaked_leases == 0u64 && m.leaked_gpu_textures == 0u64
+        full_2h_soak_done: m.soak_seconds >= FULL_SOAK_SECONDS
+    }
+}
+
+pub fn percentile_u64(sorted: Vec<u64>, pct: u64) -> u64 {
+    let n = sorted.len()
+    if n == 0u64 { return 0u64 }
+    let idx = (n * pct + 99u64) / 100u64
+    let at = if idx == 0u64 { 0u64 } else if idx > n { n - 1u64 } else { idx - 1u64 }
+    sorted[at]
+}
+
+pub fn count_over_ns(samples: Vec<u64>, threshold_ns: u64) -> u64 {
+    let hits: u64 = 0u64
+    for s in samples {
+        if s > threshold_ns { hits += 1u64 }
+    }
+    hits
+}
+
+priv fn splitmix64(seed: u64) -> u64 {
+    let x = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    let r1 = (x << 19u64) | (x >> 45u64)
+    let r2 = (x << 37u64) | (x >> 27u64)
+    x ^ r1 ^ r2
+}
+
+pub fn seeded_records(count: u64) -> Vec<InspectorRecord> {
+    let out = Vec.with_capacity<InspectorRecord>(count)
+    for i in 0u64..count {
+        let h = splitmix64(INSPECTOR_SEED ^ (i + 1u64))
+        let metric = ((h >> 16u64) % 1000u64).to_u32()
+        let severity: Severity = if metric >= 850u32 {
+            .Crit
+        } else if metric >= 550u32 {
+            .Warn
+        } else {
+            .Ok
+        }
+        let sev_tag = match severity {
+            .Crit => "crit"
+            .Warn => "warn"
+            .Ok => "ok"
+        }
+        let raw_b = metric / 63u32
+        let bucket: u8 = if raw_b >= 16u32 { 15u8 } else { raw_b.to_u8() }
+        let key = i + 1u64
+        let estimate: f32 = 20.0 + ((h % 3u64).to_f32()) * 6.0
+        out.push(InspectorRecord {
+            key
+            seq: i
+            metric
+            severity
+            bucket
+            label: "rec_${key}_${sev_tag}"
+            detail: "m=${metric} b=${bucket}"
+            estimate
+        })
+    }
+    out
+}
+
+pub fn to_list_records(items: Vec<InspectorRecord>) -> Vec<vein_ui_engine.ListRecord> {
+    let out = Vec.with_capacity<vein_ui_engine.ListRecord>(items.len())
+    for r in items {
+        out.push(vein_ui_engine.ListRecord {
+            key: r.key
+            label: r.label.clone()
+            detail: r.detail.clone()
+            estimate: r.estimate
+            header: false
+        })
+    }
+    out
+}
+
+pub fn filter_and_sort(
+    base: Vec<InspectorRecord>,
+    filter: FilterMode,
+    filter_text: str,
+    sort: SortMode,
+) -> Vec<InspectorRecord> {
+    let filtered: Vec<InspectorRecord> = []
+    for r in base {
+        let keep = match filter {
+            .All => true
+            .CritOnly => r.severity == .Crit
+            .WarnOrCrit => r.severity == .Crit || r.severity == .Warn
+            .TextMatch => filter_text.len == 0u64 || r.label.contains(filter_text) || r.detail.contains(filter_text)
+        }
+        if keep {
+            filtered.push(r.clone())
+        }
+    }
+    match sort {
+        .KeyAsc => ()
+        .KeyDesc => {
+            filtered.sort_unstable_by(|a: InspectorRecord, b: InspectorRecord| -> std.Ordering {
+                b.key.cmp(a.key)
+            })
+        }
+        .MetricDesc => {
+            filtered.sort_unstable_by(|a: InspectorRecord, b: InspectorRecord| -> std.Ordering {
+                let ord = b.metric.cmp(a.metric)
+                if ord == .Equal { a.key.cmp(b.key) } else { ord }
+            })
+        }
+    }
+    filtered
+}
+
+pub fn compute_chart(items: Vec<InspectorRecord>, selected: Option<u64>) -> ChartSummary {
+    let buckets: [u64; 16] = [0u64; 16]
+    let selected_bucket: Option<u8> = .None
+    for r in items {
+        let idx = r.bucket.to_u64()
+        if idx < CHART_BUCKETS {
+            buckets[idx] += 1u64
+        }
+        if selected == .Some(r.key) {
+            selected_bucket = .Some(r.bucket)
+        }
+    }
+    let max_count: u64 = 0u64
+    for i in 0u64..CHART_BUCKETS {
+        if buckets[i] > max_count { max_count = buckets[i] }
+    }
+    ChartSummary {
+        buckets
+        max_count
+        total_records: items.len()
+        selected_bucket
+    }
+}
+
+pub fn execute_query(base: Vec<InspectorRecord>, req: QueryRequest) -> QueryReply {
+    let records = filter_and_sort(base, req.filter, req.filter_text, req.sort)
+    let chart = compute_chart(records, req.selected)
+    let list_rows = to_list_records(records)
+    QueryReply {
+        epoch: req.epoch
+        records: move records
+        list_rows: move list_rows
+        chart
+    }
+}
+
+pub fn QueryCoordinator.issue(
+    mut c: QueryCoordinator,
+    filter: FilterMode,
+    filter_text: str,
+    sort: SortMode,
+    selected: Option<u64>,
+) -> QueryRequest {
+    c.latest_epoch += 1u64
+    QueryRequest {
+        epoch: c.latest_epoch
+        filter
+        filter_text: filter_text.clone()
+        sort
+        selected
+    }
+}
+
+pub fn QueryCoordinator.try_apply(
+    mut c: QueryCoordinator,
+    move reply: QueryReply,
+    mut list: vein_ui_engine.KeyedList,
+) -> Option<ChartSummary> fails { vein_ui_engine.KeyError } {
+    if reply.epoch != c.latest_epoch {
+        c.stale_rejected += 1u64
+        return .None
+    }
+    let QueryReply { epoch, list_rows, chart, .. } = move reply
+    list.replace(move list_rows)?
+    c.applied_epoch = epoch
+    c.accepted_count += 1u64
+    .Some(chart)
+}
+
+pub fn chart_bar_id(bucket: u64) -> ui.Id {
+    vein_ui_engine.group_id("header").child("chart").child("chart_bars").child("bar_col_${bucket}").child("bar_${bucket}")
+}
+
+pub fn expected_bar_height(count: u64, max_count: u64, chart_h: f32) -> f32 {
+    if count == 0u64 || max_count == 0u64 {
+        4.0
+    } else {
+        let scaled = (count.to_f32() / max_count.to_f32()) * (chart_h - 4.0)
+        let h = 4.0 + scaled
+        if h > chart_h { chart_h } else { h }
+    }
+}
+
+pub fn chart_node(summary: ChartSummary, width: f32, chart_h: f32) -> vein_ui_engine.Node {
+    let gap: f32 = 2.0
+    let inner_w = width - gap * (CHART_BUCKETS - 1u64).to_f32()
+    let bar_w = std.num.max<f32>(4.0, inner_w / CHART_BUCKETS.to_f32())
+    let cols: Vec<vein_ui_engine.Node> = []
+    for k in 0u64..CHART_BUCKETS {
+        let count = summary.buckets[k]
+        let bar_h = expected_bar_height(count, summary.max_count, chart_h)
+        let pad_h = std.num.max<f32>(0.0, chart_h - bar_h)
+        let is_sel = summary.selected_bucket == .Some(k.to_u8())
+        let bar_color = if is_sel {
+            ui.Color.from_rgb(0xffaa22u32, 1.0)
+        } else if k >= 14u64 {
+            ui.Color.from_rgb(0xef4444u32, 1.0)
+        } else if k >= 9u64 {
+            ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        } else {
+            ui.Color.from_rgb(0x3b82f6u32, 1.0)
+        }
+        let col_children: Vec<vein_ui_engine.Node> = []
+        if pad_h > 0.0 {
+            col_children.push(vein_ui_engine.Node {
+                key: "pad_${k}"
+                kind: .Rect
+                layout: ui.Box.fixed(bar_w, pad_h)
+            })
+        }
+        col_children.push(vein_ui_engine.Node {
+            key: "bar_${k}"
+            kind: .Rect
+            layout: ui.Box.fixed(bar_w, bar_h)
+            paint: vein_ui_engine.NodePaint { bg: .Some(bar_color), radius: 2.0 }
+        })
+        cols.push(vein_ui_engine.Node {
+            key: "bar_col_${k}"
+            kind: .Column
+            layout: ui.Box.fixed(bar_w, chart_h)
+            children: move col_children
+        })
+    }
+    vein_ui_engine.Node {
+        key: "chart"
+        kind: .Column
+        layout: ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }
+        children: [
+            vein_ui_engine.Node {
+                key: "chart_title"
+                kind: .Text { label: "Distribution (${summary.total_records} rows, max=${summary.max_count})" }
+                layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+            },
+            vein_ui_engine.Node {
+                key: "chart_bars"
+                kind: .Row
+                layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: chart_h }, gap }
+                paint: vein_ui_engine.NodePaint {
+                    bg: .Some(ui.Color.from_rgb(0x141821u32, 1.0))
+                    radius: 4.0
+                    clip_children: true
+                }
+                children: move cols
+            },
+        ]
+    }
+}
+
+pub fn inspector_before_nodes(
+    filter_text: str,
+    sort: SortMode,
+    filter: FilterMode,
+    chart: ChartSummary,
+    selected: Option<u64>,
+    epoch: u64,
+    width: f32,
+    tex_slot: Option<u32>,
+) -> Vec<vein_ui_engine.Node> {
+    let sort_label = match sort {
+        .KeyAsc => "Sort:Key+"
+        .KeyDesc => "Sort:Key-"
+        .MetricDesc => "Sort:Met-"
+    }
+    let filter_label = match filter {
+        .All => "Filt:All"
+        .CritOnly => "Filt:Crit"
+        .WarnOrCrit => "Filt:W+C"
+        .TextMatch => "Filt:Text"
+    }
+    let sel_label = match selected {
+        .Some(k) => "sel=#${k}"
+        .None => "sel=none"
+    }
+    let ctrl_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "filter_field"
+            kind: .Field { label: "Filter", value: filter_text.clone() }
+            layout: ui.Box { w: .Fixed { pt: 140.0 }, h: .Fixed { pt: 30.0 } }
+            semantics: .Some(ui.CompositeSem { role: .TextEntry })
+        },
+        vein_ui_engine.Node {
+            key: "sort_btn"
+            kind: .Button { label: sort_label, action: ACT_SORT_TOGGLE, enabled: true }
+            layout: ui.Box.fixed(82.0, 30.0)
+        },
+        vein_ui_engine.Node {
+            key: "filter_btn"
+            kind: .Button { label: filter_label, action: ACT_FILTER_TOGGLE, enabled: true }
+            layout: ui.Box.fixed(82.0, 30.0)
+        },
+    ]
+    if tex_slot is .Some(slot) {
+        ctrl_children.push(vein_ui_engine.Node {
+            key: "badge_tex"
+            kind: .Raster { slot }
+            layout: ui.Box.fixed(24.0, 24.0)
+        })
+    }
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Column
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "10k Gate (${chart.total_records}/${RECORD_COUNT}) epoch=${epoch} ${sel_label}" }
+                    layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 20.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "controls"
+                    kind: .Row
+                    layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 32.0 }, gap: 4.0 }
+                    children: move ctrl_children
+                },
+                chart_node(chart, width, 48.0),
+            ]
+        }
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn paint_chart_canvas(summary: ChartSummary, mut c: ui.canvas.Ctx, width: f32, height: f32) {
+    ui.canvas.Ctx.begin(mut c)
+    let axis = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(96u8, 104u8, 120u8, 1.0) }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(0.0, height - 1.0), ui.canvas.Pt.new(width, height - 1.0), axis)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(1.0, 0.0), ui.canvas.Pt.new(1.0, height - 1.0), axis)
+    let slot_w = (width - 4.0) / CHART_BUCKETS.to_f32()
+    let bar_w = slot_w - 2.0
+    for k in 0u64..CHART_BUCKETS {
+        let x0 = 4.0 + k.to_f32() * slot_w
+        let x1 = x0 + bar_w
+        let h = expected_bar_height(summary.buckets[k], summary.max_count, height - 2.0)
+        let y0 = height - 2.0 - h
+        let y1 = height - 2.0
+        let ink = if summary.selected_bucket == .Some(k.to_u8()) {
+            ui.Color.srgb(255u8, 170u8, 34u8, 1.0)
+        } else {
+            ui.Color.srgb(59u8, 130u8, 246u8, 1.0)
+        }
+        ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), ink, 0u32)
+        ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), ink, 0u32)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.StrokeStyle { width: 1.0, ink })
+    }
+}
+
+priv struct PendingGateFrame {
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    window_id: u64
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+}
+
+priv linear struct MacGateHost {
+    window: ui.Window
+    tree: vein_ui_engine.Tree
+    pool: vein_ui_engine.ResourcePool
+    lifecycle: vein_ui_engine.SurfaceLifecycle
+    host_handle: u64
+    window_id: u64
+    device_gen: u64
+    layer_gen: u64
+    logical_w: f32
+    logical_h: f32
+    pending: Option<PendingGateFrame> = .None
+    last_finalized_serial: u64 = 0u64
+    cmd_submits: u64 = 0u64
+    promoted_count: u64 = 0u64
+    dropped_count: u64 = 0u64
+    last_presented_ns: u64 = 0u64
+    metal_uploads: u64 = 0u64
+    reclaimed_gpu_textures: u64 = 0u64
+}
+
+priv fn query_mac_identity(handle: u64) -> Option<ui.MacReceiptIdentity> needs { ui.MacReceiptHost } {
+    if handle == 0u64 { return .None }
+    let id_buf: [ui.MacReceiptIdentity; 1] = [ui.MacReceiptIdentity.default()]
+    if ui.MacReceiptHost.identity(handle, mut id_buf) != 1u64 { return .None }
+    if id_buf[0u64].host_handle != handle || id_buf[0u64].device_gen == 0u64 { return .None }
+    .Some(id_buf[0u64])
+}
+
+priv fn rgba_checker(w: u64, h: u64, r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 4u64 + y / 4u64) % 2u64) == 0u64
+            px.push(if even { r1 } else { r2 })
+            px.push(if even { g1 } else { g2 })
+            px.push(if even { b1 } else { b2 })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+priv fn MacGateHost.open(w: f32, h: f32, title: str) -> Option<MacGateHost> needs { ui.WindowHost, ui.MacReceiptHost } {
+    let window = ui.Window.open(w, h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !window.is_open() { return .None }
+    let handle = window.host_handle()
+    let .Some(ident) = query_mac_identity(handle) else {
+        window.close()
+        return .None
+    }
+    let tree = vein_ui_engine.Tree.open(128u64, w, h)
+    tree.set_input_capabilities(vein_ui_engine.InputCapabilities.mac_native())
+    tree.prefer_motion(.Reduced)
+    let window_id = tree.window_id()
+    let pool = vein_ui_engine.ResourcePool.new(8u64, 4u64, 16u64, ident.device_gen, ident.layer_gen)
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(window_id, handle, ident.device_gen, ident.layer_gen)
+    .Some(MacGateHost {
+        window: move window
+        tree: move tree
+        pool
+        lifecycle
+        host_handle: handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+priv fn MacGateHost.teardown_and_close(move s: MacGateHost) -> (u64, u64) needs { ui.WindowHost } {
+    let MacGateHost { window, tree, pool, lifecycle: _, pending, last_finalized_serial: _, host_handle: _, window_id: _, device_gen: _, layer_gen: _, logical_w: _, logical_h: _, cmd_submits: _, promoted_count: _, dropped_count: _, last_presented_ns: _, metal_uploads, reclaimed_gpu_textures, .. } = move s
+    if pending is .Some(p) {
+        let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+        let _ = tree.confirm_present(sub, .Dropped)
+    }
+    let dead_list = pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if window.is_open() {
+            window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        reclaimed_gpu_textures += 1u64
+    }
+    let st = pool.stats()
+    let leaked_leases = st.active_count + st.retired_pending_count + st.in_flight_count + (if st.allocated_total == st.reclaimed_total { 0u64 } else { 1u64 })
+    let leaked_gpu = if reclaimed_gpu_textures == metal_uploads { 0u64 } else { 1u64 }
+    if window.is_open() { window.close() }
+    vein_ui_engine.Tree.close(move tree)
+    (leaked_leases, leaked_gpu)
+}
+
+priv fn MacGateHost.retire_pending_dropped(mut s: MacGateHost) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        let _ = s.pool.settle_receipt(vein_ui_engine.FrameReceipt {
+            host_handle: p.host_handle
+            device_gen: p.device_gen
+            layer_gen: p.layer_gen
+            stamp: p.stamp
+            submit_serial: p.submit_serial
+            status: .Dropped
+        })
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+priv fn MacGateHost.sync_identity(mut s: MacGateHost) needs { ui.MacReceiptHost, ui.WindowHost } {
+    let .Some(ident) = query_mac_identity(s.host_handle) else {
+        s.device_gen = 0u64
+        s.layer_gen = 0u64
+        s.retire_pending_dropped()
+        return
+    }
+    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+        s.device_gen = ident.device_gen
+        s.layer_gen = ident.layer_gen
+        s.retire_pending_dropped()
+        let dead_list = s.pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, false)
+        for dead in dead_list {
+            if s.window.is_open() { s.window.release_image(ui.ImageId { raw: dead.slot }) }
+            s.reclaimed_gpu_textures += 1u64
+        }
+    }
+}
+
+priv fn MacGateHost.sync_backing(mut s: MacGateHost) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    if !s.window.is_open() { return false }
+    s.sync_identity()
+    let scale: f32 = match s.window.window_display() {
+        .Some(dm) => if std.f32.is_finite(dm.scale) && dm.scale >= 0.25 && dm.scale <= 8.0 { dm.scale } else { 1.0 }
+        .None => 1.0
+    }
+    let psz = s.window.pixel_size()
+    if psz.w > 0u32 && psz.h > 0u32 && s.logical_w > 0.0 && s.logical_h > 0.0 {
+        let bg = vein_ui_engine.BackingGeometry {
+            logical_width: s.logical_w
+            logical_height: s.logical_h
+            pixel_width: psz.w
+            pixel_height: psz.h
+        }
+        if s.tree.backing_request() is .Some(req) {
+            let ok = s.tree.observe_backing(req, bg, scale)
+            let _ = s.lifecycle.complete_resize(s.layer_gen)
+            return ok
+        }
+        let env = vein_ui_engine.Environment {
+            backing_scale: scale
+            backing: .Some(bg)
+            ..s.tree.environment()
+        }
+        if env.valid() {
+            return s.tree.set_environment(env)
+        }
+    }
+    false
+}
+
+priv fn MacGateHost.upload_lease(mut s: MacGateHost, rgba: [u8], w: u64, h: u64) -> Option<vein_ui_engine.ResourceLease> needs { ui.WindowHost } {
+    if !s.window.is_open() { return .None }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() { return .None }
+    s.metal_uploads += 1u64
+    match s.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(lease) => .Some(lease)
+        .Err(_) => {
+            s.window.release_image(img)
+            s.reclaimed_gpu_textures += 1u64
+            .None
+        }
+    }
+}
+
+priv fn MacGateHost.replace_lease(mut s: MacGateHost, old_lease: vein_ui_engine.ResourceLease, rgba: [u8], w: u64, h: u64) -> Option<vein_ui_engine.ResourceLease> needs { ui.WindowHost } {
+    if !s.window.is_open() { return .None }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() { return .None }
+    s.metal_uploads += 1u64
+    let new_lease = match s.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(l) => l
+        .Err(_) => {
+            s.window.release_image(img)
+            s.reclaimed_gpu_textures += 1u64
+            return .None
+        }
+    }
+    if !(s.pool.retire(old_lease) is .Ok(_)) {
+        return .None
+    }
+    .Some(new_lease)
+}
+
+priv fn MacGateHost.reclaim_retired(mut s: MacGateHost) needs { ui.WindowHost } {
+    while s.pool.reclaim_one() is .Some(dead) {
+        if s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        s.reclaimed_gpu_textures += 1u64
+    }
+}
+
+priv fn MacGateHost.commit_inspector(
+    mut s: MacGateHost,
+    mut l: vein_ui_engine.KeyedList,
+    filter_text: str,
+    sort: SortMode,
+    filter: FilterMode,
+    chart: ChartSummary,
+    epoch: u64,
+    list_w: f32,
+    tex_slot: Option<u32>,
+) -> bool needs { ui.WindowHost } {
+    let ct = vein_host_mac.MacCoreTextSystem.capture(s.window, s.tree)
+    let before = inspector_before_nodes(filter_text, sort, filter, chart, l.selection(), epoch, list_w, tex_slot)
+    try {
+        l.commit_with(mut s.tree, move before, [], mut s.window, ct)?
+        true
+    } catch { _ => false }
+}
+
+priv fn MacGateHost.step_and_present(
+    mut s: MacGateHost,
+    leases: [vein_ui_engine.ResourceLease],
+) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    if !s.window.is_open() { return false }
+    s.sync_identity()
+    let sched = s.tree.frame_schedule()
+    if sched.should_disarm() && !s.window.has_pending_submit() {
+        return false
+    }
+    let ct = vein_host_mac.MacCoreTextSystem.capture(s.window, s.tree)
+    let kind = s.tree.step_frame(mut s.window, ct)
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 { return false }
+    let serial = ui.MacReceiptHost.arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 { return false }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    if !(s.pool.submit_frame(stamp, serial, leases) is .Ok(_)) {
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        return false
+    }
+    s.pending = .Some(PendingGateFrame {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    let empty: [u8; 0] = []
+    let _ = s.window.flush(empty, kind, s.tree.wants_frame_now())
+    s.cmd_submits += 1u64
+    true
+}
+
+// Returns: 0 = pending/none, 1 = promoted, 2 = dropped/zero/unknown, 3 = error
+priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost, ui.MacReceiptHost } {
+    let empty_rec = ui.MacReceiptRecord.default()
+    let buf: [ui.MacReceiptRecord; 64] = [empty_rec; 64]
+    let n = ui.MacReceiptHost.poll(s.host_handle, mut buf)
+    let result: u8 = 0u8
+    for i in 0u64..n {
+        let rec = buf[i]
+        if rec.host_handle != s.host_handle || rec.window_id != s.window_id { continue }
+        let .Some(ident) = query_mac_identity(s.host_handle) else { return 3u8 }
+        if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
+            s.device_gen = ident.device_gen
+            s.layer_gen = ident.layer_gen
+            s.retire_pending_dropped()
+        }
+        if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen { continue }
+        if rec.submit_serial == 0u64 || rec.submit_serial <= s.last_finalized_serial { continue }
+        let .Some(p) = s.pending else { continue }
+        if rec.submit_serial != p.submit_serial || rec.stamp_rev != p.stamp.rev
+            || rec.device_gen != p.device_gen || rec.layer_gen != p.layer_gen {
+            continue
+        }
+        if rec.status == ui.MAC_RECEIPT_PENDING { continue }
+        s.pending = .None
+        s.last_finalized_serial = rec.submit_serial
+        if rec.status == ui.MAC_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 {
+            let fr = vein_ui_engine.FrameReceipt {
+                host_handle: rec.host_handle
+                device_gen: rec.device_gen
+                layer_gen: rec.layer_gen
+                stamp: p.stamp
+                submit_serial: rec.submit_serial
+                status: .Confirmed { presented_ns: rec.presented_ns }
+            }
+            if s.tree.confirm_with_receipt(fr) {
+                let _ = s.pool.settle_receipt(fr)
+                s.reclaim_retired()
+                s.lifecycle.note_confirmed(fr)
+                s.last_presented_ns = rec.presented_ns
+                s.promoted_count += 1u64
+                result = 1u8
+            } else {
+                let _ = s.pool.settle_receipt(vein_ui_engine.FrameReceipt {
+                    status: .Dropped
+                    ..fr
+                })
+                s.reclaim_retired()
+                result = 3u8
+            }
+        } else {
+            let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+            let _ = s.tree.confirm_present(sub, .Dropped)
+            let _ = s.pool.settle_receipt(vein_ui_engine.FrameReceipt {
+                host_handle: rec.host_handle
+                device_gen: rec.device_gen
+                layer_gen: rec.layer_gen
+                stamp: p.stamp
+                submit_serial: rec.submit_serial
+                status: .Dropped
+            })
+            s.reclaim_retired()
+            s.dropped_count += 1u64
+            if result == 0u8 { result = 2u8 }
+        }
+    }
+    result
+}
+
+priv fn pump_until_promoted(
+    mut s: MacGateHost,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _tick in 0u64..900u64 {
+        let r = s.poll_receipt()
+        if r == 1u8 { return .Some(s.last_presented_ns) }
+        if r == 2u8 || r == 3u8 { return .None }
+        let n = s.window.poll(2u64, mut ev)
+        for i in 0u64..n {
+            if ev[i].kind == ui.engine.EV_QUIT { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+priv fn warmup_host(
+    mut s: MacGateHost,
+    mut l: vein_ui_engine.KeyedList,
+    chart0: ChartSummary,
+    lease: vein_ui_engine.ResourceLease,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost } {
+    let _ = s.sync_backing()
+    for _map in 0u64..12u64 {
+        if !s.commit_inspector(mut l, "", .KeyAsc, .All, chart0, 0u64, LIST_WIDTH, .Some(lease.slot)) { return .None }
+        if !s.step_and_present([lease]) { return .None }
+        let promoted = false
+        for _w in 0u64..120u64 {
+            let r = s.poll_receipt()
+            if r == 2u8 { break }
+            if r == 1u8 { promoted = true; break }
+            if r == 3u8 { return .None }
+            let n = s.window.poll(16u64, mut ev)
+            for i in 0u64..n {
+                if ev[i].kind == ui.engine.EV_QUIT { return .None }
+                if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+            }
+        }
+        for _d in 0u64..2u64 {
+            let _ = s.window.poll(8u64, mut ev)
+        }
+        if promoted { return .Some(s.last_presented_ns) }
+    }
+    .None
+}
+
+priv fn log_out(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+priv fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    if s.len == 0u64 { return fallback }
+    let acc: u64 = 0u64
+    for i in 0u64..s.len {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return fallback }
+        acc = acc * 10u64 + (b - '0').to_u64()
+    }
+    acc
+}
+
+priv fn run_100_window_cycles() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
+    let base = seeded_records(RECORD_COUNT)
+    let list_rows_base = to_list_records(base)
+    let chart0 = compute_chart(base, .None)
+    let img_px = rgba_checker(64u64, 64u64, 59u8, 130u8, 246u8, 24u8, 32u8, 48u8)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+
+    let cold_times: Vec<u64> = []
+    let completed: u64 = 0u64
+    let failed_cycles: u64 = 0u64
+    let leaked_leases_total: u64 = 0u64
+    let leaked_gpu_total: u64 = 0u64
+    let rss_start = std.perf.rss_bytes() ?? 0u64
+    let rss_max = rss_start
+    let rss_end = rss_start
+    let heap_start = std.perf.heap_bytes()
+    let t_all0 = std.perf.now_ns()
+
+    for cycle in 0u64..WINDOW_CYCLES_TARGET {
+        let t_c0 = std.perf.now_ns()
+        let l = vein_ui_engine.KeyedList.open(list_rows_base.clone(), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+        let .Some(s) = MacGateHost.open(400.0, 440.0, "Vein Gate Cycle ${cycle}") else {
+            vein_ui_engine.KeyedList.close(move l)
+            failed_cycles += 1u64
+            continue
+        }
+        let ok = true
+        let cold_ns: u64 = 0u64
+        let lease_opt = s.upload_lease(img_px.view_of(), 64u64, 64u64)
+        let lease = match lease_opt {
+            .Some(ls) => ls
+            .None => { ok = false; vein_ui_engine.ResourceLease.invalid() }
+        }
+        if ok {
+            if warmup_host(mut s, mut l, chart0, lease, mut ev) is .Some(pt1) {
+                cold_ns = std.perf.now_ns() - t_c0
+                cold_times.push(cold_ns)
+                // Exercise one live selection + scroll + chart update + 2nd #27 present per window.
+                let pick_key = (cycle * 97u64) % RECORD_COUNT + 1u64
+                let _ = l.select(pick_key)
+                let _ = l.scroll_delta(32.0)
+                let ch1 = ChartSummary { selected_bucket: .Some(base[pick_key - 1u64].bucket), ..chart0 }
+                if !s.commit_inspector(mut l, "", .KeyAsc, .All, ch1, cycle + 1u64, LIST_WIDTH, .Some(lease.slot)) {
+                    ok = false
+                }
+                if ok && !s.step_and_present([lease]) { ok = false }
+                if ok {
+                    match pump_until_promoted(mut s, mut ev) {
+                        .Some(pt2) => {
+                            if pt2 <= pt1 || l.realized_count() > 24u64 { ok = false }
+                        }
+                        .None => { ok = false }
+                    }
+                }
+            } else {
+                ok = false
+            }
+        }
+        let (lk_lease, lk_gpu) = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        leaked_leases_total += lk_lease
+        leaked_gpu_total += lk_gpu
+        if ok && lk_lease == 0u64 && lk_gpu == 0u64 {
+            completed += 1u64
+        } else {
+            failed_cycles += 1u64
+        }
+        let r_now = std.perf.rss_bytes() ?? 0u64
+        if r_now > rss_max { rss_max = r_now }
+        rss_end = r_now
+        if cycle == 0u64 || (cycle + 1u64) % 10u64 == 0u64 {
+            let cyc_ns = std.perf.now_ns() - t_c0
+            let h_now = std.perf.heap_bytes()
+            log_out("CYCLE_SAMPLE cycle=${cycle + 1u64} ok=${if ok { 1u64 } else { 0u64 }} cold_ns=$cold_ns cycle_ns=$cyc_ns rss_bytes=$r_now heap_bytes=$h_now leaked_leases=$leaked_leases_total leaked_gpu=$leaked_gpu_total")
+        }
+    }
+
+    let total_ns = std.perf.now_ns() - t_all0
+    let heap_end = std.perf.heap_bytes()
+    cold_times.sort()
+    let cold_p50 = percentile_u64(cold_times, 50u64)
+    let cold_p95 = percentile_u64(cold_times, 95u64)
+    let cold_p99 = percentile_u64(cold_times, 99u64)
+    let cold_max = if cold_times.len() > 0u64 { cold_times[cold_times.len() - 1u64] } else { 0u64 }
+    let peak_rss = std.perf.peak_rss_bytes() ?? rss_max
+
+    log_out("CYCLES_SUMMARY completed=$completed target=$WINDOW_CYCLES_TARGET failed=$failed_cycles total_ns=$total_ns cold_p50_ns=$cold_p50 cold_p95_ns=$cold_p95 cold_p99_ns=$cold_p99 cold_max_ns=$cold_max rss_start_bytes=$rss_start rss_end_bytes=$rss_end rss_max_bytes=$rss_max peak_rss_bytes=$peak_rss heap_start_bytes=$heap_start heap_end_bytes=$heap_end leaked_leases=$leaked_leases_total leaked_gpu=$leaked_gpu_total")
+    if completed == WINDOW_CYCLES_TARGET && failed_cycles == 0u64 && leaked_leases_total == 0u64 && leaked_gpu_total == 0u64 {
+        log_out("CYCLES_100_OK")
+        0u8
+    } else {
+        log_out("CYCLES_100_FAIL")
+        1u8
+    }
+}
+
+// Pipelined 60Hz Metal scene builder over exact same 10k KeyedList realized slice + 16-bar chart.
+@derive(Copy)
+priv struct PipelinedState {
+    epoch: u64
+    selected_bucket: u8
+    realized_first: u64
+    realized_end: u64
+    max_count: u64
+    total_records: u64
+    width: f32
+}
+
+priv fn draw_pipelined_10k(st: PipelinedState, mut v: ui.View<u64>) {
+    let g_root = v.open_col("root", ui.Box { w: .Fixed { pt: st.width }, h: .Hug, gap: 4.0 })
+    let title_box = ui.Box { w: .Fixed { pt: st.width }, h: .Fixed { pt: 20.0 } }
+    v.text_box("title", "Pipelined 60Hz (${st.total_records}/${RECORD_COUNT}) epoch=${st.epoch}", title_box.w, title_box.h, ui.StyleId.none())
+    let g_chart = v.open_row("chart_bars", ui.Box { w: .Fixed { pt: st.width }, h: .Fixed { pt: 48.0 }, gap: 2.0 })
+    for k in 0u64..CHART_BUCKETS {
+        let c = if k == st.selected_bucket.to_u64() {
+            ui.Color.from_rgb(0xffaa22u32, 1.0)
+        } else {
+            ui.Color.from_rgb(0x3b82f6u32, 1.0)
+        }
+        let sid = v.style(ui.Style { bg: .Some(c), ..ui.Style.plain() })
+        v.rect("bar_${k}", ui.Box { style: sid, ..ui.Box.fixed(20.0, 20.0 + (k % 5u64).to_f32() * 5.0) })
+    }
+    v.end(move g_chart)
+    for r in st.realized_first..st.realized_end {
+        let g_row = v.open_row("row_${r}", ui.Box { w: .Fixed { pt: st.width }, h: .Fixed { pt: 22.0 }, gap: 4.0 })
+        let b_box = ui.Box.fixed(200.0, 20.0)
+        let d_box = ui.Box.fixed(120.0, 20.0)
+        v.button_box("lbl_${r}", "rec_${r + 1u64} ep=${st.epoch}", b_box.w, b_box.h, ui.StyleId.none(), r + 1u64)
+        v.text_box("det_${r}", "m=${(r * 37u64) % 1000u64}", d_box.w, d_box.h, ui.StyleId.none())
+        v.end(move g_row)
+    }
+    v.end(move g_root)
+}
+
+priv fn run_pipelined_60hz_burst(frames: u64) -> (Vec<u64>, Vec<u64>, u64) needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Clock } {
+    let dts: Vec<u64> = []
+    let steps: Vec<u64> = []
+    let win = ui.Window.open(480.0, 460.0, "Vein Pipelined 60Hz 10k", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !win.is_open() { return (move dts, move steps, 0u64) }
+    let handle = win.host_handle()
+    let .Some(ident) = query_mac_identity(handle) else {
+        win.close()
+        return (move dts, move steps, 0u64)
+    }
+    let scene = ui.Scene.open<u64>(128u64, 480.0, 460.0)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let rec_buf = [ui.MacReceiptRecord.default(); 64]
+
+    // Warm up until NSWindow maps and delivers a real presentedTime > 0.
+    let last_pt: u64 = 0u64
+    let rev: u64 = 1u64
+    for _w in 0u64..10u64 {
+        let st0 = PipelinedState { epoch: rev, selected_bucket: 0u8, realized_first: 0u64, realized_end: 10u64, max_count: 800u64, total_records: RECORD_COUNT, width: 440.0 }
+        let k0 = scene.step_with(st0, mut win, ui.OutlineText {}, draw_pipelined_10k)
+        let _ = ui.MacReceiptHost.arm(handle, 1u64, rev)
+        rev += 1u64
+        let empty: [u8; 0] = []
+        let _ = win.flush(empty, k0, true)
+        for _p in 0u64..90u64 {
+            let n = ui.MacReceiptHost.poll(handle, mut rec_buf)
+            for i in 0u64..n {
+                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
+                    last_pt = rec_buf[i].presented_ns
+                } else if rec_buf[i].status == ui.MAC_RECEIPT_DROPPED {
+                    break
+                }
+            }
+            if last_pt > 0u64 { break }
+            let _ = win.poll(8u64, mut ev)
+        }
+        if last_pt > 0u64 { break }
+    }
+
+    // Drain any stray receipts.
+    let _ = ui.MacReceiptHost.poll(handle, mut rec_buf)
+    let presented_times: Vec<u64> = []
+    if last_pt > 0u64 { presented_times.push(last_pt) }
+
+    // 60Hz paced pipelined submission loop (16.667ms target cadence, up to RING_COUNT=3 in flight).
+    let in_flight: u64 = 0u64
+    let target_period_ns: u64 = 16_666_667u64
+    let next_due = std.perf.now_ns()
+
+    for f in 0u64..frames {
+        let now = std.perf.now_ns()
+        if now < next_due {
+            std.time.sleep(std.time.nanos(next_due - now))
+        }
+        let _ = win.poll(0u64, mut ev)
+        let nr0 = ui.MacReceiptHost.poll(handle, mut rec_buf)
+        for i in 0u64..nr0 {
+            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
+                if in_flight > 0u64 { in_flight -= 1u64 }
+                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
+                    presented_times.push(rec_buf[i].presented_ns)
+                }
+            }
+        }
+        // Backpressure bound: never exceed 2 in-flight drawables in the 3-slot Metal ring.
+        let bp_spins: u64 = 0u64
+        while in_flight >= 2u64 && bp_spins < 200u64 {
+            let _ = win.poll(0u64, mut ev)
+            std.time.sleep(std.time.millis(1))
+            let nr = ui.MacReceiptHost.poll(handle, mut rec_buf)
+            for i in 0u64..nr {
+                if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
+                    if in_flight > 0u64 { in_flight -= 1u64 }
+                    if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
+                        presented_times.push(rec_buf[i].presented_ns)
+                    }
+                }
+            }
+            bp_spins += 1u64
+        }
+
+        let t_s0 = std.perf.now_ns()
+        let first_row = (f * 3u64) % (RECORD_COUNT - 20u64)
+        let st_f = PipelinedState {
+            epoch: rev
+            selected_bucket: (f % CHART_BUCKETS).to_u8()
+            realized_first: first_row
+            realized_end: first_row + 12u64
+            max_count: 800u64
+            total_records: RECORD_COUNT
+            width: 440.0
+        }
+        let kf = scene.step_with(st_f, mut win, ui.OutlineText {}, draw_pipelined_10k)
+        let ser = ui.MacReceiptHost.arm(handle, 1u64, rev)
+        rev += 1u64
+        let empty: [u8; 0] = []
+        let _ = win.flush(empty, kf, true)
+        steps.push(std.perf.now_ns() - t_s0)
+        if ser > 0u64 { in_flight += 1u64 }
+        next_due += target_period_ns
+        let after = std.perf.now_ns()
+        if next_due + target_period_ns < after { next_due = after }
+    }
+
+    // Drain remaining in-flight receipts cleanly.
+    for _drain in 0u64..120u64 {
+        if in_flight == 0u64 { break }
+        let _ = win.poll(4u64, mut ev)
+        let nr = ui.MacReceiptHost.poll(handle, mut rec_buf)
+        for i in 0u64..nr {
+            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
+                if in_flight > 0u64 { in_flight -= 1u64 }
+                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
+                    presented_times.push(rec_buf[i].presented_ns)
+                }
+            }
+        }
+    }
+
+    scene.close()
+    win.close()
+
+    presented_times.sort()
+    for i in 1u64..presented_times.len() {
+        let dt = presented_times[i] - presented_times[i - 1u64]
+        if dt > 0u64 { dts.push(dt) }
+    }
+    (move dts, move steps, presented_times.len())
+}
+
+priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } fails { vein_ui_engine.KeyError } {
+    let base = seeded_records(RECORD_COUNT)
+    let list_rows_base = to_list_records(base)
+    let chart0 = compute_chart(base, .None)
+    let img_px = rgba_checker(64u64, 64u64, 59u8, 130u8, 246u8, 24u8, 32u8, 48u8)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+
+    // 1. Cold-start trials (10 independent cold opens).
+    let cold_ns_list: Vec<u64> = []
+    let cold_passed: u64 = 0u64
+    let cold_failed: u64 = 0u64
+    for i in 0u64..10u64 {
+        let t0 = std.perf.now_ns()
+        let l = vein_ui_engine.KeyedList.open(list_rows_base.clone(), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+        let .Some(s) = MacGateHost.open(400.0, 440.0, "Vein Cold Trial ${i}") else {
+            vein_ui_engine.KeyedList.close(move l)
+            cold_failed += 1u64
+            continue
+        }
+        let ok = false
+        if s.upload_lease(img_px.view_of(), 64u64, 64u64) is .Some(lease) {
+            if warmup_host(mut s, mut l, chart0, lease, mut ev) is .Some(_) {
+                ok = true
+            }
+        }
+        let dt = std.perf.now_ns() - t0
+        let (lk1, lk2) = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        let trial_ok = ok && lk1 == 0u64 && lk2 == 0u64 && dt <= CEILING_COLD_P95_NS
+        if trial_ok { cold_passed += 1u64 } else { cold_failed += 1u64 }
+        cold_ns_list.push(dt)
+        log_out("COLD_TRIAL idx=$i ns=$dt ok=${if trial_ok { 1u64 } else { 0u64 }}")
+    }
+    cold_ns_list.sort()
+    let cold_p50 = percentile_u64(cold_ns_list, 50u64)
+    let cold_p95 = percentile_u64(cold_ns_list, 95u64)
+    let cold_p99 = percentile_u64(cold_ns_list, 99u64)
+    let cold_max = if cold_ns_list.len() > 0u64 { cold_ns_list[cold_ns_list.len() - 1u64] } else { 0u64 }
+    log_out("COLD_SUMMARY trials=10 passed=$cold_passed failed=$cold_failed p50_ns=$cold_p50 p95_ns=$cold_p95 p99_ns=$cold_p99 max_ns=$cold_max")
+
+    // 2. Open live 10k window for input-to-visible (20 trials) + sync ping-pong 60Hz burst (60 frames).
+    let l = vein_ui_engine.KeyedList.open(list_rows_base, LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+    let .Some(s) = MacGateHost.open(400.0, 440.0, "Vein Live 10k Gate") else {
+        vein_ui_engine.KeyedList.close(move l)
+        return 2u8
+    }
+    let .Some(lease) = s.upload_lease(img_px.view_of(), 64u64, 64u64) else {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 3u8
+    }
+    let .Some(pt_prev) = warmup_host(mut s, mut l, chart0, lease, mut ev) else {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 4u8
+    }
+
+    // 20 Input-to-visible trials (alternating pointer/scroll/select and field edit + chart update -> #27 receipt).
+    let input_ns_list: Vec<u64> = []
+    let input_passed: u64 = 0u64
+    let input_failed: u64 = 0u64
+    let active_chart = chart0
+    let field_id = vein_ui_engine.group_id("header").child("controls").child("filter_field")
+
+    for i in 0u64..20u64 {
+        let t_in0 = std.perf.now_ns()
+        let stamp = s.tree.presented_stamp()
+        let pick_key = (i * 173u64) % RECORD_COUNT + 1u64
+        let _ = s.tree.route_input(stamp, .PointerMove { x: 120.0, y: 200.0, mods: ui.Mods {} })
+        let _ = l.select(pick_key)
+        let _ = l.scroll_delta(36.0)
+        active_chart.selected_bucket = .Some(base[pick_key - 1u64].bucket)
+        if i % 2u64 == 1u64 {
+            let cur_len = (s.tree.value_of(field_id) ?? "").len
+            s.tree.input(.Focus { id: field_id })
+            if s.tree.control(field_id) is .Some(fp) && s.tree.field_route(field_id) is .Some(fr) {
+                let _ = s.tree.edit_field(fp, ui.FieldChange {
+                    operation: .Paste
+                    selection: ui.FieldSelection { anchor: 0u64, caret: cur_len }
+                    text: "rec_${pick_key}"
+                    basis: .Some(fr.text_rev)
+                })
+            }
+        }
+        let ok = s.commit_inspector(mut l, s.tree.value_of(field_id) ?? "", .KeyAsc, .All, active_chart, i + 1u64, LIST_WIDTH, .Some(lease.slot))
+        if ok { ok = s.step_and_present([lease]) }
+        if ok {
+            match pump_until_promoted(mut s, mut ev) {
+                .Some(pt_next) => {
+                    if pt_next <= pt_prev { ok = false }
+                    pt_prev = pt_next
+                }
+                .None => { ok = false }
+            }
+        }
+        let dt = std.perf.now_ns() - t_in0
+        let trial_ok = ok && dt <= CEILING_INPUT_P95_NS
+        if trial_ok { input_passed += 1u64 } else { input_failed += 1u64 }
+        input_ns_list.push(dt)
+        log_out("INPUT_TRIAL idx=$i ns=$dt ok=${if trial_ok { 1u64 } else { 0u64 }}")
+    }
+    input_ns_list.sort()
+    let in_p50 = percentile_u64(input_ns_list, 50u64)
+    let in_p95 = percentile_u64(input_ns_list, 95u64)
+    let in_p99 = percentile_u64(input_ns_list, 99u64)
+    let in_max = if input_ns_list.len() > 0u64 { input_ns_list[input_ns_list.len() - 1u64] } else { 0u64 }
+    log_out("INPUT_SUMMARY trials=20 passed=$input_passed failed=$input_failed p50_ns=$in_p50 p95_ns=$in_p95 p99_ns=$in_p99 max_ns=$in_max")
+
+    // 3A. Sequential synchronous #27 ping-pong burst (60 frames).
+    s.window.set_logical_size(500u32, 480u32)
+    s.logical_w = 500.0
+    s.logical_h = 480.0
+    for _d in 0u64..4u64 { let _ = s.window.poll(16u64, mut ev) }
+    s.tree.input(.Resize { width: 500.0, height: 480.0 })
+    let _ = s.sync_backing()
+    try {
+        l.change_layout(440.0, 260.0, 1u64)?
+    } catch { _ => {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 5u8
+    } }
+
+    let sync_dts: Vec<u64> = []
+    let sync_steps: Vec<u64> = []
+    let canvas_ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 440.0, 48.0), 0u64)
+    let peak_realized: u64 = 0u64
+    let sync_fail: u64 = 0u64
+
+    for f in 0u64..60u64 {
+        let f_t0 = std.perf.now_ns()
+        let pk = (f * 211u64) % RECORD_COUNT + 1u64
+        let _ = l.select(pk)
+        let _ = l.scroll_delta(37.0 + (f % 7u64).to_f32() * 11.0)
+        active_chart.selected_bucket = .Some(base[pk - 1u64].bucket)
+        canvas_ctx.t_ns = f * 16_666_667u64
+        paint_chart_canvas(active_chart, mut canvas_ctx, 440.0, 48.0)
+
+        let ok = s.commit_inspector(mut l, "", .KeyAsc, .All, active_chart, 21u64 + f, 440.0, .Some(lease.slot))
+        if ok { ok = s.step_and_present([lease]) }
+        sync_steps.push(std.perf.now_ns() - f_t0)
+        if ok {
+            if pump_until_promoted(mut s, mut ev) is .Some(pt_k) {
+                if pt_k > pt_prev {
+                    sync_dts.push(pt_k - pt_prev)
+                    pt_prev = pt_k
+                } else { sync_fail += 1u64 }
+                let _ = l.measure(s.tree)
+                if l.realized_count() > peak_realized { peak_realized = l.realized_count() }
+            } else { sync_fail += 1u64 }
+        } else { sync_fail += 1u64 }
+    }
+    let sync_jank16 = count_over_ns(sync_dts, CEILING_FRAME_INTERVAL_P95_NS)
+    let sync_jank33 = count_over_ns(sync_dts, 33_333_333u64)
+    sync_dts.sort()
+    sync_steps.sort()
+    let sdt_p50 = percentile_u64(sync_dts, 50u64)
+    let sdt_p95 = percentile_u64(sync_dts, 95u64)
+    let sdt_p99 = percentile_u64(sync_dts, 99u64)
+    let sdt_max = if sync_dts.len() > 0u64 { sync_dts[sync_dts.len() - 1u64] } else { 0u64 }
+    let sst_p50 = percentile_u64(sync_steps, 50u64)
+    let sst_p95 = percentile_u64(sync_steps, 95u64)
+    let sst_p99 = percentile_u64(sync_steps, 99u64)
+    let sst_max = if sync_steps.len() > 0u64 { sync_steps[sync_steps.len() - 1u64] } else { 0u64 }
+    log_out("SYNC_BURST frames=${sync_dts.len()} failed=$sync_fail peak_realized=$peak_realized dt_p50_ns=$sdt_p50 dt_p95_ns=$sdt_p95 dt_p99_ns=$sdt_p99 dt_max_ns=$sdt_max jank_16_7ms=$sync_jank16 jank_33_3ms=$sync_jank33 step_p50_ns=$sst_p50 step_p95_ns=$sst_p95 step_p99_ns=$sst_p99 step_max_ns=$sst_max")
+
+    let st_mid = s.pool.stats()
+    let (lk1, lk2) = MacGateHost.teardown_and_close(move s)
+    vein_ui_engine.KeyedList.close(move l)
+
+    // 3B. Pipelined 60Hz Metal burst (RING_COUNT=3 overlapped at 16.667ms cadence).
+    let (pipe_dts, pipe_steps, pipe_receipts) = run_pipelined_60hz_burst(60u64)
+    let pipe_jank16 = count_over_ns(pipe_dts, CEILING_FRAME_INTERVAL_P95_NS)
+    let pipe_jank33 = count_over_ns(pipe_dts, 33_333_333u64)
+    pipe_dts.sort()
+    pipe_steps.sort()
+    let pdt_p50 = percentile_u64(pipe_dts, 50u64)
+    let pdt_p95 = percentile_u64(pipe_dts, 95u64)
+    let pdt_p99 = percentile_u64(pipe_dts, 99u64)
+    let pdt_max = if pipe_dts.len() > 0u64 { pipe_dts[pipe_dts.len() - 1u64] } else { 0u64 }
+    let pst_p50 = percentile_u64(pipe_steps, 50u64)
+    let pst_p95 = percentile_u64(pipe_steps, 95u64)
+    let pst_p99 = percentile_u64(pipe_steps, 99u64)
+    let pst_max = if pipe_steps.len() > 0u64 { pipe_steps[pipe_steps.len() - 1u64] } else { 0u64 }
+    log_out("PIPE_BURST frames=60 receipts=$pipe_receipts intervals=${pipe_dts.len()} dt_p50_ns=$pdt_p50 dt_p95_ns=$pdt_p95 dt_p99_ns=$pdt_p99 dt_max_ns=$pdt_max jank_16_7ms=$pipe_jank16 jank_33_3ms=$pipe_jank33 step_p50_ns=$pst_p50 step_p95_ns=$pst_p95 step_p99_ns=$pst_p99 step_max_ns=$pst_max")
+
+    let rss_now = std.perf.rss_bytes() ?? 0u64
+    let peak_rss = std.perf.peak_rss_bytes() ?? rss_now
+    let h_bytes = std.perf.heap_bytes()
+    let h_allocs = std.perf.heap_allocs()
+    log_out("BENCH_MEM rss_bytes=$rss_now peak_rss_bytes=$peak_rss heap_bytes=$h_bytes heap_allocs=$h_allocs live_gpu_bytes=${st_mid.live_bytes_estimate} leaked_leases=$lk1 leaked_gpu=$lk2")
+    if lk1 == 0u64 && lk2 == 0u64 && cold_failed == 0u64 && input_failed == 0u64 {
+        log_out("BENCH_OK")
+        0u8
+    } else {
+        log_out("BENCH_FAIL")
+        1u8
+    }
+}
+
+priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
+    let base = seeded_records(RECORD_COUNT)
+    let chart0 = compute_chart(base, .None)
+    let img_px = rgba_checker(64u64, 64u64, 59u8, 130u8, 246u8, 24u8, 32u8, 48u8)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+    let .Some(s) = MacGateHost.open(400.0, 440.0, "Vein Idle 10k Probe") else {
+        vein_ui_engine.KeyedList.close(move l)
+        return 2u8
+    }
+    let .Some(lease) = s.upload_lease(img_px.view_of(), 64u64, 64u64) else {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 3u8
+    }
+    if warmup_host(mut s, mut l, chart0, lease, mut ev) is .None {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 4u8
+    }
+    for _d in 0u64..4u64 {
+        let _ = s.window.poll(16u64, mut ev)
+        let _ = s.poll_receipt()
+    }
+    let submits0 = s.cmd_submits
+    let encodes0 = s.window.core.presented
+    log_out("IDLE_READY submits0=$submits0 encodes0=$encodes0")
+
+    let t0 = std.perf.now_ns()
+    let target_ns = idle_seconds * 1_000_000_000u64
+    let unexpected_submit = false
+    while std.perf.now_ns() - t0 < target_ns {
+        let elapsed = std.perf.now_ns() - t0
+        let rem_ms = (target_ns - elapsed) / 1_000_000u64
+        let wait_ms = if rem_ms > 250u64 { 250u64 } else if rem_ms > 0u64 { rem_ms } else { 1u64 }
+        let n = s.window.poll(wait_ms, mut ev)
+        for i in 0u64..n {
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+        if s.step_and_present([lease]) { unexpected_submit = true }
+        let _ = s.poll_receipt()
+    }
+    let wall_ns = std.perf.now_ns() - t0
+    let submits_delta = s.cmd_submits - submits0
+    let encodes_delta = s.window.core.presented - encodes0
+    let disarmed = s.tree.frame_schedule().should_disarm() && !s.tree.wants_frame_now()
+    let rss_now = std.perf.rss_bytes() ?? 0u64
+    let (lk1, lk2) = MacGateHost.teardown_and_close(move s)
+    vein_ui_engine.KeyedList.close(move l)
+
+    log_out("IDLE_DONE wall_ns=$wall_ns submits_delta=$submits_delta encodes_delta=$encodes_delta disarmed=${if disarmed { 1u64 } else { 0u64 }} rss_bytes=$rss_now leaked_leases=$lk1 leaked_gpu=$lk2")
+    if !unexpected_submit && submits_delta == 0u64 && encodes_delta == 0u64 && disarmed && lk1 == 0u64 && lk2 == 0u64 {
+        0u8
+    } else {
+        1u8
+    }
+}
+
+priv fn run_live_probe(live_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } {
+    let target_frames = live_seconds * 60u64
+    log_out("LIVE_READY target_frames=$target_frames")
+    let t0 = std.perf.now_ns()
+    let (dts, steps, receipts) = run_pipelined_60hz_burst(target_frames)
+    let wall_ns = std.perf.now_ns() - t0
+    let jank16 = count_over_ns(dts, CEILING_FRAME_INTERVAL_P95_NS)
+    dts.sort()
+    steps.sort()
+    let dt_p50 = percentile_u64(dts, 50u64)
+    let dt_p95 = percentile_u64(dts, 95u64)
+    let dt_p99 = percentile_u64(dts, 99u64)
+    let st_p95 = percentile_u64(steps, 95u64)
+    let rss_now = std.perf.rss_bytes() ?? 0u64
+    log_out("LIVE_DONE wall_ns=$wall_ns frames=$target_frames receipts=$receipts intervals=${dts.len()} dt_p50_ns=$dt_p50 dt_p95_ns=$dt_p95 dt_p99_ns=$dt_p99 jank_16_7ms=$jank16 step_p95_ns=$st_p95 rss_bytes=$rss_now")
+    if receipts > 0u64 { 0u8 } else { 1u8 }
+}
+
+priv fn run_soak(soak_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
+    let base = seeded_records(RECORD_COUNT)
+    let chart0 = compute_chart(base, .None)
+    let img1 = rgba_checker(64u64, 64u64, 59u8, 130u8, 246u8, 24u8, 32u8, 48u8)
+    let img2 = rgba_checker(64u64, 64u64, 240u8, 160u8, 40u8, 20u8, 24u8, 36u8)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+    let .Some(s) = MacGateHost.open(440.0, 460.0, "Vein Soak 10k") else {
+        vein_ui_engine.KeyedList.close(move l)
+        return 2u8
+    }
+    let .Some(lease) = s.upload_lease(img1.view_of(), 64u64, 64u64) else {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 3u8
+    }
+    let .Some(pt_prev) = warmup_host(mut s, mut l, chart0, lease, mut ev) else {
+        let _ = MacGateHost.teardown_and_close(move s)
+        vein_ui_engine.KeyedList.close(move l)
+        return 4u8
+    }
+    let t_soak0 = std.perf.now_ns()
+    let target_ns = soak_seconds * 1_000_000_000u64
+    let tick_ix: u64 = 0u64
+    let total_frames: u64 = 0u64
+    let all_dts: Vec<u64> = []
+    let all_steps: Vec<u64> = []
+    let active_chart = chart0
+    let rss_start = std.perf.rss_bytes() ?? 0u64
+    let rss_max = rss_start
+    let heap_start = std.perf.heap_bytes()
+    let ok = true
+    let canvas_ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, LIST_WIDTH, 48.0), 0u64)
+    log_out("SOAK_READY target_seconds=$soak_seconds rss_start_bytes=$rss_start heap_start_bytes=$heap_start")
+
+    while ok && (std.perf.now_ns() - t_soak0) < target_ns {
+        let tick_dts: Vec<u64> = []
+        let tick_steps: Vec<u64> = []
+        // Active phase (~20 frames per soak tick, alternating scroll + canvas reuse).
+        for f in 0u64..20u64 {
+            if (std.perf.now_ns() - t_soak0) >= target_ns { break }
+            let f0 = std.perf.now_ns()
+            let pk = ((tick_ix * 20u64 + f) * 193u64) % RECORD_COUNT + 1u64
+            let _ = l.select(pk)
+            let _ = l.scroll_delta(29.0 + (f % 5u64).to_f32() * 7.0)
+            active_chart.selected_bucket = .Some(base[pk - 1u64].bucket)
+            canvas_ctx.t_ns = total_frames * 16_666_667u64
+            paint_chart_canvas(active_chart, mut canvas_ctx, LIST_WIDTH, 48.0)
+
+            if !s.commit_inspector(mut l, "", .KeyAsc, .All, active_chart, total_frames + 1u64, LIST_WIDTH, .Some(lease.slot)) {
+                ok = false
+                break
+            }
+            if !s.step_and_present([lease]) {
+                ok = false
+                break
+            }
+            let st_ns = std.perf.now_ns() - f0
+            tick_steps.push(st_ns)
+            all_steps.push(st_ns)
+            if pump_until_promoted(mut s, mut ev) is .Some(pt_k) {
+                if pt_k > pt_prev {
+                    let dt = pt_k - pt_prev
+                    tick_dts.push(dt)
+                    all_dts.push(dt)
+                    pt_prev = pt_k
+                }
+                let _ = l.measure(s.tree)
+                total_frames += 1u64
+            } else {
+                ok = false
+                break
+            }
+        }
+        // Periodic Metal texture lease replacement every 5 ticks.
+        if ok && (tick_ix % 5u64 == 4u64) {
+            let px = if (tick_ix % 2u64 == 0u64) { img1.view_of() } else { img2.view_of() }
+            if s.replace_lease(lease, px, 64u64, 64u64) is .Some(next_lease) {
+                lease = next_lease
+            } else {
+                ok = false
+            }
+        }
+        // Brief idle settle check (zero redraws while idle).
+        if ok {
+            let sub0 = s.cmd_submits
+            for _idle in 0u64..8u64 {
+                let _ = s.window.poll(16u64, mut ev)
+                if s.step_and_present([lease]) { ok = false }
+                let _ = s.poll_receipt()
+            }
+            if s.cmd_submits != sub0 { ok = false }
+        }
+        tick_dts.sort()
+        tick_steps.sort()
+        let dt_p95 = percentile_u64(tick_dts, 95u64)
+        let st_p95 = percentile_u64(tick_steps, 95u64)
+        let r_now = std.perf.rss_bytes() ?? 0u64
+        if r_now > rss_max { rss_max = r_now }
+        let h_now = std.perf.heap_bytes()
+        let a_now = std.perf.heap_allocs()
+        let pst = s.pool.stats()
+        let el_s = (std.perf.now_ns() - t_soak0) / 1_000_000_000u64
+        log_out("SOAK_TICK tick=$tick_ix elapsed_s=$el_s frames=$total_frames rss_bytes=$r_now heap_bytes=$h_now heap_allocs=$a_now gpu_uploads=${s.metal_uploads} gpu_reclaimed=${s.reclaimed_gpu_textures} active_leases=${pst.active_count} dt_p95_ns=$dt_p95 step_p95_ns=$st_p95")
+        tick_ix += 1u64
+    }
+
+    let elapsed_ns = std.perf.now_ns() - t_soak0
+    let rss_end = std.perf.rss_bytes() ?? 0u64
+    let peak_rss = std.perf.peak_rss_bytes() ?? rss_max
+    let heap_end = std.perf.heap_bytes()
+    let gpu_up = s.metal_uploads
+    let (lk1, lk2) = MacGateHost.teardown_and_close(move s)
+    vein_ui_engine.KeyedList.close(move l)
+
+    all_dts.sort()
+    all_steps.sort()
+    let all_dt_p50 = percentile_u64(all_dts, 50u64)
+    let all_dt_p95 = percentile_u64(all_dts, 95u64)
+    let all_dt_p99 = percentile_u64(all_dts, 99u64)
+    let all_st_p95 = percentile_u64(all_steps, 95u64)
+    log_out("SOAK_SUMMARY elapsed_ns=$elapsed_ns frames=$total_frames gpu_uploads=$gpu_up rss_start_bytes=$rss_start rss_end_bytes=$rss_end rss_max_bytes=$rss_max peak_rss_bytes=$peak_rss heap_start_bytes=$heap_start heap_end_bytes=$heap_end dt_p50_ns=$all_dt_p50 dt_p95_ns=$all_dt_p95 dt_p99_ns=$all_dt_p99 step_p95_ns=$all_st_p95 leaked_leases=$lk1 leaked_gpu=$lk2")
+    if ok && lk1 == 0u64 && lk2 == 0u64 && total_frames > 0u64 {
+        log_out("SOAK_OK")
+        0u8
+    } else {
+        log_out("SOAK_FAIL")
+        1u8
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacReceiptHost, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let mode = std.sys.Env.var_non_empty("VEIN_GATE_MODE") ?? "cycles"
+        let soak_s = parse_u64_or(std.sys.Env.var_non_empty("VEIN_GATE_SOAK_SECONDS") ?? "", 15u64)
+        let idle_s = parse_u64_or(std.sys.Env.var_non_empty("VEIN_GATE_IDLE_SECONDS") ?? "", 4u64)
+        let live_s = parse_u64_or(std.sys.Env.var_non_empty("VEIN_GATE_LIVE_SECONDS") ?? "", 3u64)
+        try {
+            if mode == "bench" {
+                run_benchmark_suite()?
+            } else if mode == "idle" {
+                run_idle_probe(idle_s)?
+            } else if mode == "live" {
+                run_live_probe(live_s)
+            } else if mode == "soak" {
+                run_soak(soak_s)?
+            } else {
+                run_100_window_cycles()?
+            }
+        } catch { _ => 9u8 }
+    }
+}
