@@ -1,0 +1,472 @@
+namespace vein_host_mac
+
+@derive(Copy)
+priv struct CoreTextSpan {
+    bytes_at: u64
+    bytes_len: u64
+    size_bits: u32
+    face: u8
+    width: f32
+}
+
+@derive(Copy)
+priv struct CoreTextMetric {
+    size_bits: u32
+    face: u8
+    fm: ui.FontMetrics
+}
+
+/// Deterministic CoreText-backed `ui.engine.TextSystem` populated before `Tree.step_frame`
+/// from `ui.Window.measure_bytes` and `ui.Window.font_metrics`.
+pub struct MacCoreTextSystem {
+    priv text_bytes: Vec<u8> = []
+    priv spans: Vec<CoreTextSpan> = []
+    priv metrics: Vec<CoreTextMetric> = []
+    priv fallback: ui.OutlineText = ui.OutlineText {}
+}
+
+priv fn ct_add_metric(mut ct: MacCoreTextSystem, win: ui.Window, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    let bits = size_pt.to_bits()
+    for m in ct.metrics {
+        if m.size_bits == bits && m.face == face { return }
+    }
+    if win.font_metrics(size_pt, face) is .Some(fm) && fm.valid() {
+        ct.metrics.push(CoreTextMetric { size_bits: bits, face, fm })
+    }
+}
+
+priv fn ct_add_span(mut ct: MacCoreTextSystem, win: ui.Window, text: str, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    if text.len == 0u64 || !(size_pt > 0.0) { return }
+    let bits = size_pt.to_bits()
+    let tb = std.bytes.of_str(text)
+    let view = tb.view_of()
+    for sp in ct.spans {
+        if sp.size_bits == bits && sp.face == face && sp.bytes_len == view.len {
+            let existing = ct.text_bytes.view_of()[sp.bytes_at..sp.bytes_at + sp.bytes_len]
+            if std.bytes.eq(existing, view) { return }
+        }
+    }
+    let w = win.measure_bytes(view, size_pt, face, view[0u64..0u64])
+    if !(std.f32.is_finite(w) && w >= 0.0) { return }
+    let at = ct.text_bytes.len()
+    for b in view { ct.text_bytes.push(b) }
+    ct.spans.push(CoreTextSpan { bytes_at: at, bytes_len: view.len, size_bits: bits, face, width: w })
+}
+
+priv fn ct_add_words(mut ct: MacCoreTextSystem, win: ui.Window, text: str, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    ct_add_span(mut ct, win, text, size_pt, face)
+    let i: u64 = 0u64
+    let n = text.len
+    let saw_space = false
+    while i < n {
+        if text.byte(i) == ' ' {
+            saw_space = true
+            i += 1u64
+            continue
+        }
+        let start = i
+        while i < n && text.byte(i) != ' ' && text.byte(i) != '\n' {
+            i += 1u64
+        }
+        if i > start && (start > 0u64 || i < n) {
+            ct_add_span(mut ct, win, text[start..i], size_pt, face)
+        }
+        if i < n && text.byte(i) == '\n' { i += 1u64 }
+    }
+    if saw_space {
+        ct_add_span(mut ct, win, " ", size_pt, face)
+    }
+}
+
+/// Captures live CoreText advances and `FontMetrics` for all spans in `tree`.
+pub fn MacCoreTextSystem.capture(win: ui.Window, tree: vein_ui_engine.Tree) -> MacCoreTextSystem needs { ui.WindowHost } {
+    let ct = MacCoreTextSystem {}
+    let spans = tree.collect_text_spans()
+    let base_pt = 13.0 * tree.environment().font_scale
+    ct_add_metric(mut ct, win, base_pt, ui.FACE_REGULAR)
+    for (text, scale) in spans {
+        let pt = 13.0 * scale
+        ct_add_metric(mut ct, win, pt, ui.FACE_REGULAR)
+        ct_add_words(mut ct, win, text, pt, ui.FACE_REGULAR)
+    }
+    ct
+}
+
+priv fn ct_lookup_metric(ct: MacCoreTextSystem, font: ui.Font) -> ui.FontMetrics {
+    let pt = font.effective_pt()
+    let bits = pt.to_bits()
+    for m in ct.metrics {
+        if m.size_bits == bits && m.face == font.face { return m.fm }
+    }
+    ui.FontMetrics.fallback(font.effective_scale())
+}
+
+priv fn ct_lookup_width(ct: MacCoreTextSystem, font: ui.Font, slice: [u8]) -> Option<f32> {
+    if slice.len == 0u64 { return .Some(0.0) }
+    let bits = font.effective_pt().to_bits()
+    for sp in ct.spans {
+        if sp.size_bits == bits && sp.face == font.face && sp.bytes_len == slice.len {
+            let existing = ct.text_bytes.view_of()[sp.bytes_at..sp.bytes_at + sp.bytes_len]
+            if std.bytes.eq(existing, slice) { return .Some(sp.width) }
+        }
+    }
+    .None
+}
+
+impl ui.engine.TextSystem for MacCoreTextSystem {
+    fn line(t: MacCoreTextSystem, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let n = bytes.len()
+        let lo = std.num.min<u64>(at.to_u64(), n)
+        let hi = std.num.min<u64>(lo + len.to_u64(), n)
+        let view = bytes.view_of()[lo..hi]
+        let fm = ct_lookup_metric(t, font)
+        if ct_lookup_width(t, font, view) is .Some(w) {
+            return fm.ink(w, 1u64)
+        }
+        t.fallback.line(font, bytes, at, len)
+    }
+
+    fn wrap(t: MacCoreTextSystem, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let n = bytes.len()
+        let lo = std.num.min<u64>(at.to_u64(), n)
+        let hi = std.num.min<u64>(lo + len.to_u64(), n)
+        let view = bytes.view_of()[lo..hi]
+        let fm = ct_lookup_metric(t, font)
+        if ct_lookup_width(t, font, view) is .Some(full_w) && full_w <= width {
+            return fm.ink(full_w, 1u64)
+        }
+        let sp_slice = [32u8]
+        let sp_w = ct_lookup_width(t, font, sp_slice) ?? (t.fallback.advance * font.effective_scale())
+        let lines: u64 = 1u64
+        let cur_w: f32 = 0.0
+        let max_w: f32 = 0.0
+        let i = lo
+        while i < hi {
+            if view[i - lo] == '\n' {
+                if cur_w > max_w { max_w = cur_w }
+                cur_w = 0.0
+                lines += 1u64
+                i += 1u64
+                continue
+            }
+            if view[i - lo] == ' ' {
+                if cur_w + sp_w <= width {
+                    cur_w += sp_w
+                } else {
+                    if cur_w > max_w { max_w = cur_w }
+                    cur_w = 0.0
+                    lines += 1u64
+                }
+                i += 1u64
+                continue
+            }
+            let w0 = i
+            while i < hi && view[i - lo] != ' ' && view[i - lo] != '\n' { i += 1u64 }
+            let word = bytes.view_of()[w0..i]
+            let ww = ct_lookup_width(t, font, word) ?? t.fallback.line(font, bytes, w0.to_u32(), (i - w0).to_u32()).w
+            if cur_w > 0.0 && cur_w + ww > width {
+                if cur_w > max_w { max_w = cur_w }
+                cur_w = ww
+                lines += 1u64
+            } else {
+                cur_w += ww
+            }
+        }
+        if cur_w > max_w { max_w = cur_w }
+        fm.ink(max_w, lines)
+    }
+
+    fn empty(t: MacCoreTextSystem, font: ui.Font) -> ui.engine.GlyphMetrics {
+        ct_lookup_metric(t, font).ink(0.0, 1u64)
+    }
+}
+
+priv fn MacSession.step_and_present_coretext_with(
+    mut s: MacSession,
+    offscreen: bool,
+) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    let ct = MacCoreTextSystem.capture(s.window, s.tree)
+    let kind = s.tree.step_frame(mut s.window, ct)
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let serial = ui.MacReceiptHost.arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    s.stats.armed += 1u64
+    let empty: [u8; 0] = []
+    let _ = if offscreen {
+        s.window.flush_offscreen(empty, kind, false)
+    } else {
+        s.window.flush(empty, kind, s.tree.wants_frame_now())
+    }
+    true
+}
+
+/// Steps `Tree` using live macOS CoreText metrics and submits a `#27`-armed onscreen frame.
+pub fn MacSession.step_and_present_coretext(mut s: MacSession) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    s.step_and_present_coretext_with(false)
+}
+
+/// Steps `Tree` using live macOS CoreText metrics and flushes an offscreen frame.
+pub fn MacSession.step_and_present_coretext_offscreen(mut s: MacSession) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
+    s.step_and_present_coretext_with(true)
+}
+
+pub fn MacSession.ime_cursor_rect(s: MacSession) -> Option<vein_ui_engine.ImeCandidateRect> {
+    s.tree.ime_cursor_rect()
+}
+
+pub fn MacSession.presented_ime_cursor_rect(
+    s: MacSession,
+) -> Result<vein_ui_engine.ImeCandidateRect, vein_ui_engine.GeometryError> {
+    s.tree.presented_ime_cursor_rect()
+}
+
+pub fn MacSession.text_selection(s: MacSession, id: ui.Id) -> Option<vein_ui_engine.TextSelectionInfo> {
+    s.tree.text_selection(id)
+}
+
+pub fn MacSession.is_composing(s: MacSession) -> bool { s.tree.is_composing() }
+pub fn MacSession.preedit_text(s: MacSession) -> str { s.tree.preedit_text() }
+pub fn MacSession.value_of(s: MacSession, id: ui.Id) -> Option<str> { s.tree.value_of(id) }
+
+pub fn MacSession.check_text_coherence(
+    s: MacSession,
+    id: ui.Id,
+) -> Result<vein_ui_engine.TextCoherenceReport, vein_ui_engine.GeometryError> {
+    s.tree.check_text_coherence(id)
+}
+
+/// Synchronizes `Tree`'s active IME candidate rect to macOS `UiMetalView` (`blood_ui_set_ime_cursor`).
+pub fn MacSession.sync_ime_cursor(mut s: MacSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let cur = match s.tree.ime_cursor_rect() {
+        .Some(c) => ui.ImeCursor.at(c.rect, c.sel_start_utf16, c.sel_end_utf16)
+        .None => ui.ImeCursor.inactive()
+    }
+    s.window.set_ime_cursor(cur)
+}
+
+pub fn MacSession.register_font(mut s: MacSession, face: u8, spec: str, weight: u8) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.font(face, spec, weight)
+}
+
+pub fn MacSession.measure_text(s: MacSession, text: str, size_pt: f32, weight: u8, family: str) -> f32 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 0.0 }
+    s.window.measure_text(text, size_pt, weight, family)
+}
+
+pub fn MacSession.font_metrics(s: MacSession, size_pt: f32, face: u8) -> Option<ui.FontMetrics> needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return .None }
+    s.window.font_metrics(size_pt, face)
+}
+
+/// Computes CoreText per-grapheme caret stops (`ui.host_field_offsets` / `CTLineGetOffsetForStringIndex`)
+/// for `text` on the live Mac host window.
+pub fn MacSession.measure_field_offsets(
+    s: MacSession,
+    text: str,
+    size_pt: f32,
+    face: u8,
+) -> (Vec<u64>, Vec<f32>) needs { ui.WindowHost } {
+    let bytes_at: Vec<u64> = []
+    let xs: Vec<f32> = []
+    if s.closed || !s.window.is_open() { return (move bytes_at, move xs) }
+    let raw = std.bytes.of_str(text)
+    let view = raw.view_of()
+    let at: u64 = 0u64
+    bytes_at.push(0u64)
+    while at < view.len {
+        let next = ui.next_utf8_cluster(view, at, view.len)
+        at = if next > at { next } else { at + 1u64 }
+        bytes_at.push(at)
+    }
+    let _ = ui.host_field_offsets(s.host_handle, raw, size_pt, face.to_u64(), bytes_at, mut xs)
+    (move bytes_at, move xs)
+}
+
+/// Lays out a `ui.TextField` against this window's live CoreText `host_handle`.
+pub fn MacSession.layout_text_field(
+    s: MacSession,
+    mut f: ui.TextField,
+    font: ui.FieldFont,
+    width: f32,
+) needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return }
+    f.layout(s.host_handle, font, width)
+}
+
+pub fn MacSession.clipboard_read(s: MacSession) -> Option<str> needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return .None }
+    s.window.clipboard_read()
+}
+
+pub fn MacSession.clipboard_write(s: MacSession, text: str) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.clipboard_write(text)
+}
+
+/// Copies the active selection in `id` to the macOS pasteboard (`NSPasteboard`).
+pub fn MacSession.copy_selection_to_clipboard(mut s: MacSession, id: ui.Id) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(sel) = s.tree.selected_text(id) else { return false }
+    if !s.window.clipboard_write(sel) { return false }
+    s.tree.set_clipboard_text(sel)
+    true
+}
+
+/// Cuts the active selection in `id` ONLY if writing to `NSPasteboard` succeeds.
+pub fn MacSession.cut_selection_to_clipboard(mut s: MacSession, id: ui.Id) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(sel) = s.tree.selected_text(id) else { return false }
+    if !s.window.clipboard_write(sel) { return false }
+    s.tree.set_clipboard_text(sel)
+    s.tree.cut_selection(s.tree.presented_stamp(), id)
+}
+
+/// Pastes non-empty single-line text from `NSPasteboard` into the focused field.
+/// Never falls back to stale cache or erases selection on empty/failed pasteboard read.
+pub fn MacSession.paste_from_clipboard(mut s: MacSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(text) = s.window.clipboard_read() else { return false }
+    s.tree.set_clipboard_text(text)
+    s.tree.paste_text(s.tree.presented_stamp(), text)
+}
+
+pub fn MacSession.apply_preedit(
+    mut s: MacSession,
+    stamp: ui.authority.Stamp,
+    text: str,
+    cursor_start: u32,
+    cursor_end: u32,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.apply_preedit(stamp, text, cursor_start, cursor_end)
+}
+
+pub fn MacSession.apply_commit(
+    mut s: MacSession,
+    stamp: ui.authority.Stamp,
+    text: str,
+    composed: bool,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.apply_commit(stamp, text, composed)
+}
+
+pub fn MacSession.route_text_key(
+    mut s: MacSession,
+    stamp: ui.authority.Stamp,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.route_text_key(stamp, key, mods)
+}
+
+pub fn MacSession.undo_field(mut s: MacSession, stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    s.tree.undo_field(stamp, id)
+}
+
+pub fn MacSession.redo_field(mut s: MacSession, stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    s.tree.redo_field(stamp, id)
+}
+
+/// Routes a native `ui.engine.HostEvent` including `EV_PREEDIT`, `EV_COMMIT`, `Escape` preedit
+/// cancel, and `Cmd+C/X/V` macOS pasteboard sync against the confirmed displayed `Stamp`.
+pub fn MacSession.route_ime_host_event(
+    mut s: MacSession,
+    ev: ui.engine.HostEvent,
+) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
+    let stamp = s.tree.presented_stamp()
+    if ev.kind == ui.engine.EV_PREEDIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        if ev.mods == 0u32 || text.len == 0u64 {
+            return .Some(s.tree.apply_preedit(stamp, "", 0u32, 0u32))
+        }
+        let cs = if ev.a < 0 { 0u32 } else { ev.a.to_u32() }
+        let ce = if ev.b < 0 { 0u32 } else { ev.b.to_u32() }
+        return .Some(s.tree.apply_preedit(stamp, text, cs, ce))
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        let composed = (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
+        return .Some(s.tree.apply_commit(stamp, text, composed))
+    }
+    if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
+        let key = ui.engine.mac_key(ev.a)
+        let mods = ui.engine.mac_mods(ev.mods)
+        if key is .Escape {
+            return .Some(s.tree.route_text_key(stamp, .Escape, mods))
+        }
+        if mods.cmd && !mods.opt && !mods.ctrl && !mods.shift {
+            let ch: u32 = match key {
+                .Char { ch } => if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                _ => 0u32
+            }
+            let foc = s.tree.focused()
+            if !foc.is_none() && (ch == 99u32 || ch == 120u32 || ch == 118u32) {
+                if !s.tree.has_presented() {
+                    return .Some(.Rejected { reason: .Unconfirmed })
+                }
+                let ok = if ch == 99u32 {
+                    s.copy_selection_to_clipboard(foc)
+                } else if ch == 120u32 {
+                    s.cut_selection_to_clipboard(foc)
+                } else {
+                    s.paste_from_clipboard()
+                }
+                return .Some(.Delivered {
+                    outcome: vein_ui_engine.RoutedOutcome {
+                        stamp
+                        target: .Some(foc)
+                        key_handled: ok
+                    }
+                })
+            }
+        }
+    }
+    s.route_host_event_displayed(ev)
+}

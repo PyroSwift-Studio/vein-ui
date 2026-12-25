@@ -1,0 +1,414 @@
+namespace vein_pacing_motion
+
+fn confirm(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn motion_nodes(shifted: bool) -> Vec<vein_ui_engine.Node> {
+    let children: Vec<vein_ui_engine.Node> = []
+    if shifted {
+        children.push(vein_ui_engine.Node {
+            key: "spacer"
+            kind: .Rect
+            layout: ui.Box.fixed(120.0, 20.0)
+        })
+    }
+    children.push(vein_ui_engine.Node {
+        key: "badge"
+        kind: .Button {
+            label: if shifted { "Moved" } else { "Start" }
+            action: 42u64
+            enabled: true
+        }
+        layout: ui.Box.fixed(80.0, 32.0)
+        paint: vein_ui_engine.NodePaint {
+            bg: .Some(if shifted {
+                ui.Color.from_rgb(0x2288ffu32, 1.0)
+            } else {
+                ui.Color.from_rgb(0xff4422u32, 1.0)
+            })
+            radius: if shifted { 16.0 } else { 4.0 }
+            animate: true
+        }
+    })
+    [
+        vein_ui_engine.Node {
+            key: "bar"
+            kind: .Row
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 40.0 } }
+            children: move children
+        }
+    ]
+}
+
+test "frame_schedule distinguishes initial rebuild, settled idle, hidden disarm, and active motion" {
+    let t = vein_ui_engine.Tree.open(32u64, 320.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    // Before first step: open rebuild is pending.
+    let s0 = t.frame_schedule()
+    assert s0.should_render()
+    assert s0.commit_rev == 0u64
+    assert s0.motion_policy == .InstantSnapAll
+    assert s0.decision == .RenderNow { kind: .Rebuild, active_motion: false, reduced_motion: true }
+
+    t.prefer_motion(.Full)
+    t.commit_nodes(0u64, motion_nodes(false), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 1u64)
+
+    // After initial commit & confirm with no change: Idle and disarmed.
+    let s1 = t.frame_schedule()
+    assert !s1.should_render()
+    assert s1.should_disarm()
+    assert s1.commit_rev == 1u64
+    assert s1.motion_policy == .Full
+    assert s1.decision == .Idle
+
+    // Commit a moved layout under MotionPref.Full -> motion is active!
+    t.commit_nodes(1u64, motion_nodes(true), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 2u64)
+    let s2 = t.frame_schedule()
+    assert s2.commit_rev == 2u64
+    assert s2.should_render()
+    assert s2.decision == .RenderNow { kind: .Paint, active_motion: true, reduced_motion: false }
+
+    // Hiding immediately disarms scheduling without advancing commit_rev.
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, motion: .Full })
+    let s3 = t.frame_schedule()
+    assert s3.commit_rev == 2u64
+    assert !s3.should_render()
+    assert s3.should_disarm()
+    assert s3.decision == .Hidden
+}
+
+fn semantic_motion_nodes(shifted: bool) -> Vec<vein_ui_engine.Node> {
+    let children: Vec<vein_ui_engine.Node> = []
+    if shifted {
+        children.push(vein_ui_engine.Node {
+            key: "spacer"
+            kind: .Rect
+            layout: ui.Box.fixed(120.0, 20.0)
+        })
+    }
+    children.push(vein_ui_engine.Node {
+        key: "badge"
+        kind: .Button {
+            label: if shifted { "Moved" } else { "Start" }
+            action: 42u64
+            enabled: true
+        }
+        layout: ui.Box.fixed(80.0, 32.0)
+        paint: vein_ui_engine.NodePaint {
+            bg: .Some(if shifted {
+                ui.Color.from_rgb(0x2288ffu32, 1.0)
+            } else {
+                ui.Color.from_rgb(0xff4422u32, 1.0)
+            })
+            radius: if shifted { 16.0 } else { 4.0 }
+            animate: true
+        }
+        semantics: .Some(ui.CompositeSem { role: .Option, selected: shifted })
+    })
+    [
+        vein_ui_engine.Node {
+            key: "list"
+            kind: .Row
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 40.0 } }
+            semantics: .Some(ui.CompositeSem { role: .ListBox })
+            children: move children
+        }
+    ]
+}
+
+test "fixed-clock animation ticks preserve commit_rev, keep identity/geometry/semantics coherent, and stop drawing once settled" {
+    let t = vein_ui_engine.Tree.open(32u64, 320.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let badge = vein_ui_engine.node_id("list", "badge")
+    let t0: u64 = 100_000_000u64
+    let dt: u64 = 16_666_667u64
+    t.prefer_motion(.Full)
+    t.input(.Tick { now_ns: t0 })
+
+    t.commit_nodes(0u64, semantic_motion_nodes(false), mut shell, ui.OutlineText {})?
+    assert t.revision() == 1u64
+    let _ = confirm(mut t, 1u64)
+    let .Some(initial_pick) = t.control(badge) else { assert false; return }
+    let .Ok(g0) = t.presented_geometry(badge) else { assert false; return }
+    assert g0.rect.x == 0.0
+    assert t.presented_label(badge) == .Some("Start, button")
+    assert t.displayed_composite(badge) == .Some(ui.CompositeSem { role: .Option, selected: false })
+
+    // Commit shifted layout at t0: commit_rev increments to 2, animation starts from x=0 toward x=120.
+    t.commit_nodes(1u64, semantic_motion_nodes(true), mut shell, ui.OutlineText {})?
+    assert t.revision() == 2u64
+    let s_commit = confirm(mut t, 2u64)
+    let .Ok(g_start) = t.presented_geometry(badge) else { assert false; return }
+    assert g_start.stamp == s_commit
+    assert g_start.laid.x == 120.0
+    assert g_start.rect.x == 0.0
+
+    // Fixed-clock animation stepping: commit_rev stays 2, frames are Paint-only, geometry moves monotonically,
+    // and identity + semantics stay coherent with the confirmed PresentedSnapshot at every step.
+    let prev_x: f32 = 0.0
+    let fence: u64 = 3u64
+    let saw_mid_flight = false
+    let settled = false
+    for step_ix in 1u64..120u64 {
+        let now = t0 + step_ix * dt
+        let step_res = t.step_at_clock(now, mut shell, ui.OutlineText {})
+        assert step_res.commit_rev_before == 2u64 && step_res.commit_rev_after == 2u64
+        if step_res.is_idle() {
+            settled = true
+            break
+        }
+        assert step_res.submitted
+        assert step_res.is_animation_tick()
+        let .Some(prep_stamp) = step_res.prepared_stamp else { assert false; return }
+        // Before receipt confirmation, presented_geometry remains at the prior confirmed stamp.
+        assert t.presented_stamp() != prep_stamp
+        let stamp_k = confirm(mut t, fence)
+        fence += 1u64
+        assert stamp_k == prep_stamp
+
+        let .Ok(gk) = t.presented_geometry(badge) else { assert false; return }
+        assert gk.stamp == stamp_k
+        assert gk.rect.x >= prev_x && gk.rect.x <= 120.0
+        if gk.rect.x > 0.5 && gk.rect.x < 119.5 {
+            saw_mid_flight = true
+            assert gk.translate_dx == gk.rect.x - 120.0
+        }
+        prev_x = gk.rect.x
+
+        // Identity and semantics remain coherent at the exact confirmed frame.
+        let .Some(pick_k) = t.control(badge) else { assert false; return }
+        assert pick_k.target.owner == initial_pick.target.owner
+        assert t.presented_label(badge) == .Some("Moved, button, selected")
+        assert t.displayed_composite(badge) == .Some(ui.CompositeSem { role: .Option, selected: true })
+
+        // Hit routing against confirmed stamp succeeds at the current animated rect.
+        let hit = t.route_input(stamp_k, .PointerMove { x: gk.rect.x + 10.0, y: gk.rect.y + 10.0 })
+        assert hit is .Delivered { outcome } && outcome.target == .Some(badge)
+
+        if step_res.schedule_after.decision == .Idle {
+            settled = true
+            break
+        }
+    }
+    assert saw_mid_flight
+    assert settled
+    assert (prev_x - 120.0).abs() < 0.05
+
+    // Settled idle: 60 further fixed-clock ticks must produce 0 draws / 0 FakeShell presentations.
+    let presented_before_idle = shell.presented
+    let rev_before_idle = t.revision()
+    for k in 1u64..61u64 {
+        let now = t0 + (120u64 + k) * dt
+        let r = t.step_at_clock(now, mut shell, ui.OutlineText {})
+        assert r.is_idle() && !r.submitted
+        assert r.schedule_after.decision == .Idle
+        assert r.schedule_after.should_disarm()
+    }
+    assert shell.presented == presented_before_idle
+    assert t.revision() == rev_before_idle
+}
+
+test "hidden disarm and BlockedOnBacking enforce zero redraws mid-flight and resume cleanly" {
+    let t = vein_ui_engine.Tree.open(32u64, 320.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let badge = vein_ui_engine.node_id("list", "badge")
+    let t0: u64 = 200_000_000u64
+    let dt: u64 = 16_666_667u64
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        motion: .Full
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 320.0, logical_height: 120.0, pixel_width: 640u32, pixel_height: 240u32
+        })
+    })
+    t.input(.Tick { now_ns: t0 })
+    t.commit_nodes(0u64, semantic_motion_nodes(false), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 1u64)
+
+    // Start animation and step one mid-flight frame.
+    t.commit_nodes(1u64, semantic_motion_nodes(true), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 2u64)
+    let r1 = t.step_at_clock(t0 + dt, mut shell, ui.OutlineText {})
+    assert r1.submitted && r1.is_animation_tick()
+    let _ = confirm(mut t, 3u64)
+    let .Ok(g_mid) = t.presented_geometry(badge) else { assert false; return }
+    assert g_mid.rect.x > 0.0 && g_mid.rect.x < 120.0
+
+    // Hide mid-flight -> Hidden decision, zero redraws across 15 ticks.
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        motion: .Full
+        visible: false
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 320.0, logical_height: 120.0, pixel_width: 640u32, pixel_height: 240u32
+        })
+    })
+    assert !t.wants_frame_now() && t.next_deadline_ns() is .None
+    assert !t.can_submit_present()
+    let presented_hidden = shell.presented
+    for k in 2u64..17u64 {
+        let rh = t.step_at_clock(t0 + k * dt, mut shell, ui.OutlineText {})
+        assert rh.is_idle() && !rh.submitted
+        assert rh.schedule_after.decision == .Hidden
+        assert rh.schedule_after.should_disarm()
+    }
+    assert shell.presented == presented_hidden
+
+    // Show again and verify clean settlement without changing commit_rev.
+    let rev_before = t.revision()
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        motion: .Full
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 320.0, logical_height: 120.0, pixel_width: 640u32, pixel_height: 240u32
+        })
+    })
+    let rs = t.step_at_clock(t0 + 18u64 * dt, mut shell, ui.OutlineText {})
+    assert rs.submitted && rs.commit_rev_after == rev_before
+    let _ = confirm(mut t, 4u64)
+    let .Ok(g_show) = t.presented_geometry(badge) else { assert false; return }
+    assert g_show.rect.x == 120.0
+
+    // Resize triggers BlockedOnBacking -> zero draws until observe_backing, then Relayout!
+    t.input(.Resize { width: 400.0, height: 180.0 })
+    let sched_blk = t.frame_schedule()
+    assert sched_blk.decision == .BlockedOnBacking && sched_blk.should_disarm()
+    let presented_blk = shell.presented
+    let r_blk = t.step_at_clock(t0 + 19u64 * dt, mut shell, ui.OutlineText {})
+    assert r_blk.is_idle() && !r_blk.submitted && shell.presented == presented_blk
+
+    let .Some(req) = t.backing_request() else { assert false; return }
+    assert t.observe_backing(req, vein_ui_engine.BackingGeometry {
+        logical_width: 400.0, logical_height: 180.0, pixel_width: 800u32, pixel_height: 360u32
+    }, 2.0)
+    let r_relayout = t.step_at_clock(t0 + 20u64 * dt, mut shell, ui.OutlineText {})
+    assert r_relayout.submitted && r_relayout.is_layout_relayout()
+    assert !r_relayout.is_commit_rebuild() && !r_relayout.is_animation_tick()
+    assert r_relayout.commit_rev_before == rev_before && r_relayout.commit_rev_after == rev_before
+    let _ = confirm(mut t, 5u64)
+}
+
+struct StyleCaptureShell {
+    last_radius: f32 = 0.0
+    last_r: f32 = 0.0
+    last_b: f32 = 0.0
+    presents: u64 = 0u64
+    target: ui.Id
+}
+impl ui.engine.Backend for StyleCaptureShell {
+    fn present(mut sh: StyleCaptureShell, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        let _ = decl
+        let _ = out
+        let _ = kind
+        sh.presents += 1u64
+        for i in 0u64..shown.id.len() {
+            if shown.id[i] == sh.target {
+                sh.last_radius = shown.style[i].radius
+                if shown.style[i].bg is .Some(c) {
+                    sh.last_r = c.r
+                    sh.last_b = c.b
+                }
+            }
+        }
+    }
+    fn access(mut sh: StyleCaptureShell, a: ui.engine.Access) { let _ = a }
+    fn fullscreen(mut sh: StyleCaptureShell) {}
+    fn projects_paint() -> bool { false }
+}
+
+test "reduced-motion snaps geometry immediately while fading color, and mid-flight preference switch settles" {
+    let badge = vein_ui_engine.node_id("list", "badge")
+    let t = vein_ui_engine.Tree.open(32u64, 320.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = StyleCaptureShell { target: badge }
+    let t0: u64 = 300_000_000u64
+    let dt: u64 = 16_666_667u64
+
+    t.prefer_motion(.Reduced)
+    t.input(.Tick { now_ns: t0 })
+    t.commit_nodes(0u64, semantic_motion_nodes(false), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 1u64)
+
+    // Under MotionPref.Reduced: geometry (x: 0->120, radius: 4->16) snaps immediately,
+    // while bg fade (red->blue) remains animated across ticks until settled.
+    t.commit_nodes(1u64, semantic_motion_nodes(true), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, 2u64)
+    let .Ok(g_imm) = t.presented_geometry(badge) else { assert false; return }
+    assert g_imm.rect.x == 120.0
+    assert (shell.last_radius - 16.0).abs() < 0.01
+    let sched_red = t.frame_schedule()
+    assert sched_red.motion_policy == .ReducedSnapGeometry
+    assert sched_red.decision == .RenderNow { kind: .Paint, active_motion: true, reduced_motion: true }
+
+    // First tick shows mid-flight color fade while geometry stays snapped at x=120.0.
+    let r1 = t.step_at_clock(t0 + dt, mut shell, ui.OutlineText {})
+    assert r1.submitted && r1.is_animation_tick()
+    let _ = confirm(mut t, 3u64)
+    let .Ok(g1) = t.presented_geometry(badge) else { assert false; return }
+    assert g1.rect.x == 120.0
+    assert shell.last_r > 0.1 && shell.last_r < 0.99
+    assert shell.last_b > 0.1 && shell.last_b < 0.99
+
+    // Backward clock tick must not rewind or corrupt state.
+    let r_back = t.step_at_clock(t0, mut shell, ui.OutlineText {})
+    let _ = r_back
+
+    // Step until color fade settles -> Idle with 0 draws afterward.
+    let fence = 4u64
+    let settled = false
+    for k in 2u64..120u64 {
+        let rk = t.step_at_clock(t0 + k * dt, mut shell, ui.OutlineText {})
+        if rk.is_idle() { settled = true; break }
+        let _ = confirm(mut t, fence)
+        fence += 1u64
+        if rk.schedule_after.decision == .Idle { settled = true; break }
+    }
+    assert settled
+    let presents_idle = shell.presents
+    let r_idle = t.step_at_clock(t0 + 130u64 * dt, mut shell, ui.OutlineText {})
+    assert r_idle.is_idle() && shell.presents == presents_idle
+
+    // Mid-flight switch Full -> Reduced snaps geometry immediately in one step.
+    t.prefer_motion(.Full)
+    t.commit_nodes(2u64, semantic_motion_nodes(false), mut shell, ui.OutlineText {})?
+    let _ = confirm(mut t, fence)
+    fence += 1u64
+    let r_full = t.step_at_clock(t0 + 131u64 * dt, mut shell, ui.OutlineText {})
+    assert r_full.submitted
+    let _ = confirm(mut t, fence)
+    fence += 1u64
+    let .Ok(g_full) = t.presented_geometry(badge) else { assert false; return }
+    assert g_full.rect.x > 0.5 && g_full.rect.x < 119.5
+
+    t.prefer_motion(.Reduced)
+    let r_snap = t.step_at_clock(t0 + 132u64 * dt, mut shell, ui.OutlineText {})
+    assert r_snap.submitted
+    let _ = confirm(mut t, fence)
+    let .Ok(g_snapped) = t.presented_geometry(badge) else { assert false; return }
+    assert g_snapped.rect.x == 0.0
+}
+
+
