@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_svg_motion.script, events, links, CSS, SMIL elements and morphing are rejected before any raster (depth 0, Direct) unprepared
+refused vein_svg_motion.script, events, links, CSS, SMIL elements and morphing are rejected before any raster: [check] rejected type_mismatch: expected `[u8; 41]`, found `[u8; 106]` (vein_svg_motion.script, events, links, CSS, SMIL elements and morphing are rejected before any raster) at fixtures/svg-motion/motion_tests.blood:62:67 (expr 45)
+  --> fixtures/svg-motion/motion_tests.blood:62:67
+   |
+62 |     for invalid in [b"<svg width='8' height='8'><script/></svg>", b"<svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000' onclick='a'/></svg>", b"<svg width='8' height='8'><image href='https://x'/></svg>", b"<svg width='8' height='8'><style/></svg>", b"<svg width='8' height='8'><animate attributeName='d'/></svg>", b"<svg width='8' height='8'><foreignObject/></svg>", b"<svg width='8' height='8'><text/></svg>", b"<!DOCTYPE svg><svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>"] {
+listed=0 picked=5 executed=4 passed=4 failed=0 skipped=0 refused=1

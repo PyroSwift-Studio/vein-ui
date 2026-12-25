@@ -1,0 +1,3 @@
+staged GIF accessor patch (original_sha256=89ae34c2887b7977d6d251bf28b9238beb64e364ba0539f15029283563660bd5)
+90c735e9ff917f83430b573235f4a195cdc85a003c7376f03dbcec9d427f5346  /tmp/vein-rendering-39/patches/blood-v0.0.22-gif-accessors.blood
+3340caff582997dce5d244bf870e41295f11609a14ae6823af12b68f8dfbe0f5  /tmp/vein-rendering-39/build/svg-motion.G86QIg/ws/pkg/image/gif.blood
