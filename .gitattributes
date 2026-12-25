@@ -1,0 +1,2 @@
+# Unified diff context includes a required space on blank source lines.
+patches/*.patch whitespace=-blank-at-eol,-blank-at-eof

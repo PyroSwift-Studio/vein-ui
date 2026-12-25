@@ -1,0 +1,5 @@
+# Framework 50: independent review repair evidence
+
+Independent Standards and Spec reviews identified two real layout defects in initial commit 0e6fbf0. Both are reproduced in the red logs and fixed in fbe9ade: wrapped line cross metrics now use the same resolved percentage cross heights as actual placement (all four alignment modes and explicit overflow), and intrinsic minimum/explicit max text width triggers the real wrap probe when the measured full text does not fit. Public place_frame cold scratch reservation is covered too.
+
+Exact staged source hashes checked. Fresh patched gate: 20/20 constraint-flow, 22/22 identity, 37/37 pinned original slab layout, 18/18 pinned original memo layout. Separate portable asset-only gate: 43/43 static/async/GIF/APNG/WebP/SVG/cross-format regression. Total **140/140** positive distinct cases, seven expected compiler refusals. The original [historical evidence](../framework-50/README.md) remains unchanged. No native foreground, GPU, paid CI or remote writes. Test metric provenance is pinned compiler logical OutlineText/FakeShell, not native qualification.
