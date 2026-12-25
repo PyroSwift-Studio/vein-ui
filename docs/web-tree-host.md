@@ -403,3 +403,18 @@ See [frozen workload and budgets](web-managed-budget.md) and
 `WEB_PREVIEW_MANAGED=1` runs both real Chromium managed browser lanes;
 the full gate includes them. The actual managed DPR/resize/hidden
 cancellation qualifies the pending-virtual-request portion of #69.
+
+## Web 09: integrated anonymous dashboard
+
+`dashboard.html` composes the same #56 dashboard declarations and deterministic
+collection seed in the retained browser Tree. The ordinary responsive board,
+cards, scroller, anchor/menu/modal, native TextEntry, range, two alerts and
+nested choices share that Tree and its current composed receipt. The browser
+does not expose background alerts during a modal. Retained alert owners
+are discovered in the bounded declaration plane, validated against exact
+semantic role and overlay scope; alert text lives in the AX mirror, not a
+second model. Initial empty fields legitimately have text revision 0, so the
+loader compares the header revision to that exact retained FieldBinding.
+Zero therefore neither bypasses stale-owner/receipt checks nor poisons a
+fresh editor. The full gate now includes two actual Chromium dashboard lanes
+and a forged-empty-revision/alert-owner raw negative. See [integrated exact evidence and qualification matrix](../evidence/ticket-71-dashboard/README.md).

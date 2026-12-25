@@ -1,0 +1,20 @@
+asset-host-gpu.json PASS
+asset-host.json PASS
+assets-canvas.json PASS
+assets-gpu.json PASS
+canvas.json PASS
+dashboard-gpu.json PASS
+dashboard.json PASS
+editor-gpu.json PASS
+editor.json PASS
+environment-gpu.json PASS
+environment.json PASS
+fallback.json PASS
+gpu.json PASS
+managed-gpu.json PASS
+managed.json PASS
+routing-gpu.json PASS
+routing.json PASS
+semantics-gpu.json PASS
+semantics.json PASS
+{"renderer":"Vein / Blood Wasm / Canvas 2D","painted":true,"labelsPainted":true,"before":[{"id":"1ce2effebdc79012","name":"Alpha — reorder","y":221.875},{"id":"8df27992b2d919cd","name":"Beta — count","y":263.875}],"reordered":[{"id":"8df27992b2d919cd","name":"Beta — count","y":221.875},{"id":"1ce2effebdc79012","name":"Alpha — reorder","y":263.875}],"after":[{"id":"1ce2effebdc79012","name":"Alpha — reorder","y":221.875},{"id":"8df27992b2d919cd","name":"Beta — count","y":263.875}],"stableNode":true,"idle":"5 · at rest","closed":true,"browserComposed":true,"physicalScanout":false}

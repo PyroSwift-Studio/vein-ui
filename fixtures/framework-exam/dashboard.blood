@@ -1,0 +1,96 @@
+namespace vein_ui_engine
+
+// Shared native and browser fixture declarations; consumer state and host differ.
+pub fn exam_records(enabled: bool) -> Vec<ListRecord> {
+    let rows: Vec<ListRecord> = []
+    if enabled {
+        for i in 0u64..100000u64 {
+            rows.push(ListRecord { key: i + 1u64, label: "record ${i+1u64}", detail: "status",
+                estimate: 16.0 + (i%3u64).to_f32()*8.0, header: i%100u64 == 0u64 })
+        }
+    }
+    move rows
+}
+
+fn exam_board_id() -> ui.Id { vein_ui_engine.group_id("board") }
+fn exam_trigger_id() -> ui.Id { exam_board_id().child("scroller").child("body").child("trigger") }
+fn exam_menu_id() -> ui.Id { vein_ui_engine.overlay_id("menu") }
+fn exam_modal_id() -> ui.Id { vein_ui_engine.overlay_id("modal") }
+
+pub fn exam_before(cyclic: bool, base: u64) -> Vec<vein_ui_engine.Node> {
+    let width: ui.Sizing = if cyclic { .Hug } else { .Fill }
+    [vein_ui_engine.Node { key: "board", kind: .Column,
+        container_name: .Some("board-width"), layout: ui.Box { w: width, h: .Hug }, children: [
+        vein_ui_engine.Node { key: "toolbar", kind: .Row,
+            layout: ui.Box { w: .Fill, h: .Fixed(24.0) }, children: [
+                vein_ui_engine.Node { key: "refresh", kind: .Button { label: "Refresh", action: base + 7u64 }, layout: ui.Box.fixed(80.0, 24.0), paint: vein_ui_engine.NodePaint { fill_role: .Some(.Surface), ink_role: .Some(.Text) } },
+                vein_ui_engine.Node { key: "status", kind: .Text { label: "Records ready" }, layout: ui.Box.fixed(180.0, 24.0),
+                    semantics: .Some(ui.CompositeSem { role: .Alert }) }
+            ] },
+        vein_ui_engine.Node { key: "navigation", kind: .Responsive { container: "board-width", min_width: 500.0 },
+            layout: ui.Box { w: .Fill, h: .Fixed(32.0) }, children: [
+                vein_ui_engine.Node { key: "compact", kind: .Button { label: "Navigation", action: base + 8u64 }, layout: ui.Box.fixed(120.0, 32.0) }
+            ], wide_children: [
+                vein_ui_engine.Node { key: "sidebar", kind: .Button { label: "All records", action: base + 9u64 }, layout: ui.Box.fixed(160.0, 32.0) }
+            ] },
+        vein_ui_engine.Node { key: "cards", kind: .Grid { plan: ui.GridPlan {
+            columns: [ui.GridColumn.fixed(100.0), ui.GridColumn.fr(1.0), ui.GridColumn.fr(2.0)],
+            cells: [ui.GridCell { row: 0u64, col: 0u64 }, ui.GridCell { row: 0u64, col: 1u64 }, ui.GridCell { row: 0u64, col: 2u64 }]
+            } }, layout: ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, children: [
+                vein_ui_engine.Node { key: "count", kind: .Rect, layout: ui.Box { w: .Fill, h: .Fixed(40.0) } },
+                vein_ui_engine.Node { key: "selected", kind: .Rect, layout: ui.Box { w: .Fill, h: .Fixed(40.0) } },
+                vein_ui_engine.Node { key: "latency", kind: .Rect, layout: ui.Box { w: .Fill, h: .Fixed(40.0) } }
+            ] },
+        vein_ui_engine.Node { key: "scroller", kind: .Scroll, layout: ui.Box.fixed(150.0, 80.0),
+            paint: vein_ui_engine.NodePaint { clip_children: true, radius: 12.0 }, children: [
+                vein_ui_engine.Node { key: "body", kind: .Column, layout: ui.Box { h: .Hug }, children: [
+                    vein_ui_engine.Node { key: "title", kind: .Rect, layout: ui.Box.fixed(120.0, 48.0) },
+                    vein_ui_engine.Node { key: "trigger", kind: .Button { label: "Inspect", action: base + 10u64 }, layout: ui.Box.fixed(80.0, 24.0) },
+                    vein_ui_engine.Node { key: "tail", kind: .Rect, layout: ui.Box.fixed(120.0, 200.0) }
+                ] }
+            ] }
+    ] }]
+}
+
+// State belongs to the consumer. Requests become actual actions only after
+// the host admits the exact route in this same tree.
+pub fn exam_portals(level: u64, range_value: u64, field_value: str, base: u64, second: bool) -> Vec<vein_ui_engine.Node> {
+    let out: Vec<vein_ui_engine.Node> = []
+    if level >= 1u64 {
+        out.push(vein_ui_engine.Node { key: "menu", kind: .Portal { spec: vein_ui_engine.OverlaySpec {
+            anchor: exam_trigger_id(), dismiss_action: base + 90u64, dismiss_on_outside: false
+        } }, layout: ui.Box.fixed(120.0, 60.0), children: [
+            vein_ui_engine.Node { key: "detail", kind: .Button { label: "Open detail", action: base + 11u64 }, layout: ui.Box.fixed(120.0, 30.0) },
+            vein_ui_engine.Node { key: "close", kind: .Button { label: "Dismiss", action: base + 90u64 }, layout: ui.Box.fixed(120.0, 30.0) }
+        ] })
+    }
+    if level >= 2u64 {
+        out.push(vein_ui_engine.Node { key: "modal", kind: .Portal { spec: vein_ui_engine.OverlaySpec {
+            anchor: exam_menu_id().child("detail"), modal: true, placement: .RightStart, dismiss_action: base + 91u64
+        } }, layout: ui.Box.fixed(160.0, 120.0), children: [
+            vein_ui_engine.Node { key: "field", kind: .Field { label: "Query", value: field_value.clone() }, layout: ui.Box.fixed(140.0, 30.0),
+                semantics: .Some(ui.CompositeSem { role: .TextEntry }) },
+            vein_ui_engine.Node { key: "range", kind: .Button { label: "Threshold", action: base + 12u64 }, layout: ui.Box.fixed(140.0, 25.0),
+                semantics: .Some(ui.CompositeSem { role: .Range, range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: range_value, step: 3u64 }), description: exam_modal_id().child("hint") }) },
+            vein_ui_engine.Node { key: "hint", kind: .Text { label: "Set threshold" }, layout: ui.Box.fixed(140.0, 20.0),
+                semantics: .Some(ui.CompositeSem { role: .Alert }) },
+            vein_ui_engine.Node { key: "more", kind: .Button { label: "Options", action: base + 13u64 }, layout: ui.Box.fixed(100.0, 30.0) }
+        ] })
+    }
+    if level >= 3u64 {
+        out.push(vein_ui_engine.Node { key: "nested", kind: .Portal { spec: vein_ui_engine.OverlaySpec {
+            anchor: exam_modal_id().child("more"), dismiss_action: base + 92u64, placement: .RightStart
+        } }, layout: ui.Box.fixed(120.0, 75.0), children: [
+            vein_ui_engine.Node { key: "choices", kind: .Column,
+                semantics: .Some(ui.CompositeSem { role: .ListBox }), children: [
+                    vein_ui_engine.Node { key: "a", kind: .Button { label: "First", action: base + 14u64 }, layout: ui.Box.fixed(120.0, 25.0),
+                        semantics: .Some(ui.CompositeSem { role: .Option, selected: !second }) },
+                    vein_ui_engine.Node { key: "skip", kind: .Button { label: "Unavailable", action: base + 15u64, enabled: false }, layout: ui.Box.fixed(120.0, 25.0),
+                        semantics: .Some(ui.CompositeSem { role: .Option }) },
+                    vein_ui_engine.Node { key: "b", kind: .Button { label: "Second", action: base + 16u64 }, layout: ui.Box.fixed(120.0, 25.0),
+                        semantics: .Some(ui.CompositeSem { role: .Option, selected: second }) }
+                ] }
+        ] })
+    }
+    out
+}

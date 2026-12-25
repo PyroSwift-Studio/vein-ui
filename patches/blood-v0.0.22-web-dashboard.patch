@@ -1,0 +1,114 @@
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -329,6 +329,7 @@
+     if (![ink.fontSize,ink.paddingLeft,ink.paddingTop,ink.paddingRight,ink.paddingBottom,ink.lineHeight].every((v,i)=>Math.abs(parseFloat(v)-c.metrics[i])<=.01)) return false
+   }
+   if([2,4].includes(c.semantic?.role)&&(n.role!==(c.semantic.role===2?'option':'tab')||n.getAttribute('aria-selected')!==String(c.semantic.selected)))return false
++  if(c.semantic?.role===10&&n.role!=='textbox')return false
+   if(c.semantic?.role===6&&(n.role!=='slider'||!['aria-valuemin','aria-valuemax','aria-valuenow'].every((k,i)=>n.getAttribute(k)===String(c.semantic.range[i]))))return false
+   const {rect:bounds,width,height}=measureViewport(surface), rect=n.getBoundingClientRect()
+   if (!(width>0 && height>0)) return false
+@@ -349,7 +350,7 @@
+   const attr=(n,key,value)=>{if(n.getAttribute(key)!==value)n.setAttribute(key,value)}
+   const setRelation=(n,key,id)=>id?attr(n,key,domId(id)):n.removeAttribute(key)
+   function setSemantic(n,sem) {
+-    attr(n,'role',['','listbox','option','tablist','tab','tabpanel','slider'][sem.role])
++    attr(n,'role',['','listbox','option','tablist','tab','tabpanel','slider','','','alert','textbox'][sem.role])
+     if([2,4].includes(sem.role))attr(n,'aria-selected',String(sem.selected))
+     if(sem.role===6) for(const [i,k] of ['aria-valuemin','aria-valuemax','aria-valuenow'].entries())attr(n,k,String(sem.range[i]))
+     setRelation(n,'aria-labelledby',sem.labelledby);setRelation(n,'aria-describedby',sem.description);setRelation(n,'aria-controls',sem.controls);setRelation(n,'aria-activedescendant',sem.active)
+@@ -378,8 +379,8 @@
+       seen.add(id)
+       if(!control) {
+         if(!element.dataset.semanticAux)return false
+-        if(meta.role===11) {
+-          if(element.tagName!=='SPAN'||element.hasAttribute('role')||element.hasAttribute('aria-label')||element.textContent!==meta.label)return false
++        if(meta.role===11||meta.role===9) {
++          if(element.tagName!=='SPAN'||(meta.role===9?element.role!=='alert':element.hasAttribute('role'))||element.hasAttribute('aria-label')||element.textContent!==meta.label)return false
+         } else {
+           const role=['','listbox','','tablist','','tabpanel'][meta.role]
+           const children=members.get(id)??[]
+@@ -551,7 +552,7 @@
+         (cid, op, anchor, caret, text, basis) => {
+           const c = projected.get(id)
+           if (destroyed || syncing || nodes.get(id) !== b || !c || !canRoute() ||
+-              document.activeElement!==b || lastFocus!==id || !matchesControl(c,b,access,accessOverlay) ||
++              document.activeElement!==b || lastFocus!==id || !matchesControl(c,b,access,accessOverlay) || !currentComposite(c,b) ||
+               b.readOnly || b.disabled || (modalOpen && !c.overlay)) return false
+           return commit(cid, op, anchor, caret, text, basis)
+         },
+@@ -801,8 +802,9 @@
+       for(const sem of frame.semanticExtras??[]) {
+         liveExtras.add(sem.id)
+         let n=extras.get(sem.id)
+-        if(!n){n=document.createElement('span');n.className='blood-ui-sr-only';n.dataset.semanticAux='1';n.id=domId(sem.id);extras.set(sem.id,n)}
+-        if(sem.role===11){if(n.textContent!==sem.label)n.textContent=sem.label}
++        if(n&&n.dataset.semanticRole!==String(sem.role)){n.remove();n=null}
++        if(!n){n=document.createElement('span');n.className='blood-ui-sr-only';n.dataset.semanticAux='1';n.dataset.semanticRole=String(sem.role);n.id=domId(sem.id);extras.set(sem.id,n)}
++        if(sem.role===11||sem.role===9){if(sem.role===9)attr(n,'role','alert');if(n.textContent!==sem.label)n.textContent=sem.label}
+         else {
+           attr(n,'aria-label',sem.label);setSemantic(n,sem)
+           attr(n,'aria-owns',(members.get(sem.id)??[]).map(c=>domId(c.id)).join(' '))
+@@ -1046,7 +1048,7 @@
+         for(const sem of frame.semanticExtras??[]) {
+           const n=findSemantic(sem.id,sem.overlay)
+           if(!n||!n.dataset.semanticAux)throw Error('Missing semantic relation target')
+-          if(sem.role===11&&n.textContent!==sem.label)throw Error('Wrong semantic label')
++          if((sem.role===11||sem.role===9)&&(n.textContent!==sem.label||(sem.role===9&&n.role!=='alert')))throw Error('Wrong semantic label')
+           if([1,3,5].includes(sem.role)&&(n.role!==['','listbox','','tablist','','tabpanel'][sem.role]||n.getAttribute('aria-owns')!==(groupMembers.get(sem.id)??[]).map(c=>findSemantic(c.id,c.overlay)?.id).join(' ')))throw Error('Wrong semantic owner group')
+           for(const [k,id] of [['aria-labelledby',sem.labelledby],['aria-describedby',sem.description],['aria-activedescendant',sem.active]])if(id&&n.getAttribute(k)!==findSemantic(id,sem.overlay)?.id)throw Error('Wrong semantic group relation')
+         }
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -378,7 +378,7 @@
+           if(raw>4095n)throw Error('Invalid semantic flags')
+           const bits=Number(raw),role=bits&255
+           if (!role) {if(bits)throw Error('Semantic flags without a role');return null}
+-          if (bits & (256|512|2048) || ((bits&1024)&&![2,4].includes(role)) || ![1,2,3,4,5,6,11].includes(role)) throw Error('Unqualified composite role')
++          if (bits & (256|512|2048) || ((bits&1024)&&![2,4].includes(role)) || ![1,2,3,4,5,6,9,10,11].includes(role)) throw Error('Unqualified composite role')
+           const at=Number(word(id,10)),len=Number(word(id,11))
+           if (!Number.isSafeInteger(at)||!Number.isSafeInteger(len)||at<0||len<0||at+len>nnames) throw Error('Invalid semantic name')
+           const label=decoder.decode(new Uint8Array(buffer,planes.names.ptr+at,len))
+@@ -410,12 +410,12 @@
+         function relationLabel(id,overlay) {
+           const c=controlById.get(id)
+           if(c){if(c.overlay!==overlay)throw Error('Cross-scope label');return}
+-          extra(id,overlay,11)
++          extra(id,overlay,word(id,0)===9n?9:11)
+         }
+         for(const c of controls) {
+           const sem=readSemantic(c.id,c.overlay)
+           if (!sem) continue
+-          if(c.role!==ROLE.button||![2,4,6].includes(sem.role)) throw Error('Invalid composite control role')
++          if(sem.role===10 ? c.role!==ROLE.textField : c.role!==ROLE.button||![2,4,6].includes(sem.role)) throw Error('Invalid composite control role')
+           if(BigInt(c.flags&~CTRL_OVERLAY)!==word(c.id,16))throw Error('Composite flags differ from retained semantics')
+           c.semantic=sem
+           if(sem.role===2&&word(sem.parent,13)===5n) {
+@@ -431,6 +431,18 @@
+           if(sem.controls)extra(sem.controls,c.overlay,5)
+           if (sem.labelledby) relationLabel(sem.labelledby,c.overlay)
+           if (sem.description) relationLabel(sem.description,c.overlay)
++        }
++        // Non-action alerts are real retained semantic records. Enumerate
++        // bounded declaration owners and retain only the current modal scope.
++        {
++          if(typeof e.web_alert_count!=='function'||typeof e.web_alert_id!=='function')throw Error('Missing alert witness')
++          const count=e.web_alert_count(handle,epoch)
++          if(count<0n||count>4096n)throw Error('Alert plane capacity')
++          for(let i=0n;i<count;i++)for(const overlay of [false,true]){
++            if((flags&FLAG_MODAL)&&!overlay)continue
++            const id=BigInt.asUintN(64,e.web_alert_id(handle,epoch,i,overlay))
++            if(id)extra(id,overlay,9)
++          }
+         }
+         for(const sem of extras.values())if(sem.active) {
+           const c=controlById.get(sem.active)
+@@ -440,7 +452,7 @@
+         const focusField=controls.find(c=>c.id===focus && c.role===ROLE.textField)
+         if (focusField) {
+           const bytes=encoder.encode(focusField.value)
+-          if (!focusRev || anchor>bytes.length || caret>bytes.length) throw Error("Invalid field selection")
++          if (focusRev!==BigInt.asUintN(64,e.web_field_revision(handle,epoch,focusField.id)) || anchor>bytes.length || caret>bytes.length) throw Error("Invalid field selection")
+           decoder.decode(bytes.subarray(0,anchor));decoder.decode(bytes.subarray(0,caret))
+         }
+         const finiteRect = (d,offset) => {

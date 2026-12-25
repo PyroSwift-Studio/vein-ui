@@ -1,0 +1,12 @@
+runtime_head=0a0ca6ebe992ce88de7b7cd769f2c08f7355bc2e
+runtime_tree=fd5a70e684967115f568fcc3ff8b661e58a7267a
+full_gate_exit=0
+browser_lanes=20
+wasm_bytes=1950876
+wasm_sha256=260410226fe8a4becb4d45ce454646c52b170663d36b989eb8c810877f0ffefa
+wasm_imports=0
+ir_shards=117
+source_hashes=72
+artifact_hashes=18
+native_exam_tests=1/1
+native_exam_exit=0
