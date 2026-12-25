@@ -18,8 +18,8 @@ pkg/ui/linux/protocols/fractional-scale-v1-client-protocol.h: OK
 pkg/ui/linux/protocols/fractional-scale-v1-protocol.c: OK
 pkg/ui/linux/protocols/viewporter-client-protocol.h: OK
 pkg/ui/linux/protocols/viewporter-protocol.c: OK
-1373b5bf9959180912952287e3c0e987785858b9319e6ec19379ed105d5d617f  patches/blood-v0.0.22-linux-dpi-native.patch
-b7cebdb216886d6ee9db9376a3e820657ce4f02ade866bcf7482907453ee34d4  fixtures/linux-dpi/actual_wayland_plan.c
+ae843eceb67d2f29f7c16dc8bf58c57e91f4e7cb8ff69509adecf0d6808445a1  patches/blood-v0.0.22-linux-dpi-native.patch
+37a0e8f3903af52004849f08ecd8f3902405fc941bc6b262e6b150c4d2fe9350  fixtures/linux-dpi/actual_wayland_plan.c
 5768b132764c85da0c2bdf3adaf79cf16acf27a3815e54f988ce7ec5e5708a92  fixtures/linux-dpi/wayland_buffer_plan.c
 Apple clang version 21.0.0 (clang-2100.1.1.101)
 PASS 7 fractional scales, 3 missing-global combinations, configure/preference/detach, two surfaces, zoom counterexample, exact limits and refusal preservation

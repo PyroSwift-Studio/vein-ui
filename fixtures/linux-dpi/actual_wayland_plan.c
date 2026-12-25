@@ -5,7 +5,8 @@
 #include <stdio.h>
 #include "pkg/ui/linux/shell_linux.c"
 
-static int surface_obj, viewport_obj, fractional_obj;
+static int surface_obj, viewport_obj, fractional_obj, xdg_obj, layer_obj, gpu_obj;
+static unsigned acks;
 static unsigned scale_requests, viewport_requests;
 static int32_t last_scale, last_w, last_h;
 
@@ -22,6 +23,14 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *p, uint32_t opcode,
         assert(opcode == WL_SURFACE_SET_BUFFER_SCALE);
         ++scale_requests;
         last_scale = va_arg(ap, int32_t);
+    } else if ((void *)p == (void *)&xdg_obj) {
+        assert(opcode == XDG_SURFACE_ACK_CONFIGURE);
+        (void)va_arg(ap, uint32_t);
+        ++acks;
+    } else if ((void *)p == (void *)&layer_obj) {
+        assert(opcode == ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE);
+        (void)va_arg(ap, uint32_t);
+        ++acks;
     } else {
         assert((void *)p == (void *)&viewport_obj);
         assert(opcode == WP_VIEWPORT_SET_DESTINATION);
@@ -33,6 +42,9 @@ struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *p, uint32_t opcode,
     return NULL;
 }
 uint32_t ui_gpu_max_dim(const UiGpu *g) { (void)g; return 16384; }
+void ui_gpu_resize(UiGpu *g, uint32_t w, uint32_t h, float scale) {
+    assert((void *)g == (void *)&gpu_obj && w && h && scale > 0);
+}
 
 int main(void) {
     LinuxShell s = {0};
@@ -69,5 +81,55 @@ int main(void) {
     wayland_gpu_dims(&s, effective_scale(&s), &gw, &gh, &e);
     assert(s.scale == 1.25f && !s.wl_fractional_fallback);
     assert(scale_requests == 3 && viewport_requests == 3 && last_scale == 1 && last_w == 101 && last_h == 103);
+    // Same logical geometry can change selected backing after a raw configure has been
+    // cleared. Exercise actual callback, queue and repaint path, not another model.
+    assert(pthread_mutex_init(&s.mu, NULL) == 0);
+    ui_shell_core_init(&s.core, true);
+    atomic_init(&s.dead, false);
+    s.wake_fds[0] = s.wake_fds[1] = -1;
+    s.kind = UI_SURFACE_WAYLAND;
+    s.gpu = (void *)&gpu_obj;
+    s.w_pt = s.h_pt = 120;
+    wayland_gpu_dims(&s, effective_scale(&s), &gw, &gh, &e);
+    assert(s.wl_fractional_fallback && s.scale == 2.0f);
+    s.pending_w = s.pending_h = 0;
+    surf_configure(&s, (void *)&xdg_obj, 11);
+    assert(acks == 1 && s.w_pt == 120 && s.h_pt == 120 && s.scale == 1.25f);
+    assert(s.tail == 1 && s.inbox[0].kind == EV_RESIZE &&
+           s.inbox[0].a == 120 * 16 && s.inbox[0].b == 120 * 16 && s.repaint_pending);
+    s.head = s.tail;
+    s.repaint_pending = false;
+    surf_configure(&s, (void *)&xdg_obj, 12);
+    assert(acks == 2 && s.tail == s.head && !s.repaint_pending);
+    // Force layer fallback, then repeat the unchanged configure.
+    s.is_panel = true;
+    layer_configure(&s, (void *)&layer_obj, 13, 120, 120);
+    assert(acks == 3 && s.scale == 2.0f && s.tail == 2 &&
+           s.inbox[1].kind == EV_RESIZE && s.repaint_pending);
+    s.head = s.tail;
+    s.repaint_pending = false;
+    layer_configure(&s, (void *)&layer_obj, 14, 120, 120);
+    assert(acks == 4 && s.tail == s.head && !s.repaint_pending);
+    // Changed logical geometry uses existing set_size queue exactly once.
+    layer_configure(&s, (void *)&layer_obj, 15, 121, 120);
+    assert(acks == 5 && s.w_pt == 121 && s.h_pt == 120 && s.tail == 3 &&
+           s.inbox[2].kind == EV_RESIZE && s.inbox[2].a == 121 * 16);
+    s.head = s.tail;
+    s.repaint_pending = false;
+    // Equal nominal density is insufficient: a different buffer scale/destination
+    // still needs one host resize notification even when the target count matches.
+    s.is_panel = false;
+    s.wl_preferred_120 = 240;
+    s.pending_w = s.pending_h = 0;
+    surf_configure(&s, (void *)&xdg_obj, 16);
+    assert(acks == 6 && s.scale == 2.0f && s.wl_buffer_scale == 1 &&
+           s.wl_destination_w == 121 && s.wl_destination_h == 120 &&
+           s.tail == 4 && s.inbox[3].kind == EV_RESIZE && s.repaint_pending);
+    s.head = s.tail;
+    s.repaint_pending = false;
+    surf_configure(&s, (void *)&xdg_obj, 17);
+    assert(acks == 7 && s.tail == s.head && !s.repaint_pending);
+    assert(pthread_mutex_destroy(&s.mu) == 0);
+    puts("PASS configure changed backing notifies exactly once; identical configure idle");
     puts("PASS actual native wayland_gpu_dims: matching fractional plan, buffer-scale/viewport requests, no repeated requests, zoom/raw-size fallback, re-entry");
 }

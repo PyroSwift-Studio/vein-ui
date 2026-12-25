@@ -95,7 +95,7 @@ index 7577119..11abe35 100644
      }
      uint32_t tn = (uint32_t)(tri_count < UINT32_MAX ? tri_count : UINT32_MAX);
 diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
-index e9cc922..e1b2d9d 100644
+index e9cc922..f196327 100644
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
 @@ -14,6 +14,10 @@ UI_LINUX_DEP_LIB("wayland-client");
@@ -109,44 +109,53 @@ index e9cc922..e1b2d9d 100644
  
  // Matches ui.LayerRequest. Window.open_layer scopes this copy to one synchronous
  // Window.open, clearing it even if the host never tries Wayland.
-@@ -662,12 +666,33 @@ static void follow_output_scale(LinuxShell *s) {
+@@ -656,18 +660,40 @@ static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, in
+         }
+     }
+ }
++// The logical extent can stay fixed while the effective backing state changes.
++// Normal size changes already enqueue EV_RESIZE in set_size; use this for same-size updates.
++static void wayland_refresh_backing(LinuxShell *s) {
++    if (!s->gpu) return;
++    float previous_scale = s->scale;
++    int32_t previous_buffer_scale = s->wl_buffer_scale;
++    int32_t previous_w = s->wl_destination_w, previous_h = s->wl_destination_h;
++    resize_gpu_for_shell(s);
++    if (previous_scale != s->scale || previous_buffer_scale != s->wl_buffer_scale ||
++        previous_w != s->wl_destination_w || previous_h != s->wl_destination_h) {
++        ui_linux_push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
++        ui_linux_request_repaint(s);
++    }
++}
++
+ // As sharp as the sharpest output the window is on; on none, it keeps the scale it has.
+ static void follow_output_scale(LinuxShell *s) {
+     if (s->wl_comp_ver < 3u) return;
      int32_t sc = 0;
      for (uint32_t i = 0; i < s->out_n; i++) if (s->out_shows[i] && s->out_scale[i] > sc) sc = s->out_scale[i];
      if (sc > 4) sc = 4;
 -    if (sc < 1 || (float)sc == s->scale) return;
 -    s->scale = (float)sc;
+-    if (!s->gpu) return;
+-    resize_gpu_for_shell(s);
+-    ui_linux_request_repaint(s);
 +    if (sc < 1 || sc == s->wl_integer_scale) return;
 +    s->wl_integer_scale = sc;
-     if (!s->gpu) return;
-+    float previous = s->scale;
-+    int32_t previous_destination = s->wl_destination_w;
-     resize_gpu_for_shell(s);
--    ui_linux_request_repaint(s);
-+    if (previous != s->scale || previous_destination != s->wl_destination_w) {
-+        ui_linux_push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
-+        ui_linux_request_repaint(s);
-+    }
- }
++    wayland_refresh_backing(s);
++}
 +static void preferred_scale(void *d, struct wp_fractional_scale_v1 *fractional, uint32_t numerator) {
 +    LinuxShell *s = d;
 +    if (fractional != s->wl_fractional || (s->wl_preferred_seen && numerator == s->wl_preferred_120)) return;
 +    s->wl_preferred_seen = true;
 +    s->wl_preferred_120 = numerator;
-+    if (!s->gpu) return;
-+    float previous = s->scale;
-+    int32_t previous_destination = s->wl_destination_w;
-+    resize_gpu_for_shell(s);
-+    if (previous != s->scale || previous_destination != s->wl_destination_w) {
-+        ui_linux_push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns() });
-+        ui_linux_request_repaint(s);
-+    }
-+}
++    wayland_refresh_backing(s);
+ }
 +static const struct wp_fractional_scale_v1_listener fractional_l = { .preferred_scale = preferred_scale };
 +
  static void out_done(void *d, struct wl_output *o) { (void)o; follow_output_scale(d); }
  static void out_scale(void *d, struct wl_output *o, int32_t factor) {
      LinuxShell *s = d;
-@@ -742,9 +767,12 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
+@@ -742,9 +768,12 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
      // Only a change is news: a configure sent before a fullscreen request repeats the old state.
      if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
      s->configured = true;
@@ -157,12 +166,12 @@ index e9cc922..e1b2d9d 100644
 +    s->wl_configured_h = s->pending_h > 0 ? (uint32_t)s->pending_h : 0u;
 +    uint32_t w = s->wl_configured_w ? wayland_points(s, s->wl_configured_w) : s->w_pt;
 +    uint32_t h = s->wl_configured_h ? wayland_points(s, s->wl_configured_h) : s->h_pt;
-+    if (w == s->w_pt && h == s->h_pt) resize_gpu_for_shell(s);
++    if (w == s->w_pt && h == s->h_pt) wayland_refresh_backing(s);
 +    else set_size(s, w, h);
  }
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
  
-@@ -846,8 +874,12 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
+@@ -846,8 +875,12 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *surface,
      zwlr_layer_surface_v1_ack_configure(surface, serial);
      s->configured = true;
      // Each zero dimension independently leaves the size up to the client.
@@ -172,12 +181,12 @@ index e9cc922..e1b2d9d 100644
 +    s->wl_configured_h = height;
 +    uint32_t w = width ? wayland_points(s, width) : s->w_pt;
 +    uint32_t h = height ? wayland_points(s, height) : s->h_pt;
-+    if (w == s->w_pt && h == s->h_pt) resize_gpu_for_shell(s);
++    if (w == s->w_pt && h == s->h_pt) wayland_refresh_backing(s);
 +    else set_size(s, w, h);
  }
  
  static void layer_closed(void *data, struct zwlr_layer_surface_v1 *surface) {
-@@ -893,6 +925,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+@@ -893,6 +926,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
      LinuxShell *s = state->shell;
      if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
          state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
@@ -188,7 +197,7 @@ index e9cc922..e1b2d9d 100644
      } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
          uint32_t bind_ver = ver < 4u ? ver : 4u;
          s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, bind_ver);
-@@ -1028,6 +1064,15 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1028,6 +1065,15 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      }
      destroy_toplevel(s);
      wayland_drop_frame(s);
@@ -204,7 +213,7 @@ index e9cc922..e1b2d9d 100644
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
      release_wl_pointer(s);
-@@ -1079,11 +1124,19 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -1079,11 +1125,19 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
          if (sc > 4) sc = 4;
      }
      s->scale = (float)sc;
