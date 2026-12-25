@@ -346,6 +346,21 @@ pub fn run_exam() -> ExamStats fails { vein_ui_engine.KeyError } {
     bounded(l, shell, mut stats)
     let .Some(restored) = t.control(refresh) else { assert false; return ExamStats {} }
     assert restored.target.owner == old_refresh.target.owner && !l.complete_request(mut t)
+    // Notify the collection of the return font epoch, then settle only
+    // measured realized rows. A bounded ordinary commit (not hidden loop)
+    // is needed if the previous measurements changed the list window.
+    let return_anchor = l.anchor()
+    l.change_layout(280.0, 160.0, 2u64)?
+    assert l.anchor() == return_anchor
+    for pass in 0u64..3u64 {
+        if !l.needs_commit() { break }
+        commit_board(mut l, mut t, mut shell, mut stats, 0u64, 10u64, "")?
+        fence += 1u64
+        confirm(mut t, fence)
+        bounded(l, shell, mut stats)
+        assert l.measure(t) <= 32u64
+    }
+    assert !l.needs_commit()
     let _ = t.step_frame(mut shell, ui.OutlineText {})
     let presents = shell.presented
     for i in 0u64..60u64 {
