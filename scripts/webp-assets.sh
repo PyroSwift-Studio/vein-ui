@@ -66,4 +66,3 @@ if [[ "$status" == 10 ]]; then
     echo 'BLOCKED: actual Headless open unavailable; CPU worker and logical tests passed, no GPU/display evidence.'
 fi
 exit "$status"
-
