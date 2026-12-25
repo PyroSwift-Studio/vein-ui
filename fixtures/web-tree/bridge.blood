@@ -10,6 +10,7 @@ priv linear struct WebState {
     pending: Option<ui.authority.Submission> = .None
     composed: Option<ui.authority.Stamp> = .None
     serial: u64 = 0u64
+    parity: bool = false
     flipped: bool = false
     actions: u64 = 0u64
     poisoned: bool = false
@@ -20,20 +21,31 @@ priv fn WebState.close(move s: WebState) {
     tree.close()
 }
 
-priv fn demo_nodes(flipped: bool, actions: u64) -> Vec<Node> {
+priv fn demo_nodes(flipped: bool, actions: u64, parity: bool) -> Vec<Node> {
     let a = Node { key: "alpha", kind: .Button { label: "Alpha — reorder", action: 11u64 }, layout: ui.Box { w: .Fill, h: .Fixed { pt: 42.0 } } }
     let b = Node { key: "beta", kind: .Button { label: "Beta — count", action: 22u64 }, layout: ui.Box { w: .Fill, h: .Fixed { pt: 42.0 } } }
     let children: Vec<Node> = []
     if flipped { children.push(move b); children.push(move a) }
     else { children.push(move a); children.push(move b) }
     children.push(Node { key: "text", kind: .Text { label: if actions == 0u64 { "Actions: 0" } else if actions == 1u64 { "Actions: 1" } else { "Actions: 2+" } } })
+    if parity {
+        children.push(Node { key: "clip", kind: .Stack, layout: ui.Box.fixed(160.0, 64.0), paint: NodePaint { radius: 16.0, clip_children: true }, children: [
+            Node { key: "blue", kind: .Rect, layout: ui.Box.fixed(160.0, 64.0), paint: NodePaint { bg: .Some(ui.Color.from_rgb(0x0044ffu32, 1.0)) } },
+            Node { key: "nested", kind: .Stack, layout: ui.Box.fixed(80.0, 64.0), paint: NodePaint { radius: 10.0, clip_children: true }, children: [
+                Node { key: "green", kind: .Rect, layout: ui.Box.fixed(80.0, 64.0), paint: NodePaint { bg: .Some(ui.Color.from_rgb(0x00cc66u32, 1.0)) } }
+            ] }
+        ] })
+        children.push(Node { key: "responsive", kind: .Responsive { container: "demo-width", min_width: 450.0 }, layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }, children: [Node { key: "compact", kind: .Text { label: "Compact" } }], wide_children: [Node { key: "wide", kind: .Text { label: "Expanded intrinsic text" } }] })
+        return [Node { key: "demo", kind: .Column, container_name: .Some("demo-width"), layout: ui.Box.fill(), children: move children },
+            Node { key: "overlay", kind: .Portal { spec: OverlaySpec { anchor: node_id("demo", "clip"), placement: .BottomStart, offset_main: -24.0, dismiss_on_outside: false, dismiss_action: 99u64 } }, layout: ui.Box.fixed(70.0, 30.0), paint: NodePaint { bg: .Some(ui.Color.from_rgb(0xff4400u32, 1.0)) }, children: [Node { key: "label", kind: .Text { label: "Overlay" } }] }]
+    }
     [Node { key: "demo", kind: .Column, layout: ui.Box.fill(), children: move children }]
 }
 
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
-        s.tree.commit_nodes(rev, demo_nodes(s.flipped, s.actions), mut s.projector.shell, ui.OutlineText {})?
+        s.tree.commit_nodes(rev, demo_nodes(s.flipped, s.actions, s.parity), mut s.projector.shell, ui.OutlineText {})?
         true
     } catch { _ => false }
 }
@@ -41,7 +53,7 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let state = WebState { tree: Tree.open(16u64, width, height), projector: ui.web.Projector.open(16u64), epoch }
+    let state = WebState { tree: Tree.open(16u64, width, height), projector: ui.web.Projector.open(16u64), epoch, parity: height >= 240.0 }
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
         .Ok(handle) => handle,

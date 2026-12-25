@@ -1,0 +1,57 @@
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -859,7 +859,7 @@ export async function start(opts = {}) {
+   }
+   const [wasmRes, renRes] = await Promise.allSettled([
+     load('surface.wasm').then(r => r.arrayBuffer()),
+-    renderer(back, onDeviceLost, overlayBack, false),
++    renderer(back, onDeviceLost, overlayBack, opts.preferGpu === true),
+   ])
+   let destroyRenderer = renRes.status === 'fulfilled' ? renRes.value[2] : () => {}
+   if (wasmRes.status === 'rejected') { destroyRenderer(); removeCreatedOverlays(); throw wasmRes.reason }
+@@ -1286,5 +1286,5 @@ function fail(err) {
+ }
+ 
+ if (typeof document !== 'undefined' && document.getElementById('surface')) {
+-  start().catch(fail)
++  start({ preferGpu: new URLSearchParams(location.search).get('backend') === 'gpu' }).catch(fail)
+ }
+--- a/pkg/ui/web/js/render.js
++++ b/pkg/ui/web/js/render.js
+@@ -688,6 +688,7 @@ export async function renderer(back, fail, overlay = null, preferGpu = true) {
+     overlay.replaceWith(ovCanvas)
+     ovCtx = ovCanvas.getContext('2d')
+   }
++  if (!ctx || (overlay && !ovCtx)) throw Error('Canvas 2D context unavailable')
+   let overlayDirty = false
+   let baseDirty = false
+   const draw = (frame, w, h, scale, targets = null) => {
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -1,7 +1,7 @@
+ import {
+   ABI_VERSION, HEADER_WORDS, HEADER_BYTES, MAX_EDIT_BYTES,
+   FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL, SURFACE_VISIBLE, SURFACE_OVERLAY, CTRL_OVERLAY,
+-  HEADER, STRIDE, A11Y, A11Y_FLAG, ROLE, FACE, SURFACE, RUN, QUAD, QUAD_OVERLAY_BAND_MASK, QUAD_CLIP_INDEX, RUN_OVERLAY, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
++  HEADER, STRIDE, A11Y, A11Y_FLAG, ROLE, FACE, SURFACE, RUN, QUAD, QUAD_OVERLAY, QUAD_OVERLAY_BAND_MASK, QUAD_CLIP_INDEX, RUN_OVERLAY, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
+ } from './abi.js'
+ import { readRuns } from './render.js'
+ import { formatTrap } from './trap.js'
+@@ -323,7 +323,7 @@ export async function openWindow(bytes, width, height, reduced, compose) {
+           const d=new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad)
+           const flags=d.getUint32(QUAD.flags,true)
+           const indexed=!!(flags&QUAD_CLIP_INDEX)
+-          const allowed=QUAD_CLIP_INDEX|QUAD_OVERLAY_BAND_MASK|(indexed?0xffff0000:0)
++          const allowed=QUAD_CLIP_INDEX|QUAD_OVERLAY|QUAD_OVERLAY_BAND_MASK|(indexed?0xffff0000:0)
+           const allPacked=Array.from({length:20},(_,j)=>halfBits(d,QUAD.radii+j*2))
+           if (!finiteRect(d,QUAD.rect) || !finiteRect(d,QUAD.clip) || d.getUint32(QUAD.kind,true)!==0 ||
+               (flags&~allowed) || (indexed && (flags>>>16)>=nc) ||
+@@ -350,7 +350,7 @@ export async function openWindow(bytes, width, height, reduced, compose) {
+               d.getUint32(RUN.clip+8,true)===0 && d.getUint32(RUN.clip+12,true)===0
+             : !banded && finiteRect(d,RUN.clip)
+           const loose=d.getFloat32(RUN.loose,true), fade=d.getFloat32(RUN.fadeY,true)
+-          if (!finiteRect(d,RUN.rect) || !clipValid || (align&3)===3 || (align&RUN_OVERLAY) ||
++          if (!finiteRect(d,RUN.rect) || !clipValid || (align&3)===3 ||
+               (align&48)===48 || d.getUint8(RUN.face)>FACE.tabularMono || d.getUint16(RUN.sizeMilli,true)===0 ||
+               ![RUN.shift,RUN.shift+4,RUN.loose,RUN.fadeY].every(off=>Number.isFinite(d.getFloat32(off,true))) ||
+               loose<0 || loose>1 || fade<0)
