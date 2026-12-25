@@ -1,0 +1,1 @@
+ok: built vein_async_assets.main -> /tmp/vein-rendering-integration/build/async-assets.pau7Es/async-assets

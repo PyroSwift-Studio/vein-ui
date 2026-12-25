@@ -1,0 +1,1 @@
+ok: built vein_webp_assets.main -> /tmp/vein-rendering-integration/build/webp-assets.hHGTS4/webp-assets

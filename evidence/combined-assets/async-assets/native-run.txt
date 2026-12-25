@@ -1,0 +1,3 @@
+actual CPU worker thread differs from host; n=40 input_events=40 preparation_ns_p95=181750 preparation_ns_p99=225458 logical_input_ns_p95=11375 logical_input_ns_p99=39667 observed_result_bytes_peak=262144 active_plus_pending_peak=2 encoded_payload_reserved_peak=1976 stale_completions=20 superseded_pending=40
+BLOCKED: native Headless Window.open returned closed; no GPU completion or pixel evidence
+native_exit=10 maxrss_bytes=15941632

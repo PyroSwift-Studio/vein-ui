@@ -1,0 +1,1 @@
+ok: built vein_static_assets.main -> /tmp/vein-rendering-integration/build/static-assets.1GVgw0/static-assets

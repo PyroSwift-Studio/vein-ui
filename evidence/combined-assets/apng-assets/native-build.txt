@@ -1,0 +1,1 @@
+ok: built vein_apng_assets.main -> /tmp/vein-rendering-integration/build/apng-assets.PPtuxY/apng-assets
