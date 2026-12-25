@@ -59,7 +59,15 @@ consumer changing the semantic meaning of a key should also change that key.
   cumulative key/label/value UTF-8 bytes. The budgets apply to submitted
   descriptions, not arbitrary external allocation or user input. The pinned
   ID hash is not assumed collision-free (e.g. repeated ancestor names); a
-  detected collision is a duplicate, not an alias.
+  detected collision is a duplicate, not an alias. This includes consecutive
+  declarations: a shared numeric ID must have the exact same local key and
+  parent at each ancestor, or prepare rejects it as Duplicate. The guard builds
+  a transient index of the current admitted declaration (bounded by its node
+  and key-byte budgets); it retains no historical key registry. Removing a
+  path in a separate accepted declaration retires the old owner before any
+  colliding path can remount with a fresh generation, even if the old display
+  receipt has not yet settled. A saved route cannot restore focus or dispatch
+  an action to the new owner.
 - Rejected declarations do not mutate revision, live geometry, semantics,
   prepared/presented routes or backend counters. The Permit binds exact window
   lifetime and expected model revision; stale/foreign permits fail before

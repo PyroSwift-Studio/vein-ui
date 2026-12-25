@@ -199,13 +199,29 @@ priv fn decl_bytes(mut budget: DeclBudget, text: str) fails { KeyError } {
     budget.bytes += text.len
 }
 
-priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget, mut seen: std.Set<u64>) fails { KeyError } {
+// The current model is already admitted and bounded. Index its exact local
+// keys and parent IDs, not every historical key or concatenated full paths.
+// If a shared numeric ID names a different parent or local key, reject the
+// next declaration before Blood can carry the old owner across that alias.
+// Applying this at every ancestor proves equality of the whole shared path.
+priv fn index_prior(nodes: Vec<Node>, parent: ui.Id, mut prior: std.Map<u64, (u64, str)>) {
+    for n in nodes {
+        let id = parent.child(n.key)
+        prior.insert(id.bits, (parent.bits, n.key.clone()))
+        index_prior(n.children, id, mut prior)
+    }
+}
+
+priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget, mut seen: std.Set<u64>, prior: std.Map<u64, (u64, str)>) fails { KeyError } {
     if depth > MAX_DEPTH || budget.nodes == MAX_NODES { fail KeyError.Invalid }
     budget.nodes += 1u64
     validate_name(n.key)?
     decl_bytes(mut budget, n.key)?
     let id = parent.child(n.key)
     record_id(id, mut seen)?
+    if prior.get_cloned(id.bits) is .Some((old_parent, old_key)) {
+        if old_parent != parent.bits || old_key != n.key { fail KeyError.Duplicate }
+    }
     let box = n.layout
     // No caller-side frame-local style handle may leak into an owned declaration.
     if !box.style.is_none() { fail KeyError.Invalid }
@@ -240,7 +256,7 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         }
         _ => ()
     }
-    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen)? }
+    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior)? }
 }
 
 pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> Permit fails { KeyError } {
@@ -251,7 +267,9 @@ pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> 
     record_id(root, mut seen)?
     record_id(content, mut seen)?
     let budget = DeclBudget {}
-    for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen)? }
+    let prior: std.Map<u64, (u64, str)> = std.Map.new<u64, (u64, str)>()
+    index_prior(t.model.nodes, content, mut prior)
+    for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen, prior)? }
     Permit { nodes: move nodes, window: t.window, revision: t.model.rev }
 }
 
