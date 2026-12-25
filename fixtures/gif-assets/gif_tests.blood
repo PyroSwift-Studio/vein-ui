@@ -1,0 +1,158 @@
+namespace vein_gif_assets
+
+test "poster and following frame use actual pixels and explicit minimum duration" {
+    let data = gif()
+    let first = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 0u64)?
+    assert first.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert first.next_ns == .Some(20_000_000u64)
+    let second = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 20_000_000u64)?
+    assert second.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,0u8,255u8,0u8,255u8,0u8,0u8,255u8,255u8])
+    assert second.next_ns == .Some(40_000_000u64)
+}
+
+test "restore previous, background, clipping, and loop restart obey fixed elapsed clock" {
+    let data = gif()
+    let third = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 40_000_000u64)?
+    assert third.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,0u8,255u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert third.next_ns == .Some(70_000_000u64)
+    let fourth = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 70_000_000u64)?
+    assert fourth.pixels.pixels.view_of().eq([0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,255u8,255u8])
+    let looped = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 110_000_000u64)?
+    assert looped.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert looped.start_ns == 110_000_000u64 && looped.next_ns == .Some(130_000_000u64)
+    let ended = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 220_000_000u64)?
+    assert ended.pixels.pixels.view_of().eq(fourth.pixels.pixels.view_of()) && ended.next_ns is .None
+    data[41u64] = 0u8 // NETSCAPE count zero = infinite
+    let infinite = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 1_100_040_000_000u64)?
+    assert infinite.pixels.pixels.view_of().eq(third.pixels.pixels.view_of())
+    assert infinite.next_ns == .Some(1_100_070_000_000u64)
+}
+
+test "common clock pauses hidden and explicit pause, reduced motion selects poster, restart resets" {
+    let c = vein_assets.AnimationClock.new(100u64)
+    assert c.sample_at(120u64) == .Some(20u64)
+    assert c.deadline(120u64, .Some(40u64)) == .Some(140u64)
+    assert c.policy(130u64, false, true, false)
+    assert c.sample_at(300u64) is .None && c.deadline(300u64, .Some(40u64)) is .None
+    assert c.policy(400u64, true, true, false)
+    assert c.sample_at(410u64) == .Some(40u64)
+    assert c.policy(410u64, true, false, false)
+    assert c.sample_at(900u64) == .Some(40u64) && c.deadline(900u64, .Some(50u64)) is .None
+    assert c.policy(900u64, true, true, true)
+    assert c.sample_at(1000u64) == .Some(0u64) && c.deadline(1000u64, .Some(50u64)) is .None
+    assert !c.policy(999u64, true, true, false)
+    assert c.policy(1000u64, true, true, false)
+    assert c.sample_at(1010u64) == .Some(50u64)
+    assert c.restart(1100u64)
+    assert c.sample_at(1110u64) == .Some(10u64)
+}
+
+test "one async slot coalesces GIF output without losing previous-frame disposal history" {
+    let h = vein_assets.Handoff.new()
+    let data = gif()
+    let live = stamp()
+    h.request_gif(live, data.view_of(), 0u64)?
+    let .Some(job) = h.take() else { assert false; return }
+    h.request_gif(live, data.view_of(), 20_000_000u64)?
+    h.request_gif(live, data.view_of(), 70_000_000u64)?
+    assert h.take() is .None && h.pending_count() == 1u64
+    assert h.finish_sample(live, vein_assets.prepare_job(move job)) is .None
+    let .Some(latest) = h.take() else { assert false; return }
+    let .Some(sample) = h.finish_sample(live, vein_assets.prepare_job(move latest)) else { assert false; return }
+    assert sample.pixels.pixels.view_of().eq([0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,255u8,255u8])
+    assert sample.start_ns == 70_000_000u64 && h.superseded() == 1u64 && h.dropped() == 1u64
+    h.request_gif(live, data.view_of(), 110_000_000u64)?
+    let .Some(inflight) = h.take() else { assert false; return }
+    h.cancel()
+    assert h.finish_sample(live, vein_assets.prepare_job(move inflight)) is .None
+    assert !h.busy() && h.state() == .Cancelled
+    h.request_gif(live, data.view_of(), 0u64)?
+    let .Some(stale) = h.take() else { assert false; return }
+    let changed = live
+    changed.device_gen = 2u64
+    assert h.finish_sample(changed, vein_assets.prepare_job(move stale)) is .None
+}
+
+test "no loop extension plays once; a malformed later frame never publishes partial pixels" {
+    let data = gif()
+    let once = Vec.with_capacity_u8(data.len() - 19u64)
+    once.push_bytes(data.view_of()[0u64..25u64])
+    once.push_bytes(data.view_of()[44u64..data.len()])
+    let end = vein_assets.sample_gif(once.view_of(), 3u64, 1u64, 110_000_000u64)?
+    assert end.next_ns is .None && end.start_ns == 70_000_000u64
+    data[132u64] = 0u8 // fourth image invalid LZW minimum code size
+    let h = vein_assets.Handoff.new()
+    h.request_gif(stamp(), data.view_of(), 40_000_000u64)?
+    let .Some(good) = h.take() else { assert false; return }
+    assert h.finish_sample(stamp(), vein_assets.prepare_job(move good)) is .Some(_)
+    h.request_gif(stamp(), data.view_of(), 70_000_000u64)?
+    let .Some(bad) = h.take() else { assert false; return }
+    assert h.finish_sample(stamp(), vein_assets.prepare_job(move bad)) is .None
+    assert h.state() == .Rejected(.Malformed) && !h.busy()
+}
+
+test "source dimensions, decode frame work and total cycle duration are capped" {
+    let data = gif()
+    data[6u64] = 1u8
+    data[7u64] = 1u8
+    assert try { let _ = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    data[6u64] = 3u8
+    data[7u64] = 0u8
+    data[48u64] = 255u8
+    data[49u64] = 255u8
+    assert try { let _ = vein_assets.sample_gif(data.view_of(), 3u64, 1u64, 0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    data[48u64] = 0u8
+    data[49u64] = 0u8
+    let many = Vec.with_capacity_u8(2000u64)
+    many.push_bytes(data.view_of()[0u64..44u64])
+    for _ in 0u64..65u64 { many.push_bytes(data.view_of()[44u64..68u64]) }
+    many.push(59u8)
+    assert try { let _ = vein_assets.sample_gif(many.view_of(), 3u64, 1u64, 1_280_000_000u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+}
+
+test "one retained view preserves geometry across samples and becomes idle when hidden, reduced or removed" {
+    let scene = ui.Scene.open<bool>(16u64, 96.0, 32.0)
+    defer scene.close()
+    let shell = ui.Window.headless(.Dark)
+    let model = Model {}
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    let key = ui.key("root").child("asset")
+    let .Some(rect) = scene.rect_of(key) else { assert false; return }
+    let h = vein_assets.Handoff.new()
+    let clock = vein_assets.AnimationClock.new(0u64)
+    let data = gif()
+    let live = stamp()
+    let last = Option<u64>.None
+    for i in 0u64..2u64 {
+        let t = i * 20_000_000u64
+        scene.input(mut model, .Tick { now_ns: t })
+        let .Some(at) = clock.sample_at(t) else { assert false; return }
+        h.request_gif(live, data.view_of(), at)?
+        assert !scene.wants_frame_now()
+        let .Some(job) = h.take() else { assert false; return }
+        let .Some(frame) = h.finish_sample(live, vein_assets.prepare_job(move job)) else { assert false; return }
+        last = frame.next_ns
+        assert frame.pixels.pixels[4u64..8u64].eq(if i == 0u64 { [255u8,0u8,0u8,255u8] } else { [0u8,255u8,0u8,255u8] })
+        // Synthetic texture IDs: only geometry and image instances verified.
+        model.image = ui.ImageId { raw: (i+1u64).to_u32() }
+        scene.invalidate()
+        let _ = scene.step(model, mut shell, ui.OutlineText {})
+        assert scene.rect_of(key) == .Some(rect) && shell.core.fb.images.len() == 1u64
+        assert !scene.wants_frame_now() && clock.deadline(t, last) == .Some(t+20_000_000u64)
+    }
+    assert clock.policy(25_000_000u64, false, true, false)
+    h.cancel()
+    assert clock.sample_at(80_000_000u64) is .None && clock.deadline(80_000_000u64, last) is .None && !scene.wants_frame_now()
+    assert clock.policy(100_000_000u64, true, true, true)
+    let .Some(poster_at) = clock.sample_at(100_000_000u64) else { assert false; return }
+    h.request_gif(live, data.view_of(), poster_at)?
+    let .Some(poster_job) = h.take() else { assert false; return }
+    let .Some(poster) = h.finish_sample(live, vein_assets.prepare_job(move poster_job)) else { assert false; return }
+    assert poster.start_ns == 0u64 && clock.deadline(100_000_000u64, poster.next_ns) is .None
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model, mut shell, ui.OutlineText {})
+    assert shell.core.fb.images.len() == 0u64 && scene.rect_of(key) is .None
+    assert !scene.wants_frame_now() && scene.next_deadline_ns() is .None && !h.busy()
+}

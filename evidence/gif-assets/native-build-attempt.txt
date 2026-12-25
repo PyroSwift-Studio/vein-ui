@@ -1,0 +1,5 @@
+[check] rejected unsupported_type: .None has no expected type here to name its enum: write the full name, as Enum.None (vein_gif_assets.prepare) at fixtures/gif-assets/main.blood:29:73 (expr 63)
+  --> fixtures/gif-assets/main.blood:29:73
+   |
+29 |                 if sent && done && thread != host { move frame } else { .None }
+error: 1 definition(s) refused

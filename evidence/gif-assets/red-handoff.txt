@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_gif_assets.one async slot coalesces GIF output without losing previous-frame disposal history (depth 0, Direct) unprepared
+refused vein_gif_assets.one async slot coalesces GIF output without losing previous-frame disposal history: [check] rejected dot_call: request_gif (vein_gif_assets.one async slot coalesces GIF output without losing previous-frame disposal history) at fixtures/gif-assets/gif_tests.blood:54:5 (expr 8)
+  --> fixtures/gif-assets/gif_tests.blood:54:5
+   |
+54 |     h.request_gif(live, data.view_of(), 0u64)?
+listed=0 picked=4 executed=3 passed=3 failed=0 skipped=0 refused=1

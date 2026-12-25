@@ -1,0 +1,18 @@
+namespace vein_gif_assets
+fn gif() -> Vec<u8> { [71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 3u8, 0u8, 1u8, 0u8, 129u8, 0u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 33u8, 255u8, 11u8, 78u8, 69u8, 84u8, 83u8, 67u8, 65u8, 80u8, 69u8, 50u8, 46u8, 48u8, 3u8, 1u8, 1u8, 0u8, 0u8, 33u8, 249u8, 4u8, 5u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 1u8, 0u8, 0u8, 2u8, 3u8, 12u8, 67u8, 20u8, 0u8, 33u8, 249u8, 4u8, 13u8, 1u8, 0u8, 0u8, 0u8, 44u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 20u8, 87u8, 0u8, 33u8, 249u8, 4u8, 9u8, 3u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 4u8, 85u8, 0u8, 33u8, 249u8, 4u8, 5u8, 4u8, 0u8, 0u8, 0u8, 44u8, 2u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 28u8, 85u8, 0u8, 59u8] }
+fn stamp() -> vein_assets.Stamp { vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 3u64, h: 1u64 } }
+
+@derive(Copy)
+struct Model { image: ui.ImageId = ui.ImageId.none(), mounted: bool = true }
+impl ui.App<bool> for Model {
+    fn draw(m: Model, mut v: ui.View<bool>) {
+        v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+            if m.mounted {
+                if m.image.is_none() {
+                    v.spacer_styled("asset", .Fixed(96.0), .Fixed(32.0), v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8,0u8,255u8,1.0)) }))
+                } else { v.image("asset", ui.Size { w: 96.0, h: 32.0 }, m.image) }
+            }
+        }
+    }
+    fn on(mut m: Model, msg: bool, mut _cmds: ui.Cmds<bool>) {}
+}

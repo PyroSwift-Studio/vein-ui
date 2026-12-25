@@ -7,9 +7,11 @@ pub enum PrepState { Idle, Requested, Prepared, Rejected(Failure), Cancelled }
 priv struct Ticket { serial: u64, stamp: Stamp }
 
 /// Owned encoded bytes never borrow an app or native handle.
-pub struct Job { priv ticket: Ticket, priv format: Format, priv bytes: Vec<u8> }
+@derive(Copy)
+priv enum Source { Static(Format), Gif(u64) }
+pub struct Job { priv ticket: Ticket, priv source: Source, priv bytes: Vec<u8> }
 /// Only the preparer can produce a completion, including failure.
-pub struct Completion { priv ticket: Ticket, priv pixels: Result<image.Image, Failure> }
+pub struct Completion { priv ticket: Ticket, priv pixels: Result<FrameSample, Failure> }
 
 /// One host-owned active job AND one coalescing pending job. The active
 /// slot stays occupied until its exact completion even after cancellation.
@@ -30,6 +32,14 @@ pub fn Handoff.superseded(h: Handoff) -> u64 { h.superseded }
 pub fn Handoff.dropped(h: Handoff) -> u64 { h.dropped }
 
 pub fn Handoff.request(mut h: Handoff, stamp: Stamp, format: Format, data: [u8]) fails { Failure } {
+    h.enqueue(stamp, .Static(format), data)?
+}
+
+pub fn Handoff.request_gif(mut h: Handoff, stamp: Stamp, data: [u8], elapsed_ns: u64) fails { Failure } {
+    h.enqueue(stamp, .Gif(elapsed_ns), data)?
+}
+
+priv fn Handoff.enqueue(mut h: Handoff, stamp: Stamp, source: Source, data: [u8]) fails { Failure } {
     if stamp.owner == 0u64 || stamp.source_gen == 0u64 || stamp.device_gen == 0u64 {
         h.cancel()
         h.state = .Rejected(.Malformed)
@@ -50,7 +60,7 @@ pub fn Handoff.request(mut h: Handoff, stamp: Stamp, format: Format, data: [u8])
     let bytes = Vec.with_capacity_u8(data.len())
     for b in data { bytes.push(b) }
     let ticket = Ticket { serial, stamp }
-    h.pending.push(Job { ticket, format, bytes })
+    h.pending.push(Job { ticket, source, bytes })
     h.latest = .Some(ticket)
     h.state = .Requested
 }
@@ -69,12 +79,20 @@ pub fn Handoff.take(mut h: Handoff) -> Option<Job> {
     .Some(move job)
 }
 
-/// Run on a CPU worker; only strict static preparation, not a second renderer.
+/// Run on a CPU worker; only bounded asset preparation, not a second renderer.
 pub fn prepare_job(move job: Job) -> Completion {
-    let Job { ticket, format, bytes } = move job
-    let pixels = match format {
-        .Png => try prepare_png(bytes.view_of(), ticket.stamp.w, ticket.stamp.h)
-        .Svg => try prepare_svg(bytes.view_of(), ticket.stamp.w, ticket.stamp.h)
+    let Job { ticket, source, bytes } = move job
+    let pixels = try {
+        match source {
+            .Static(format) => {
+                let px = match format {
+                    .Png => prepare_png(bytes.view_of(), ticket.stamp.w, ticket.stamp.h)?
+                    .Svg => prepare_svg(bytes.view_of(), ticket.stamp.w, ticket.stamp.h)?
+                }
+                FrameSample { pixels: px, start_ns: 0u64, next_ns: .None }
+            }
+            .Gif(elapsed_ns) => sample_gif(bytes.view_of(), ticket.stamp.w, ticket.stamp.h, elapsed_ns)?
+        }
     }
     Completion { ticket, pixels: move pixels }
 }
@@ -83,6 +101,13 @@ pub fn prepare_job(move job: Job) -> Completion {
 /// latest request agree. The returned raster is for immediate host upload.
 /// No native submission or display receipt can be minted here.
 pub fn Handoff.finish(mut h: Handoff, expected: Stamp, move result: Completion) -> Option<image.Image> {
+    match move h.finish_sample(expected, move result) {
+        .Some(sample) => .Some(move sample.pixels)
+        .None => .None
+    }
+}
+
+pub fn Handoff.finish_sample(mut h: Handoff, expected: Stamp, move result: Completion) -> Option<FrameSample> {
     let Completion { ticket, pixels } = move result
     if h.active != .Some(ticket) {
         h.dropped = h.dropped.saturating_add(1u64)

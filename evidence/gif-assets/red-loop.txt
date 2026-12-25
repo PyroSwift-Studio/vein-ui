@@ -1,0 +1,6 @@
+query-v2 test scope=reaching
+vein_gif_assets.restore previous, background, clipping, and loop restart obey fixed elapsed clock (depth 0, Direct) native
+  fail cases=1: blood failure: test vein_gif_assets.restore previous, background, clipping, and loop restart obey fixed elapsed clock returned error vein_assets.Failure (tag 1), propagated by '?' or 'fail'
+
+  rerun: blood test 'vein_gif_assets.restore previous, background, clipping, and loop restart obey fixed elapsed clock' --engine native
+listed=0 picked=2 executed=2 passed=1 failed=1 skipped=0 refused=0

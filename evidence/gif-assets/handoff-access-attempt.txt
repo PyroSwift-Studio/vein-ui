@@ -1,0 +1,8 @@
+query-v2 test scope=reaching
+vein_gif_assets.one async slot coalesces GIF output without losing previous-frame disposal history (depth 0, Direct) unprepared
+refused vein_gif_assets.one async slot coalesces GIF output without losing previous-frame disposal history: [access] rejected moved_read_param: cannot move out of read parameter `source`; parameter 3 is a read borrow; its value is moved into an owned result here — write `move` on that parameter, or `.clone()` it (vein_assets:vein_assets.Handoff.enqueue) at assets/async.blood:62:34 (expr 119)
+  --> assets/async.blood:62:34
+   |
+62 |     h.pending.push(Job { ticket, source, bytes })
+  hint: change parameter `source` to `move source: T` (and pass `move` at call sites), or pass `source.clone()` here
+listed=0 picked=4 executed=3 passed=3 failed=0 skipped=0 refused=1

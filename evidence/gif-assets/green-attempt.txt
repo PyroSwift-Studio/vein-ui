@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_gif_assets.poster and following frame use actual pixels and explicit minimum duration (depth 0, Direct) unprepared
+refused vein_gif_assets.poster and following frame use actual pixels and explicit minimum duration: [check] rejected sealed_field_read: frame (vein_assets.sample_gif) at assets/gif.blood:28:47 (expr 63)
+  --> assets/gif.blood:28:47
+   |
+28 |             let pixels = try { image.resample(reader.frame, w.to_u32(), h.to_u32(), .Nearest)? } catch { _ => fail Failure.Malformed }
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1

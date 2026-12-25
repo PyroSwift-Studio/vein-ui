@@ -1,0 +1,70 @@
+namespace vein_assets
+
+priv fn gif_error(err: image.Error) -> Failure {
+    match err {
+        .Malformed => .Malformed
+        .Unsupported => .Unsupported
+        .PixelLimit { w: _, h: _ } => .Budget
+    }
+}
+
+priv fn open_gif(data: [u8]) -> image.GifReader fails { Failure } {
+    try { image.gif_open(data, image.Caps { max_pixels: SIDE * SIDE, max_chunks: 256u64 })? } catch { e => fail gif_error(e) }
+}
+
+priv fn next_gif(data: [u8], mut reader: image.GifReader) -> Option<image.GifFrame> fails { Failure } {
+    try { image.gif_next(data, mut reader)? } catch { e => fail gif_error(e) }
+}
+
+priv fn gif_snapshot(reader: image.GifReader, w: u64, h: u64, start: u64, next: Option<u64>) -> FrameSample fails { Failure } {
+    let pixels = try { image.gif_raster(reader, w.to_u32(), h.to_u32())? } catch { e => fail gif_error(e) }
+    FrameSample { pixels, start_ns: start, next_ns: next }
+}
+
+/// Random access on a bounded stream without retaining every frame. Decode
+/// required history sequentially; on the first trailer reduce elapsed time
+/// to its cycle offset and replay once from a clean canvas. Never skip
+/// intermediate compositing on an output drop.
+pub fn sample_gif(data: [u8], w: u64, h: u64, elapsed_ns: u64) -> FrameSample fails { Failure } {
+    if data.len() > LIMIT || w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    if data.len() < 13u64 { fail Failure.Malformed }
+    let sw = data[6u64].to_u64() + data[7u64].to_u64() * 256u64
+    let sh = data[8u64].to_u64() + data[9u64].to_u64() * 256u64
+    if sw > SIDE || sh > SIDE { fail Failure.Budget }
+    let target = elapsed_ns
+    let base = 0u64
+    for _ in 0u64..2u64 {
+        let reader = open_gif(data)?
+        let start = 0u64
+        let last_start = 0u64
+        for i in 0u64..65u64 {
+            match next_gif(data, mut reader)? {
+                .Some(frame) => {
+                    if i == 64u64 { fail Failure.Budget }
+                    let end = start + std.num.max<u64>(20u64, frame.delay_ms.to_u64()) * 1_000_000u64
+                    if end > 600_000_000_000u64 { fail Failure.Budget }
+                    if target < end {
+                        let deadline = base.saturating_add(end)
+                        return gif_snapshot(reader, w, h, base + start, if deadline > elapsed_ns { .Some(deadline) } else { .None })?
+                    }
+                    last_start = start
+                    start = end
+                }
+                .None => {
+                    if i == 0u64 || start == 0u64 { fail Failure.Malformed }
+                    // NETSCAPE n counts repetitions after the initial play;
+                    // absent extension plays once; zero means infinite.
+                    let loops = image.gif_loops(reader)
+                    let plays = match loops { .None => 1u64, .Some(n) => n.to_u64() + 1u64 }
+                    if loops != .Some(0u32) && elapsed_ns / start >= plays {
+                        return gif_snapshot(reader, w, h, (plays - 1u64) * start + last_start, .None)?
+                    }
+                    target = elapsed_ns % start
+                    base = elapsed_ns - target
+                    break
+                }
+            }
+        }
+    }
+    fail Failure.Budget
+}

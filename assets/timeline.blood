@@ -1,0 +1,59 @@
+namespace vein_assets
+
+/// Common sample contract: logical time, immutable RGBA, and the next
+/// elapsed-time boundary. No native texture/presentation authority.
+pub struct FrameSample {
+    pixels: image.Image,
+    start_ns: u64,
+    next_ns: Option<u64>,
+}
+
+/// One clock policy for timed assets. All input timestamps come from the
+/// host's monotonic Scene tick; no timer, thread or second scene is owned.
+pub struct AnimationClock {
+    priv elapsed: u64,
+    priv last_now: u64,
+    priv visible: bool = true,
+    priv playing: bool = true,
+    priv reduced: bool = false,
+}
+
+pub fn AnimationClock.new(now: u64) -> AnimationClock {
+    AnimationClock { elapsed: 0u64, last_now: now }
+}
+
+priv fn AnimationClock.advance(mut c: AnimationClock, now: u64) -> bool {
+    if now < c.last_now { return false }
+    if c.visible && c.playing && !c.reduced {
+        c.elapsed = c.elapsed.saturating_add(now - c.last_now)
+    }
+    c.last_now = now
+    true
+}
+
+/// Advance under the previous policy first. Hidden and reduced motion freeze
+/// logical position; reduced motion presents a separate time-zero poster.
+pub fn AnimationClock.policy(mut c: AnimationClock, now: u64, visible: bool, playing: bool, reduced: bool) -> bool {
+    if !c.advance(now) { return false }
+    c.visible = visible
+    c.playing = playing
+    c.reduced = reduced
+    true
+}
+
+pub fn AnimationClock.sample_at(mut c: AnimationClock, now: u64) -> Option<u64> {
+    if !c.advance(now) || !c.visible { return .None }
+    .Some(if c.reduced { 0u64 } else { c.elapsed })
+}
+
+pub fn AnimationClock.deadline(mut c: AnimationClock, now: u64, next_elapsed: Option<u64>) -> Option<u64> {
+    if !c.advance(now) || !c.visible || !c.playing || c.reduced { return .None }
+    let .Some(next) = next_elapsed else { return .None }
+    .Some(now.saturating_add(next.saturating_sub(c.elapsed)))
+}
+
+pub fn AnimationClock.restart(mut c: AnimationClock, now: u64) -> bool {
+    if !c.advance(now) { return false }
+    c.elapsed = 0u64
+    true
+}
