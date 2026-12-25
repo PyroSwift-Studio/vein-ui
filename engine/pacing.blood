@@ -1,0 +1,221 @@
+namespace vein_ui_engine
+
+/// Effective reduced-motion policy derived from `Environment.motion`.
+@derive(Copy, Eq, Show)
+pub enum MotionPolicy {
+    /// All geometry, fade, and scroll transitions animate on the closed-form spring clock.
+    Full
+    /// Geometry transitions (`X`/`Y`/size/`Radius`/`Border`) snap immediately; fade and scroll stay animated.
+    ReducedSnapGeometry
+    /// All animations snap immediately in a single step.
+    InstantSnapAll
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MotionPolicy.from_pref(pref: ui.MotionPref) -> MotionPolicy {
+    match pref {
+        .Full => .Full
+        .Reduced => .ReducedSnapGeometry
+        .Instant => .InstantSnapAll
+    }
+}
+
+/// Host-agnostic classification of pending frame work, separating animation ticks (`.Paint`)
+/// from layout (`Relayout`) and declaration commits (`Rebuild`).
+@derive(Copy, Eq, Show)
+pub enum FrameScheduleKind {
+    None
+    Paint
+    Relayout
+    Rebuild
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameScheduleKind.from_frame_kind(k: ui.engine.FrameKind) -> FrameScheduleKind {
+    match k {
+        .Idle => .None
+        .Paint => .Paint
+        .Relayout => .Relayout
+        .Rebuild { .. } => .Rebuild
+    }
+}
+
+/// Pacing decision for the next host tick / present opportunity (`#16`).
+@derive(Copy, Eq, Show)
+pub enum PacingDecision {
+    /// No pending frame work, no active motion, and no timer due now: host must disarm and submit 0 frames.
+    Idle
+    /// Surface/environment is hidden (`visible == false`): host must disarm and submit 0 frames.
+    Hidden
+    /// Pending resize backing observation: wait for `Tree.observe_backing` before submitting frames.
+    BlockedOnBacking
+    /// Frame work or active retained motion requires rendering now.
+    RenderNow { kind: FrameScheduleKind, active_motion: bool, reduced_motion: bool }
+    /// No immediate render work; only a future `Cmds.after` deadline is scheduled.
+    WaitDeadline { due_ns: u64 }
+}
+
+/// Snapshot of `Tree`'s current pacing state, explicitly separating logical `commit_rev`
+/// from frame presentation stamps (`prepared_stamp` / `presented_stamp`) and animation ticks.
+@derive(Copy)
+pub struct FrameSchedule {
+    window: u64
+    commit_rev: u64
+    prepared_stamp: Option<ui.authority.Stamp>
+    presented_stamp: ui.authority.Stamp
+    decision: PacingDecision
+    motion_policy: MotionPolicy
+    wants_frame_now: bool
+    next_deadline_ns: Option<u64>
+    visible: bool
+    display_current: bool
+    last_work: ui.FrameWork
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameSchedule.should_render(s: FrameSchedule) -> bool {
+    s.decision is .RenderNow { .. }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameSchedule.should_disarm(s: FrameSchedule) -> bool {
+    !(s.decision is .RenderNow { .. })
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameSchedule.is_animation_only(s: FrameSchedule) -> bool {
+    match s.decision {
+        .RenderNow { kind, active_motion, .. } => kind == .Paint && active_motion
+        _ => s.last_work.builds == 0u64 && s.last_work.layouts == 0u64 && s.last_work.paints > 0u64
+    }
+}
+
+/// Returns the active `MotionPolicy` for `t`.
+pub fn Tree.motion_policy(t: Tree) -> MotionPolicy {
+    MotionPolicy.from_pref(t.model.environment.motion)
+}
+
+/// Inspects `t`'s current pacing schedule without mutating state or advancing revisions.
+pub fn Tree.frame_schedule(t: Tree) -> FrameSchedule {
+    let env = t.model.environment
+    let motion_policy = MotionPolicy.from_pref(env.motion)
+    let reduced_motion = env.motion != .Full
+    let wants = t.wants_frame_now()
+    let deadline = t.next_deadline_ns()
+    let active_motion = t.scene.motion.busy(t.scene.shown_ns)
+        || t.scene.eph.scroll_busy(t.scene.shown_ns)
+        || (wants && (t.scene.pending is .Idle))
+    let decision: PacingDecision = if !env.visible {
+        .Hidden
+    } else if t.pending_backing is .Some(_) {
+        .BlockedOnBacking
+    } else if wants {
+        let kind: FrameScheduleKind = match t.scene.pending {
+            .Rebuild { .. } => .Rebuild
+            .Relayout => .Relayout
+            .Paint => if t.scene.motion.sizing_busy(t.scene.shown_ns) { .Relayout } else { .Paint }
+            .Idle => if t.scene.motion.sizing_busy(t.scene.shown_ns) { .Relayout } else { .Paint }
+        }
+        .RenderNow { kind, active_motion, reduced_motion }
+    } else if deadline is .Some(due_ns) {
+        .WaitDeadline { due_ns }
+    } else {
+        .Idle
+    }
+    FrameSchedule {
+        window: t.window
+        commit_rev: t.model.rev
+        prepared_stamp: t.prepared_stamp()
+        presented_stamp: t.snapshots.confirmed.stamp
+        decision
+        motion_policy
+        wants_frame_now: wants
+        next_deadline_ns: deadline
+        visible: env.visible
+        display_current: t.display_current()
+        last_work: t.frame_work()
+    }
+}
+
+/// Outcome of advancing a fixed clock tick and evaluating one frame step (`#16`).
+@derive(Copy)
+pub struct PacingStepResult {
+    commit_rev_before: u64
+    commit_rev_after: u64
+    frame_kind: ui.engine.FrameKind
+    submitted: bool
+    schedule_after: FrameSchedule
+    work: ui.FrameWork
+    prepared_stamp: Option<ui.authority.Stamp>
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PacingStepResult.is_idle(r: PacingStepResult) -> bool {
+    r.frame_kind is .Idle
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PacingStepResult.is_animation_tick(r: PacingStepResult) -> bool {
+    !(r.frame_kind is .Idle)
+        && r.commit_rev_before == r.commit_rev_after
+        && r.work.builds == 0u64
+        && r.work.layouts == 0u64
+        && r.work.paints > 0u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PacingStepResult.is_layout_relayout(r: PacingStepResult) -> bool {
+    !(r.frame_kind is .Idle)
+        && r.work.builds == 0u64
+        && r.work.layouts > 0u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PacingStepResult.is_commit_rebuild(r: PacingStepResult) -> bool {
+    !(r.frame_kind is .Idle) && r.work.builds > 0u64
+}
+
+/// True only when `t` is visible, unblocked by backing observation, and holds a staged
+/// `prepared_stamp` eligible for host presentation submission.
+pub fn Tree.can_submit_present(t: Tree) -> bool {
+    t.model.environment.visible && (t.pending_backing is .None) && (t.prepared_stamp() is .Some(_))
+}
+
+/// Advances monotonic `now_ns` and steps at most one frame against `shell` and `text`,
+/// guaranteeing zero redraws/submissions when idle, hidden, or blocked on backing resize,
+/// and never advancing `commit_rev` on pure animation ticks.
+pub fn Tree.step_at_clock<S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut t: Tree,
+    now_ns: u64,
+    mut shell: S,
+    text: T,
+) -> PacingStepResult {
+    let commit_rev_before = t.model.rev
+    if now_ns >= t.scene.now_ns {
+        t.input(.Tick { now_ns })
+    }
+    if !t.model.environment.visible || (t.pending_backing is .Some(_)) {
+        return PacingStepResult {
+            commit_rev_before
+            commit_rev_after: t.model.rev
+            frame_kind: .Idle
+            submitted: false
+            schedule_after: t.frame_schedule()
+            work: t.frame_work()
+            prepared_stamp: .None
+        }
+    }
+    let kind = t.step_frame(mut shell, text)
+    let prepared: Option<ui.authority.Stamp> = if kind is .Idle { .None } else { t.prepared_stamp() }
+    let submitted = !(kind is .Idle) && (prepared is .Some(_))
+    PacingStepResult {
+        commit_rev_before
+        commit_rev_after: t.model.rev
+        frame_kind: kind
+        submitted
+        schedule_after: t.frame_schedule()
+        work: t.frame_work()
+        prepared_stamp: prepared
+    }
+}
+
