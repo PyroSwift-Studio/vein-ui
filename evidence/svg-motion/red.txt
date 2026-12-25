@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_assets (fixtures/svg-motion/motion_tests.blood) at fixtures/svg-motion/motion_tests.blood:4:16
+ --> fixtures/svg-motion/motion_tests.blood:4:16
+  |
+4 |     let icon = vein_assets.normalize_motion(b"<svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>", [vein_assets.MotionTrack { target: 1u64, property: .TranslateX, interpolation: .Linear, keys: [vein_assets.MotionKeyframe { at_ns: 0u64, value: 0i64 }, vein_assets.MotionKeyframe { at_ns: 100_000_000u64, value: 4000i64 }] }], 100_000_000u64, 1u64, .Freeze)?
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

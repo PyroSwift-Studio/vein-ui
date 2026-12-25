@@ -1,0 +1,25 @@
+namespace vein_svg_motion
+fn source() -> [u8] { b"<svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>" }
+fn track(property: vein_assets.MotionProperty, interpolation: vein_assets.MotionInterpolation, start: i64, end: i64) -> vein_assets.MotionTrack {
+    vein_assets.MotionTrack { target: 1u64, property, interpolation, keys: [vein_assets.MotionKeyframe { at_ns: 0u64, value: start }, vein_assets.MotionKeyframe { at_ns: 100_000_000u64, value: end }] }
+}
+fn icon() -> vein_assets.MotionIcon fails { vein_assets.Failure } {
+    vein_assets.normalize_motion(source(), [track(.TranslateX,.Linear,0i64,4000i64), track(.Opacity,.Linear,1000i64,0i64), track(.Red,.Linear,255000i64,0i64), track(.Blue,.Linear,0i64,255000i64)], 100_000_000u64, 2u64, .Freeze)?
+}
+
+fn stamp() -> vein_assets.Stamp { vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 8u64, h: 8u64 } }
+
+@derive(Copy)
+struct Model { image: ui.ImageId = ui.ImageId.none(), mounted: bool = true }
+impl ui.App<bool> for Model {
+    fn draw(m: Model, mut v: ui.View<bool>) {
+        v.col("root", ui.Box { gap: 0.0 }) { mut v =>
+            if m.mounted {
+                if m.image.is_none() {
+                    v.spacer_styled("asset", .Fixed(64.0), .Fixed(64.0), v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8,0u8,255u8,1.0)) }))
+                } else { v.image("asset", ui.Size { w: 64.0, h: 64.0 }, m.image) }
+            }
+        }
+    }
+    fn on(mut m: Model, msg: bool, mut _cmds: ui.Cmds<bool>) {}
+}
