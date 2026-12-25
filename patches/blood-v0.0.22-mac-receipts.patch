@@ -1,0 +1,812 @@
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -521,6 +521,57 @@ pub extern service MacUnsafeHost {
+     fn set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
+ }
+ 
++/// Host-owned native Mac presentation receipt statuses (`UI_MAC_RECEIPT_*` in `mac/ui_abi.h`).
++pub const MAC_RECEIPT_PENDING: u32 = 0u32
++pub const MAC_RECEIPT_DISPLAYED: u32 = 1u32
++pub const MAC_RECEIPT_DROPPED: u32 = 2u32
++pub const MAC_RECEIPT_UNKNOWN: u32 = 3u32
++
++pub const MAC_RECEIPT_FLAG_PRESENTED_TIME: u32 = 1u32
++pub const MAC_RECEIPT_FLAG_NON_ATOMIC: u32 = 2u32
++pub const MAC_RECEIPT_FLAG_INJECTED: u32 = 4u32
++
++/// Generation-bound native Mac presentation receipt (`UiMacReceipt` in `mac/ui_abi.h`, 64 bytes, align 8).
++@repr(C, nopad) @derive(Eq, Show, std.Default, abi.C, Copy)
++pub struct MacReceiptRecord {
++    host_handle: u64
++    device_gen: u64
++    layer_gen: u64
++    window_id: u64
++    stamp_rev: u64
++    submit_serial: u64
++    presented_ns: u64
++    status: u32
++    flags: u32
++}
++
++/// Snapshot of the Mac host's current receipt identity (`UiMacReceiptIdentity` in `mac/ui_abi.h`, 24 bytes, align 8).
++@repr(C, nopad) @derive(Eq, Show, std.Default, abi.C, Copy)
++pub struct MacReceiptIdentity {
++    host_handle: u64
++    device_gen: u64
++    layer_gen: u64
++}
++
++/// Mac-only native presentation receipt service (`blood_mac_receipt_*` in `pkg/ui/mac/{shell_mac,metal_mac}.m`).
++@derive(abi.C)
++pub extern service MacReceiptHost {
++    fn identity(host: u64, mut out: [ui.MacReceiptIdentity]) -> u64 = "blood_mac_receipt_identity"
++    fn arm(host: u64, window_id: u64, stamp_rev: u64) -> u64 = "blood_mac_receipt_arm"
++    fn poll(host: u64, mut out: [ui.MacReceiptRecord]) -> u64 = "blood_mac_receipt_poll"
++    fn test_inject(
++        host: u64,
++        host_handle: u64,
++        device_gen: u64,
++        layer_gen: u64,
++        window_id: u64,
++        stamp_rev: u64,
++        submit_serial: u64,
++        status: u32,
++        presented_ns: u64,
++    ) -> u64 = "blood_mac_receipt_test_inject"
++}
++
+ /// Queries the linked platform host's capability bitmask without opening a window.
+ @budget(max_heap_allocs: 0)
+ pub fn host_capabilities() -> ui.Capabilities needs { ui.WindowHost } {
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -200,6 +200,55 @@ enum {
+ @implementation UiMetalAsyncState
+ @end
+ 
++#define UI_RECEIPT_MAILBOX_CAP  64u
++#define UI_RECEIPT_INFLIGHT_CAP 32u
++
++typedef struct {
++    bool     used;
++    bool     settled;
++    uint64_t submit_serial;
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++    uint64_t window_id;
++    uint64_t stamp_rev;
++} UiReceiptInflight;
++
++typedef struct {
++    bool     active;
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++    uint64_t window_id;
++    uint64_t stamp_rev;
++    uint64_t submit_serial;
++} UiArmedReceipt;
++
++// Separately retained thread-safe bounded receipt mailbox shared with MTLDrawable presented
++// handlers and MTLCommandBuffer completion handlers so callbacks never touch UiMetal *m.
++@interface UiReceiptMailbox : NSObject {
++@public
++    os_unfair_lock    lock;
++    bool              invalidated;
++    uint64_t          active_host_handle;
++    uint64_t          device_gen;
++    uint64_t          layer_gen;
++    uint64_t          next_submit_serial;
++    UiReceiptInflight inflight[UI_RECEIPT_INFLIGHT_CAP];
++    UiMacReceipt      queue[UI_RECEIPT_MAILBOX_CAP];
++    uint32_t          head;
++    uint32_t          tail;
++    uint32_t          count;
++    uint64_t          overflow_drops;
++}
++@end
++
++@implementation UiReceiptMailbox
++@end
++
++static _Atomic uint64_t g_receipt_device_seq = 0uLL;
++static _Atomic uint64_t g_receipt_layer_seq = 0uLL;
++
+ typedef struct {
+     uint16_t size_milli;
+     uint8_t  face;
+@@ -484,6 +533,8 @@ struct UiMetal {
+     // once that exact slot's prior command buffer has completed, even under out-of-order callbacks.
+     dispatch_group_t           slot_done[RING_COUNT];
+     UiMetalAsyncState         *async_state;
++    UiReceiptMailbox          *receipt_mailbox;
++    UiArmedReceipt             armed_receipt;
+     uint64_t                   gpu_ticket[RING_COUNT], gpu_serial;
+     // Counts failed submissions, including a stalled GPU or refused staging
+     // allocation. Storage failures discard the frame, never an overlay suffix.
+@@ -4954,6 +5005,7 @@ void ui_metal_set_overlay_layer(UiMetal *m, void *ca_metal_layer_or_null) {
+     CAMetalLayer *prev = m->overlay_layer;
+     if (ov == prev) return;
+     m->overlay_layer = ov;
++    ui_metal_receipt_bump_layer_gen(m);
+     // Mark a newly attached layer dirty because we cannot clear CAMetalLayer.contents on detach/attach;
+     // if the caller reuses a layer and the first frame has no painted overlay primitives, clear it once.
+     m->overlay_dirty = (ov != nil);
+@@ -5316,6 +5368,13 @@ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32
+     m->async_state = [UiMetalAsyncState new];
+     if (!m->async_state) { ui_metal_destroy(m); return NULL; }
+     atomic_init(&m->async_state->fail_bits, 0u);
++    m->receipt_mailbox = [UiReceiptMailbox new];
++    if (!m->receipt_mailbox) { ui_metal_destroy(m); return NULL; }
++    m->receipt_mailbox->lock = OS_UNFAIR_LOCK_INIT;
++    m->receipt_mailbox->device_gen = atomic_fetch_add_explicit(&g_receipt_device_seq, 1uLL, memory_order_relaxed) + 1uLL;
++    m->receipt_mailbox->layer_gen = (!headless && ca_metal_layer_or_null)
++        ? (atomic_fetch_add_explicit(&g_receipt_layer_seq, 1uLL, memory_order_relaxed) + 1uLL)
++        : 0uLL;
+     char init_diag[512] = { 0 };
+     if (!open_ui_pipelines(m, init_diag, sizeof(init_diag))) {
+         fprintf(stderr, "ui metal PSO error: %s\n", init_diag[0] ? init_diag : "unknown");
+@@ -5354,6 +5413,7 @@ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float sc
+     if (!m) return;
+     float next_scale = (isfinite(scale) && scale > 0.0f) ? scale : m->scale;
+     if (width_pt == m->width_pt && height_pt == m->height_pt && next_scale == m->scale) return;
++    ui_metal_receipt_bump_layer_gen(m);
+     if (next_scale != m->scale) {
+         // A glyph raster is keyed by size, weight, glyph and subpixel bin, never by the backing
+         // scale, so 1x texels would be drawn half size on a 2x display: rebuild the atlas on the
+@@ -5966,6 +6026,272 @@ void ui_metal_test_reset_icon_atlas_idle(UiMetal *m) {
+ }
+ #endif
+ 
++static void ui_receipt_mailbox_push_locked(UiReceiptMailbox *mb, UiMacReceipt rec) {
++    if (mb->count == UI_RECEIPT_MAILBOX_CAP) {
++        mb->head = (mb->head + 1u) % UI_RECEIPT_MAILBOX_CAP;
++        mb->count--;
++        mb->overflow_drops++;
++    }
++    mb->queue[mb->tail] = rec;
++    mb->tail = (mb->tail + 1u) % UI_RECEIPT_MAILBOX_CAP;
++    mb->count++;
++}
++
++static bool ui_receipt_mailbox_register(UiReceiptMailbox *mb, UiArmedReceipt armed) {
++    if (!mb || !armed.active || armed.submit_serial == 0uLL) return false;
++    os_unfair_lock_lock(&mb->lock);
++    bool ok = false;
++    if (!mb->invalidated &&
++        armed.host_handle != 0uLL &&
++        armed.host_handle == mb->active_host_handle &&
++        armed.device_gen != 0uLL &&
++        armed.device_gen == mb->device_gen &&
++        armed.layer_gen != 0uLL &&
++        armed.layer_gen == mb->layer_gen) {
++        uint32_t slot_ix = UI_RECEIPT_INFLIGHT_CAP;
++        for (uint32_t i = 0u; i < UI_RECEIPT_INFLIGHT_CAP; i++) {
++            if (!mb->inflight[i].used || mb->inflight[i].settled) {
++                slot_ix = i;
++                break;
++            }
++        }
++        if (slot_ix < UI_RECEIPT_INFLIGHT_CAP) {
++            mb->inflight[slot_ix] = (UiReceiptInflight){
++                .used = true,
++                .settled = false,
++                .submit_serial = armed.submit_serial,
++                .host_handle = armed.host_handle,
++                .device_gen = armed.device_gen,
++                .layer_gen = armed.layer_gen,
++                .window_id = armed.window_id,
++                .stamp_rev = armed.stamp_rev,
++            };
++            ok = true;
++        }
++    }
++    os_unfair_lock_unlock(&mb->lock);
++    return ok;
++}
++
++static void ui_receipt_mailbox_complete(
++    UiReceiptMailbox *mb,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns,
++    uint32_t flags
++) {
++    if (!mb) return;
++    os_unfair_lock_lock(&mb->lock);
++    if (mb->invalidated) {
++        os_unfair_lock_unlock(&mb->lock);
++        return;
++    }
++    int32_t found = -1;
++    for (uint32_t i = 0u; i < UI_RECEIPT_INFLIGHT_CAP; i++) {
++        UiReceiptInflight *e = &mb->inflight[i];
++        if (e->used &&
++            e->submit_serial == submit_serial &&
++            e->host_handle == host_handle &&
++            e->device_gen == device_gen &&
++            e->layer_gen == layer_gen &&
++            e->window_id == window_id &&
++            e->stamp_rev == stamp_rev) {
++            found = (int32_t)i;
++            break;
++        }
++    }
++    if (found < 0 || mb->inflight[found].settled) {
++        os_unfair_lock_unlock(&mb->lock);
++        return;
++    }
++    mb->inflight[found].settled = true;
++    mb->inflight[found].used = false;
++    bool gen_ok = (host_handle != 0uLL &&
++                   host_handle == mb->active_host_handle &&
++                   device_gen != 0uLL &&
++                   device_gen == mb->device_gen &&
++                   layer_gen != 0uLL &&
++                   layer_gen == mb->layer_gen);
++    uint32_t final_status = status;
++    uint64_t final_ns = presented_ns;
++    uint32_t final_flags = flags;
++    if (final_status == UI_MAC_RECEIPT_DISPLAYED) {
++        if (!gen_ok || final_ns == 0uLL) {
++            final_status = UI_MAC_RECEIPT_DROPPED;
++            final_ns = 0uLL;
++            final_flags &= ~UI_MAC_RECEIPT_FLAG_PRESENTED_TIME;
++        }
++    } else if (final_status != UI_MAC_RECEIPT_UNKNOWN) {
++        final_status = UI_MAC_RECEIPT_DROPPED;
++        final_ns = 0uLL;
++        final_flags &= ~UI_MAC_RECEIPT_FLAG_PRESENTED_TIME;
++    }
++    UiMacReceipt rec = {
++        .host_handle = host_handle,
++        .device_gen = device_gen,
++        .layer_gen = layer_gen,
++        .window_id = window_id,
++        .stamp_rev = stamp_rev,
++        .submit_serial = submit_serial,
++        .presented_ns = final_ns,
++        .status = final_status,
++        .flags = final_flags,
++    };
++    ui_receipt_mailbox_push_locked(mb, rec);
++    os_unfair_lock_unlock(&mb->lock);
++}
++
++static void finish_armed_receipt_immediate(UiMetal *m, UiArmedReceipt *armed, uint32_t status, uint32_t flags) {
++    if (!m || !armed || !armed->active) return;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    UiArmedReceipt copy = *armed;
++    armed->active = false;
++    if (!mb) return;
++    os_unfair_lock_lock(&mb->lock);
++    if (!mb->invalidated) {
++        uint32_t final_status = (status == UI_MAC_RECEIPT_UNKNOWN) ? UI_MAC_RECEIPT_UNKNOWN : UI_MAC_RECEIPT_DROPPED;
++        UiMacReceipt rec = {
++            .host_handle = copy.host_handle,
++            .device_gen = copy.device_gen,
++            .layer_gen = copy.layer_gen,
++            .window_id = copy.window_id,
++            .stamp_rev = copy.stamp_rev,
++            .submit_serial = copy.submit_serial,
++            .presented_ns = 0uLL,
++            .status = final_status,
++            .flags = flags & ~UI_MAC_RECEIPT_FLAG_PRESENTED_TIME,
++        };
++        ui_receipt_mailbox_push_locked(mb, rec);
++    }
++    os_unfair_lock_unlock(&mb->lock);
++}
++
++bool ui_metal_receipt_identity(UiMetal *m, UiMacReceiptIdentity *out) {
++    if (!m || !m->receipt_mailbox || !out) return false;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    os_unfair_lock_lock(&mb->lock);
++    if (mb->invalidated) {
++        os_unfair_lock_unlock(&mb->lock);
++        return false;
++    }
++    out->host_handle = mb->active_host_handle;
++    out->device_gen = mb->device_gen;
++    out->layer_gen = mb->layer_gen;
++    os_unfair_lock_unlock(&mb->lock);
++    return true;
++}
++
++void ui_metal_receipt_set_host_handle(UiMetal *m, uint64_t host_handle) {
++    if (!m || !m->receipt_mailbox) return;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    os_unfair_lock_lock(&mb->lock);
++    mb->active_host_handle = host_handle;
++    os_unfair_lock_unlock(&mb->lock);
++}
++
++void ui_metal_receipt_bump_layer_gen(UiMetal *m) {
++    if (!m || !m->receipt_mailbox) return;
++    m->armed_receipt.active = false;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    os_unfair_lock_lock(&mb->lock);
++    if (!mb->invalidated && !m->headless && m->layer) {
++        mb->layer_gen = atomic_fetch_add_explicit(&g_receipt_layer_seq, 1uLL, memory_order_relaxed) + 1uLL;
++    }
++    os_unfair_lock_unlock(&mb->lock);
++}
++
++uint64_t ui_metal_receipt_arm(UiMetal *m, uint64_t host_handle, uint64_t window_id, uint64_t stamp_rev) {
++    if (!m || !m->receipt_mailbox || m->headless || !m->layer || host_handle == 0uLL || window_id == 0uLL || stamp_rev == 0uLL) {
++        return 0uLL;
++    }
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    os_unfair_lock_lock(&mb->lock);
++    if (mb->invalidated || mb->active_host_handle != host_handle || mb->device_gen == 0uLL || mb->layer_gen == 0uLL) {
++        os_unfair_lock_unlock(&mb->lock);
++        return 0uLL;
++    }
++    uint64_t serial = ++mb->next_submit_serial;
++    if (serial == 0uLL) serial = ++mb->next_submit_serial;
++    uint64_t dgen = mb->device_gen;
++    uint64_t lgen = mb->layer_gen;
++    os_unfair_lock_unlock(&mb->lock);
++    m->armed_receipt = (UiArmedReceipt){
++        .active = true,
++        .host_handle = host_handle,
++        .device_gen = dgen,
++        .layer_gen = lgen,
++        .window_id = window_id,
++        .stamp_rev = stamp_rev,
++        .submit_serial = serial,
++    };
++    return serial;
++}
++
++uint64_t ui_metal_receipt_poll(UiMetal *m, UiMacReceipt *out, uint64_t out_cap) {
++    if (!m || !m->receipt_mailbox || !out || out_cap == 0uLL) return 0uLL;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    uint64_t n = 0uLL;
++    os_unfair_lock_lock(&mb->lock);
++    while (n < out_cap && mb->count > 0u) {
++        out[n++] = mb->queue[mb->head];
++        mb->head = (mb->head + 1u) % UI_RECEIPT_MAILBOX_CAP;
++        mb->count--;
++    }
++    os_unfair_lock_unlock(&mb->lock);
++    return n;
++}
++
++uint64_t ui_metal_receipt_inject(
++    UiMetal *m,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++) {
++    if (!m || !m->receipt_mailbox) return 0uLL;
++    UiReceiptMailbox *mb = m->receipt_mailbox;
++    os_unfair_lock_lock(&mb->lock);
++    if (mb->invalidated) {
++        os_unfair_lock_unlock(&mb->lock);
++        return 0uLL;
++    }
++    uint32_t final_status = status;
++    uint64_t final_ns = presented_ns;
++    uint32_t flags = UI_MAC_RECEIPT_FLAG_INJECTED;
++    if (final_status == UI_MAC_RECEIPT_DISPLAYED) {
++        if (final_ns == 0uLL) {
++            final_status = UI_MAC_RECEIPT_DROPPED;
++        } else {
++            flags |= UI_MAC_RECEIPT_FLAG_PRESENTED_TIME;
++        }
++    } else {
++        final_ns = 0uLL;
++    }
++    UiMacReceipt rec = {
++        .host_handle = host_handle,
++        .device_gen = device_gen,
++        .layer_gen = layer_gen,
++        .window_id = window_id,
++        .stamp_rev = stamp_rev,
++        .submit_serial = submit_serial,
++        .presented_ns = final_ns,
++        .status = final_status,
++        .flags = flags,
++    };
++    ui_receipt_mailbox_push_locked(mb, rec);
++    os_unfair_lock_unlock(&mb->lock);
++    return 1uLL;
++}
++
+ // The host only borrows the input slices. Every submitted instance belongs
+ // to this frame's ring slot.
+ uint64_t ui_metal_render_frame(
+@@ -5985,10 +6311,18 @@ uint64_t ui_metal_render_frame(
+     bool offscreen_only = (flags & UI_METAL_FRAME_OFFSCREEN) != 0u;
+     bool no_glyph_budget = (flags & UI_METAL_FRAME_NO_GLYPH_BUDGET) != 0u;
+     if (!m) return 0;
++    UiArmedReceipt armed = m->armed_receipt;
++    m->armed_receipt.active = false;
+     // Without a queue and its permits every frame would wait forever for a signal nothing sends.
+-    if (!m->queue || !m->inflight) return 0;
++    if (!m->queue || !m->inflight) {
++        finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
++        return 0;
++    }
+     @autoreleasepool {
+         bool use_offscreen = m->headless || offscreen_only;
++        if (use_offscreen) {
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_UNKNOWN, UI_MAC_RECEIPT_FLAG_NON_ATOMIC);
++        }
+         m->frame_offscreen = use_offscreen;
+         m->frame_atlas_reset = false;
+         const bool tracing = __builtin_expect(m->trace.enabled, 0);
+@@ -6019,6 +6353,7 @@ uint64_t ui_metal_render_frame(
+             while (held < RING_COUNT && dispatch_semaphore_wait(m->inflight, idle_by) == 0) held++;
+             for (uint32_t i = 0; i < held; i++) dispatch_semaphore_signal(m->inflight);
+             if (held < RING_COUNT) {
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 m->dropped_frames++;
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr0, 0uLL, TRACE_PH_PERMIT, 0u, &tf);
+                 finish_onscreen_drop(m, use_offscreen);
+@@ -6061,6 +6396,7 @@ uint64_t ui_metal_render_frame(
+         // for FRAME_WAIT_NS: a GPU that has not completed a frame since then must not wedge the
+         // render thread, so the frame is dropped and counted instead.
+         if (dispatch_semaphore_wait(m->inflight, dispatch_time(DISPATCH_TIME_NOW, (int64_t)FRAME_WAIT_NS)) != 0) {
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+             m->dropped_frames++;
+             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr0, 0uLL, TRACE_PH_PERMIT, 0u, &tf);
+             finish_onscreen_drop(m, use_offscreen);
+@@ -6093,6 +6429,7 @@ uint64_t ui_metal_render_frame(
+             fprintf(stderr, "ui metal: could not allocate frame storage\n");
+             m->dropped_quads += quad_count;
+             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_p, 0uLL, TRACE_PH_UPLOAD, 0u, &tf);
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+             return drop_frame(m);
+         }
+         if (tracing) { uint64_t t = now_ns(m); t_tr_up += trace_ns_diff(t, t_tr_p); t_tr_p = t; }
+@@ -6357,6 +6694,7 @@ uint64_t ui_metal_render_frame(
+             if (runs && run_count && !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, false, -1,
+                                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
+                 if (tracing) { tf.ph[TRACE_PH_UPLOAD] = trace_ns_to_us(t_tr_up); trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_p, 0uLL, TRACE_PH_GLYPH, gn, &tf); }
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+         } else {
+@@ -6366,6 +6704,7 @@ uint64_t ui_metal_render_frame(
+                     !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, false, (int32_t)b,
+                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
+                     if (tracing) { tf.ph[TRACE_PH_UPLOAD] = trace_ns_to_us(t_tr_up); trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_p, 0uLL, TRACE_PH_GLYPH, gn, &tf); }
++                    finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                     return drop_frame(m);
+                 }
+                 slot->base_bands.glyphs.start[b] = s;
+@@ -6378,6 +6717,7 @@ uint64_t ui_metal_render_frame(
+             if (runs && run_count && !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, true, -1,
+                                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
+                 if (tracing) { tf.ph[TRACE_PH_UPLOAD] = trace_ns_to_us(t_tr_up); trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_p, 0uLL, TRACE_PH_GLYPH, gn, &tf); }
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+         } else {
+@@ -6387,6 +6727,7 @@ uint64_t ui_metal_render_frame(
+                     !shape_runs_to_glyphs(m, runs, run_count, text_bytes, text_len, true, (int32_t)b,
+                                           &slot->glyphs, &gn, cdst, &cn, fb_cn)) {
+                     if (tracing) { tf.ph[TRACE_PH_UPLOAD] = trace_ns_to_us(t_tr_up); trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_p, 0uLL, TRACE_PH_GLYPH, gn, &tf); }
++                    finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                     return drop_frame(m);
+                 }
+                 slot->ov_bands.glyphs.start[b] = s;
+@@ -6419,6 +6760,7 @@ uint64_t ui_metal_render_frame(
+         if (use_offscreen) {
+             if (!ensure_offscreen_texture(m)) {
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_sub0, 0uLL, TRACE_PH_DRAWABLE, gn, &tf);
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+             target_tex = m->offscreen_tex;
+@@ -6427,10 +6769,12 @@ uint64_t ui_metal_render_frame(
+             drawable = [m->layer nextDrawable];
+             if (!drawable) {
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_sub0, 0uLL, TRACE_PH_DRAWABLE, gn, &tf);
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+             target_tex = drawable.texture;
+             if (m->overlay_layer) {
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_UNKNOWN, UI_MAC_RECEIPT_FLAG_NON_ATOMIC);
+                 // Acquire an overlay drawable only when visible overlay primitives exist or once
+                 // to clear previously drawn content so stale pixels never freeze if clipped away.
+                 // Never fall back to the base layer underneath sibling NSViews when nextDrawable returns nil.
+@@ -6462,6 +6806,7 @@ uint64_t ui_metal_render_frame(
+             // Nothing will run this frame, so no completion handler will ever fire: return the
+             // permit here or the fourth frame waits forever on a semaphore nothing signals.
+             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+             return drop_frame(m);
+         }
+         bool atlas_cleared = false;
+@@ -6474,6 +6819,7 @@ uint64_t ui_metal_render_frame(
+             id<MTLRenderCommandEncoder> cenc = [cb renderCommandEncoderWithDescriptor:cpd];
+             if (!cenc) {
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+             [cenc endEncoding];
+@@ -6489,6 +6835,7 @@ uint64_t ui_metal_render_frame(
+             id<MTLRenderCommandEncoder> cenc = [cb renderCommandEncoderWithDescriptor:cpd];
+             if (!cenc) {
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+             [cenc endEncoding];
+@@ -6498,6 +6845,7 @@ uint64_t ui_metal_render_frame(
+             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+             if (!blit) {
+                 if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+                 return drop_frame(m);
+             }
+             if (m->icon_atlas_prev && m->icon_atlas_tex) {
+@@ -6582,6 +6930,7 @@ uint64_t ui_metal_render_frame(
+         if (!encode_frame_passes(m, cb, target_tex, overlay_tex, skip_overlay_on_base, &lf, post_pass_on)) {
+             m->encode_pending = false;
+             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+             return drop_frame(m);
+         }
+         // Holding an inflight permit guarantees one unused group. Don't
+@@ -6597,6 +6946,7 @@ uint64_t ui_metal_render_frame(
+         if (!gpu_done) {
+             m->encode_pending = false;
+             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
+             return drop_frame(m);
+         }
+         // This command buffer commits below, and its icon + glyph blits (and any atlas copy) with it.
+@@ -6648,6 +6998,26 @@ uint64_t ui_metal_render_frame(
+         dispatch_semaphore_t done_sem = use_offscreen ? dispatch_semaphore_create(0) : nil;
+         dispatch_group_t slot_done = m->slot_done[ri];
+         UiMetalAsyncState *astate = m->async_state;
++        bool receipt_registered = false;
++        UiReceiptMailbox *rmb = nil;
++        uint64_t r_host = 0uLL, r_dev = 0uLL, r_layer = 0uLL, r_win = 0uLL, r_rev = 0uLL, r_serial = 0uLL;
++        if (armed.active && !use_offscreen && !m->overlay_layer && !ov_drawable && drawable != nil) {
++            receipt_registered = ui_receipt_mailbox_register(m->receipt_mailbox, armed);
++            if (receipt_registered) {
++                rmb = m->receipt_mailbox;
++                r_host = armed.host_handle;
++                r_dev = armed.device_gen;
++                r_layer = armed.layer_gen;
++                r_win = armed.window_id;
++                r_rev = armed.stamp_rev;
++                r_serial = armed.submit_serial;
++                armed.active = false;
++            } else {
++                finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_DROPPED, 0u);
++            }
++        } else if (armed.active) {
++            finish_armed_receipt_immediate(m, &armed, UI_MAC_RECEIPT_UNKNOWN, UI_MAC_RECEIPT_FLAG_NON_ATOMIC);
++        }
+         dispatch_group_enter(slot_done);
+         m->encode_pending = false;
+         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
+@@ -6655,6 +7025,10 @@ uint64_t ui_metal_render_frame(
+                 if (cb_flags != 0u && astate) {
+                     atomic_fetch_or_explicit(&astate->fail_bits, cb_flags, memory_order_release);
+                 }
++                if (receipt_registered && rmb) {
++                    ui_receipt_mailbox_complete(rmb, r_host, r_dev, r_layer, r_win, r_rev, r_serial,
++                                                UI_MAC_RECEIPT_DROPPED, 0uLL, 0u);
++                }
+                 NSError *cerr = done.error;
+                 fprintf(stderr, "ui metal: command buffer failed (status=%lu): %s\n",
+                         (unsigned long)done.status, cerr ? cerr.localizedDescription.UTF8String : "unknown");
+@@ -6667,6 +7041,25 @@ uint64_t ui_metal_render_frame(
+ 
+         if (!use_offscreen) {
+             release_windowed_offscreen(m, false);
++            if (receipt_registered && rmb && drawable != nil) {
++                [drawable addPresentedHandler:^(id<MTLDrawable> _Nonnull d) {
++                    CFTimeInterval pt = d.presentedTime;
++                    uint64_t p_ns = 0uLL;
++                    if (isfinite(pt) && pt > 0.0) {
++                        double ns_d = pt * 1e9;
++                        if (isfinite(ns_d) && ns_d > 0.0 && ns_d < 0x1p63) {
++                            p_ns = (uint64_t)llround(ns_d);
++                        }
++                    }
++                    ui_receipt_mailbox_complete(
++                        rmb,
++                        r_host, r_dev, r_layer, r_win, r_rev, r_serial,
++                        p_ns > 0uLL ? UI_MAC_RECEIPT_DISPLAYED : UI_MAC_RECEIPT_DROPPED,
++                        p_ns,
++                        p_ns > 0uLL ? UI_MAC_RECEIPT_FLAG_PRESENTED_TIME : 0u
++                    );
++                }];
++            }
+             if (sync_transaction) {
+                 [cb commit];
+                 uint64_t t_sc0 = tracing ? now_ns(m) : 0uLL;
+@@ -7028,6 +7421,21 @@ void ui_metal_destroy(UiMetal *m) {
+         m->slot_done[i] = nil;
+     }
+     m->async_state = nil;
++    if (m->receipt_mailbox) {
++        UiReceiptMailbox *mb = m->receipt_mailbox;
++        os_unfair_lock_lock(&mb->lock);
++        mb->invalidated = true;
++        mb->active_host_handle = 0uLL;
++        mb->device_gen = 0uLL;
++        mb->layer_gen = 0uLL;
++        memset(mb->inflight, 0, sizeof(mb->inflight));
++        mb->head = 0u;
++        mb->tail = 0u;
++        mb->count = 0u;
++        os_unfair_lock_unlock(&mb->lock);
++        m->receipt_mailbox = nil;
++    }
++    m->armed_receipt.active = false;
+     m->pipelines = (UiMetalPipelines){0};
+     for (uint32_t i = 0; i < UI_MAX_MATERIALS; i++) m->materials.state[i] = nil;
+     m->materials.any = false;
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -2327,6 +2327,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+                 return 0;
+             }
+             s->metal_trace = ui_metal_trace_enabled(s->metal);
++            ui_metal_receipt_set_host_handle(s->metal, handle);
+             s->a11y = ui_mac_a11y_create(NULL, on_a11y_action, s);
+             ui_metal_set_shader_ready_cb(s->metal, on_shader_ready, s);
+             return handle;
+@@ -2471,6 +2472,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         }
+ 
+         s->metal_trace = ui_metal_trace_enabled(s->metal);
++        ui_metal_receipt_set_host_handle(s->metal, handle);
+         s->a11y = ui_mac_a11y_create((__bridge void *)mv, on_a11y_action, s);
+         ui_metal_set_icon_ready_cb(s->metal, on_icon_ready, s);
+         ui_metal_set_shader_ready_cb(s->metal, on_shader_ready, s);
+@@ -4782,6 +4784,44 @@ uint32_t blood_mac_register_material(
+     ) ? slot : 0u;
+ }
+ 
++uint64_t blood_mac_receipt_identity(uint64_t host, UiMacReceiptIdentity *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal) return 0uLL;
++    return ui_metal_receipt_identity(s->metal, out) ? 1uLL : 0uLL;
++}
++
++uint64_t blood_mac_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal || s->headless) return 0uLL;
++    return ui_metal_receipt_arm(s->metal, host, window_id, stamp_rev);
++}
++
++uint64_t blood_mac_receipt_poll(uint64_t host, UiMacReceipt *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal) return 0uLL;
++    return ui_metal_receipt_poll(s->metal, out, out_len);
++}
++
++uint64_t blood_mac_receipt_test_inject(
++    uint64_t host,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal) return 0uLL;
++    return ui_metal_receipt_inject(
++        s->metal, host_handle, device_gen, layer_gen, window_id, stamp_rev, submit_serial, status, presented_ns
++    );
++}
++
+ static void finish_close_shell(MacShell *s) {
+     if (!s) return;
+     if (s->headless && !s->headless_daemon) {
+@@ -4862,7 +4902,11 @@ uint64_t blood_ui_adopt(uint64_t host) {
+     if (closing) return 0uLL;
+ 
+     unwatch_all_fds_for_host(host);
+-    if (s->metal) ui_metal_set_post_pass(s->metal, NULL, NULL);
++    if (s->metal) {
++        ui_metal_set_post_pass(s->metal, NULL, NULL);
++        ui_metal_receipt_bump_layer_gen(s->metal);
++        ui_metal_receipt_set_host_handle(s->metal, host);
++    }
+     for (int i = 0; i < MAX_HOTKEYS; i++) if (s->hotkeys[i].used) (void)unregister_hotkey_shell(s, s->hotkeys[i].id);
+     if (s->hotkey_handler) {
+         RemoveEventHandler(s->hotkey_handler);
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -75,6 +75,72 @@ void       ui_mac_a11y_destroy(UiMacA11y *a);
+ 
+ // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).
+ typedef struct UiMetal UiMetal;
++
++// Host-owned native Mac presentation receipt statuses (matching ui.MAC_RECEIPT_*).
++#define UI_MAC_RECEIPT_PENDING   0u
++#define UI_MAC_RECEIPT_DISPLAYED 1u
++#define UI_MAC_RECEIPT_DROPPED   2u
++#define UI_MAC_RECEIPT_UNKNOWN   3u
++
++#define UI_MAC_RECEIPT_FLAG_PRESENTED_TIME (1u << 0)
++#define UI_MAC_RECEIPT_FLAG_NON_ATOMIC     (1u << 1)
++#define UI_MAC_RECEIPT_FLAG_INJECTED       (1u << 2)
++
++typedef struct UiMacReceipt {
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++    uint64_t window_id;
++    uint64_t stamp_rev;
++    uint64_t submit_serial;
++    uint64_t presented_ns;
++    uint32_t status;
++    uint32_t flags;
++} UiMacReceipt;
++_Static_assert(sizeof(UiMacReceipt) == 64, "UiMacReceipt: size");
++_Static_assert(_Alignof(UiMacReceipt) == 8, "UiMacReceipt: align");
++
++typedef struct UiMacReceiptIdentity {
++    uint64_t host_handle;
++    uint64_t device_gen;
++    uint64_t layer_gen;
++} UiMacReceiptIdentity;
++_Static_assert(sizeof(UiMacReceiptIdentity) == 24, "UiMacReceiptIdentity: size");
++_Static_assert(_Alignof(UiMacReceiptIdentity) == 8, "UiMacReceiptIdentity: align");
++
++// Mac-only native presentation receipt FFI (extern service MacReceiptHost in pkg/ui/host/abi.blood):
++uint64_t blood_mac_receipt_identity(uint64_t host, UiMacReceiptIdentity *out, uint64_t out_len);
++uint64_t blood_mac_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev);
++uint64_t blood_mac_receipt_poll(uint64_t host, UiMacReceipt *out, uint64_t out_len);
++uint64_t blood_mac_receipt_test_inject(
++    uint64_t host,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++);
++
++bool     ui_metal_receipt_identity(UiMetal *m, UiMacReceiptIdentity *out);
++void     ui_metal_receipt_set_host_handle(UiMetal *m, uint64_t host_handle);
++void     ui_metal_receipt_bump_layer_gen(UiMetal *m);
++uint64_t ui_metal_receipt_arm(UiMetal *m, uint64_t host_handle, uint64_t window_id, uint64_t stamp_rev);
++uint64_t ui_metal_receipt_poll(UiMetal *m, UiMacReceipt *out, uint64_t out_cap);
++uint64_t ui_metal_receipt_inject(
++    UiMetal *m,
++    uint64_t host_handle,
++    uint64_t device_gen,
++    uint64_t layer_gen,
++    uint64_t window_id,
++    uint64_t stamp_rev,
++    uint64_t submit_serial,
++    uint32_t status,
++    uint64_t presented_ns
++);
++
+ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32_t height_pt, float scale, bool headless);
+ void     ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale);
+ uint64_t ui_metal_render(
