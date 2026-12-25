@@ -359,7 +359,10 @@ modal containment. Real CDP keyboard events traverse the choice/tab
 group, activate a tab and issue typed range requests; an actual Wasm ingress
 witness records the full target IDs and opcodes. Modal and retired owners
 lose their routes, actual hidden-tab actions are refused, and stale same-task
-fractional geometry or a broken DOM ownership relation cannot dispatch.
+fractional geometry or an incomplete DOM relationship graph cannot dispatch.
+Every reachable semantic group member and relation target must remain
+connected under the exact host; detaching a declared disabled sibling or
+the slider's tabpanel invalidates the route until a new projection.
 Raw stale/pending/foreign/closed receipt checks and malformed Wasm sidecar
 records must fail without admitting an action or new composed frame.
 
