@@ -21,13 +21,13 @@
     "max_runs": 128
   },
   "measurements": {
-    "cold_ms": 111.967,
-    "input_p50_ms": 8.442,
-    "input_p95_ms": 82.352,
-    "peak_working_set_bytes": 141586432,
-    "peak_working_set_mib": 135.03,
-    "peak_private_bytes": 158060544,
-    "peak_private_mib": 150.74,
+    "cold_ms": 111.73,
+    "input_p50_ms": 8.202,
+    "input_p95_ms": 70.154,
+    "peak_working_set_bytes": 141291520,
+    "peak_working_set_mib": 134.75,
+    "peak_private_bytes": 158498816,
+    "peak_private_mib": 151.16,
     "peak_realized": 12,
     "peak_hits": 67,
     "peak_quads": 19,
@@ -35,20 +35,20 @@
     "leaked_leases": 0,
     "leaked_gpu": 0,
     "presented_ns": [
-      29658008909100,
-      29658023348800,
-      29658147441700,
-      29658164406100,
-      29658182307900,
-      29658214181600,
-      29658263085100
+      32506595996000,
+      32506619587300,
+      32506732561800,
+      32506749507800,
+      32506766788600,
+      32506799815300,
+      32506847670500
     ],
-    "wall_ms": 469.0
+    "wall_ms": 485.0
   },
   "stages": {
     "COLD_1": {
-      "cold_ns": "111967000",
-      "presented_ns": "29658008909100",
+      "cold_ns": "111729700",
+      "presented_ns": "32506595996000",
       "count": "100000",
       "realized": "10",
       "wide": "1",
@@ -62,13 +62,13 @@
       "dropped_rejected": "1",
       "cyclic_rejected": "1",
       "stale_rejected": "1",
-      "presented_ns": "29658023348800"
+      "presented_ns": "32506619587300"
     },
     "RESPONSIVE_3": {
       "width_compact": "420",
       "width_wide": "900",
       "retired_rejected": "1",
-      "presented_ns": "29658147441700"
+      "presented_ns": "32506732561800"
     },
     "LIST_4": {
       "count": "100000",
@@ -76,14 +76,14 @@
       "measured": "12",
       "selected": "55555",
       "offscreen_absent": "1",
-      "presented_ns": "29658164406100"
+      "presented_ns": "32506749507800"
     },
     "PORTALS_5": {
       "popup_tracked": "1",
       "modal_isolated": "1",
       "nested_choice": "16",
       "focus_restored": "1",
-      "presented_ns": "29658182307900"
+      "presented_ns": "32506766788600"
     },
     "IME_A11Y_6": {
       "preedit_cancelled": "1",
@@ -94,7 +94,7 @@
       "stale_sem_rejected": "1",
       "announced": "1",
       "a11y_syncs": "2",
-      "presented_ns": "29658214181600"
+      "presented_ns": "32506799815300"
     },
     "ENV_RECOVER_7": {
       "palette_zero_layout": "1",
@@ -107,7 +107,7 @@
       "device_removed_recovered": "1",
       "leaked_leases": "0",
       "leaked_gpu": "0",
-      "presented_ns": "29658263085100"
+      "presented_ns": "32506847670500"
     },
     "IDLE_8": {
       "idle_ticks": "60",
@@ -116,9 +116,9 @@
     },
     "METRICS": {
       "input_trials": "6",
-      "input_p50_ns": "8441700",
-      "input_p95_ns": "82352100",
-      "input_max_ns": "82352100",
+      "input_p50_ns": "8201700",
+      "input_p95_ns": "70154500",
+      "input_max_ns": "70154500",
       "peak_realized": "12",
       "peak_hits": "67",
       "peak_quads": "19",
@@ -126,14 +126,14 @@
       "heap_bytes": "55997156"
     },
     "PROOF_MEM": {
-      "peak_ws": "141586432",
-      "peak_priv": "158060544",
-      "wall_ns": "469000000"
+      "peak_ws": "141291520",
+      "peak_priv": "158498816",
+      "wall_ns": "485000000"
     }
   },
   "nvda_live": {
     "uia_clients_listening": true,
     "outproc_uia_attach": true,
-    "nvda_log_bytes": 32106
+    "nvda_log_bytes": 31899
   }
 }

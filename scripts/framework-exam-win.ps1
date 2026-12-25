@@ -91,6 +91,7 @@ Copy-Item -Recurse -Force (Join-Path $Repo "host_win") (Join-Path $Ws "host_win"
 New-Item -ItemType Directory -Force -Path (Join-Path $Ws "fixtures") | Out-Null
 Copy-Item -Recurse -Force (Join-Path $Repo "fixtures\framework-exam") (Join-Path $Ws "fixtures\framework-exam")
 Move-Item -Force (Join-Path $Ws "fixtures\framework-exam\dashboard.blood") (Join-Path $Ws "engine\exam_dashboard.blood")
+Get-ChildItem -Path $Ws -Recurse -Filter '._*' -Force -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $NativeDir = Join-Path $Ws "fixtures\framework-exam-win"
 New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
@@ -137,12 +138,13 @@ $SourceFiles = @(
     Get-ChildItem (Join-Path $Repo "patches\blood-v0.0.22-win-uia-ime*")
     Get-Item (Join-Path $Repo "scripts\framework-exam-win.ps1")
 )
-$HashLines = foreach ($f in ($SourceFiles | Sort-Object FullName -Unique)) {
+$HashLines = foreach ($f in ($SourceFiles | Where-Object { -not $_.Name.StartsWith('._') } | Sort-Object FullName -Unique)) {
     $rel = $f.FullName.Substring($Repo.Length + 1) -replace '\\', '/'
     $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
     "$h  $rel"
 }
-[System.IO.File]::WriteAllLines((Join-Path $Out "sources.sha256"), $HashLines, $Utf8NoBom)
+$SourcesText = (($HashLines -join "`n") + "`n")
+[System.IO.File]::WriteAllText((Join-Path $Out "sources.sha256"), $SourcesText, $Utf8NoBom)
 
 $UiaClientSrc = Join-Path $Out "win_exam_uia_client.c"
 $UiaClientBody = @'

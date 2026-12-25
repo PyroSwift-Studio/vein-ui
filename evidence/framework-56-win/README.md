@@ -7,12 +7,12 @@
 | Metric / Budget | Predeclared `#20` / `#56` Ceiling | Native Windows D3D12 Measurement | Status |
 |---|---|---|---|
 | D3D12 Adapter (`IDXGIAdapter1::GetDesc1`) | Physical hardware GPU | **`AMD Radeon RX 6900 XT`** (`0x1002:0x73bf`, `flags=0`, `warp=false`) | **PASS** |
-| Cold Start (`COLD_1`) | `<= 1000.0 ms` | **`111.97 ms`** (`111,967,000 ns`) | **PASS** |
-| Input-to-Visible (`p95`, 6 live trials) | `<= 100.0 ms` | `p50 = 8.44 ms`, **`p95 = 82.35 ms`**, `max = 82.35 ms` | **PASS** |
+| Cold start (`COLD_1`) | `<= 1000.0 ms` | **`111.73 ms`** (`111,729,700 ns`) | **PASS** |
+| Input-to-Visible (`p95`, 6 live trials) | `<= 100.0 ms` | `p50 = 8.20 ms`, **`p95 = 70.15 ms`**, `max = 70.15 ms` | **PASS** |
 | Realized Collection Rows (`100,000` records) | `<= 32` | **`12`** (`COLD_1 = 10`, `LIST_4 = 11`, peak `12`) | **PASS** |
 | Presented Nodes / GPU Quads / Text Runs | `<= 128` / `<= 512` / `<= 128` | **`67`** nodes / **`19`** quads / **`31`** runs | **PASS** |
-| Peak Working Set (`RSS`) / Private | `<= 512.0 MiB` | **`135.03 MiB`** (`141,586,432 B`), Private `150.74 MiB` (`158,060,544 B`) | **PASS** |
-| `#27` D3D12 / DXGI Receipts | Strictly monotonic `presented_ns > 0` | `7/7` strictly monotonic `presented_ns` (`29658008909100` .. `29658263085100`) | **PASS** |
+| Peak Working Set (`RSS`) / Private | `<= 512.0 MiB` | **`134.75 MiB`** (`141,291,520 B`), Private `151.16 MiB` (`158,498,816 B`) | **PASS** |
+| `#27` D3D12 / DXGI Receipts | Strictly monotonic `presented_ns > 0` | `7/7` strictly monotonic `presented_ns` (`32506595996000` .. `32506847670500`) | **PASS** |
 | Negative Controls | All fail atomically without state corruption | Unconfirmed, foreign, dropped, cyclic, stale receipt, retired branch, stale edit, stale semantic action all rejected (`= 1`) | **PASS** |
 | D3D12 Recovery & Leases | Zero leaks across adopt & `DEVICE_REMOVED` | `Window.adopt` + `trigger_device_removed` recovered, `leaked_leases=0`, `leaked_gpu=0` | **PASS** |
 | Idle Settle (`60` ticks) | `0` submits / `0` encodes | `idle_ticks=60`, `idle_submits_delta=0`, `idle_encodes_delta=0` | **PASS** |

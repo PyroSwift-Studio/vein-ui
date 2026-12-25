@@ -76,9 +76,11 @@ def parse_adapter(text: str) -> dict[str, Any]:
     }
 
 
-def dispatch_session1_ps(ps_path: Path, log_path: Path, sentinel: str, nvda_exe: str, timeout_s: float = 120.0) -> str:
+def dispatch_session1_ps(ps_path: Path, log_path: Path, done_path: Path, nvda_exe: str, timeout_s: float = 120.0) -> str:
     if log_path.exists():
         log_path.unlink()
+    if done_path.exists():
+        done_path.unlink()
     task_name = f"VeinWinExam56_{os.getpid()}_{int(time.time())}"
     created = False
     try:
@@ -97,15 +99,20 @@ def dispatch_session1_ps(ps_path: Path, log_path: Path, sentinel: str, nvda_exe:
 
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            if log_path.exists():
-                try:
-                    txt = log_path.read_text(encoding="utf-8-sig", errors="replace")
-                    if sentinel in txt:
-                        return txt
-                except PermissionError:
-                    pass
-            time.sleep(0.3)
-        partial = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else "<no log>"
+            if done_path.exists():
+                for _ in range(10):
+                    try:
+                        return log_path.read_text(encoding="utf-8-sig", errors="replace")
+                    except PermissionError:
+                        time.sleep(0.05)
+                return log_path.read_text(encoding="utf-8-sig", errors="replace")
+            time.sleep(0.25)
+        partial = "<no log>"
+        if log_path.exists():
+            try:
+                partial = log_path.read_text(encoding="utf-8-sig", errors="replace")
+            except PermissionError:
+                partial = "<log locked>"
         raise TimeoutError(f"Session 1 task {task_name} timed out after {timeout_s}s; partial log:\n{partial}")
     finally:
         if created:
@@ -149,6 +156,7 @@ def main() -> int:
         return 2
 
     s1_log = out / "session1_exam56.log"
+    s1_done = out / "session1_exam56.done"
     nvda_log = out / "nvda.log"
     shot_proof = out / "win_exam_proof.png"
     shot_nvda = out / "win_exam_nvda.png"
@@ -260,6 +268,7 @@ elif mode == "attach":
 
     s1_ps_body = f"""$ErrorActionPreference = 'Continue'
 $log = '{s1_log}'
+$doneFile = '{s1_done}'
 $nvdaLog = '{nvda_log}'
 $nvdaExe = '{nvda_exe}'
 $uiaExe = '{uia_exe}'
@@ -268,9 +277,35 @@ $pyRunner = '{py_runner}'
 $memJson = '{mem_json}'
 $shotProof = '{shot_proof}'
 $shotNvda = '{shot_nvda}'
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
 
-function Log([string]$msg) {{ Add-Content -Path $log -Value $msg -Encoding utf8 }}
-Set-Content -Path $log -Value '=== SESSION1_EXAM56_START ===' -Encoding utf8
+function Write-SharedLog([string]$msg, [bool]$append) {{
+    $mode = if ($append) {{ [System.IO.FileMode]::Append }} else {{ [System.IO.FileMode]::Create }}
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {{
+        try {{
+            $fs = [System.IO.File]::Open($log, $mode, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try {{
+                $sw = New-Object System.IO.StreamWriter($fs, $utf8NoBom)
+                try {{
+                    $sw.WriteLine($msg)
+                    $sw.Flush()
+                }} finally {{
+                    $sw.Dispose()
+                }}
+            }} finally {{
+                $fs.Dispose()
+            }}
+            return
+        }} catch [System.IO.IOException] {{
+            if ($attempt -eq 9) {{ throw }}
+            Start-Sleep -Milliseconds 20
+        }}
+    }}
+}}
+function Log([string]$msg) {{ Write-SharedLog $msg $true }}
+
+if (Test-Path $doneFile) {{ Remove-Item -Force $doneFile }}
+Write-SharedLog '=== SESSION1_EXAM56_START ===' $false
 
 try {{
     Log '=== WIN_UIA_EXAM_CLIENT ==='
@@ -314,13 +349,14 @@ try {{
     Get-Process -Name 'nvda*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Get-Process -Name 'framework_exam_win*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Log '=== SESSION1_DONE ==='
+    [System.IO.File]::WriteAllText($doneFile, 'DONE', $utf8NoBom)
 }}
 """
-    s1_ps.write_text(s1_ps_body, encoding="utf-8")
+    s1_ps.write_text(s1_ps_body, encoding="utf-8", newline="\n")
 
     if is_session_zero():
         print("Detected Session 0; dispatching Session 1 #56 Windows exam via temporary schtasks /IT...", flush=True)
-        full_log = dispatch_session1_ps(s1_ps, s1_log, "=== SESSION1_DONE ===", str(nvda_exe), timeout_s=120.0)
+        full_log = dispatch_session1_ps(s1_ps, s1_log, s1_done, str(nvda_exe), timeout_s=120.0)
     else:
         subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(s1_ps)], check=False)
         full_log = s1_log.read_text(encoding="utf-8-sig", errors="replace")
@@ -459,7 +495,8 @@ try {{
     }
 
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        with open(args.json_out, "w", encoding="utf-8", newline="\n") as jf:
+            jf.write(json.dumps(summary, indent=2) + "\n")
 
     print("\n=== #56 NATIVE WINDOWS D3D12 PROBE SUMMARY ===", flush=True)
     print(f"D3D12 Adapter          : {adapter['description']} ({adapter['vendor_id']}:{adapter['device_id']})", flush=True)
