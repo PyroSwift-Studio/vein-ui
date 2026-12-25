@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.SpatialInk (fixtures/spatial-paint/paint_tests.blood) at fixtures/spatial-paint/paint_tests.blood:26:15
+  --> fixtures/spatial-paint/paint_tests.blood:26:15
+   |
+26 |     let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0xff0000u32,0.5), width: 2.0 }
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1
