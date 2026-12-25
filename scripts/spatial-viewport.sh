@@ -46,7 +46,7 @@ Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handof
 WORKSPACE
 (cd "$repo" && shasum -a 256 engine/*.blood fixtures/spatial-viewport/* fixtures/spatial-paint/* fixtures/framework-exam/*.blood fixtures/keyed-collection/*.blood fixtures/identity/*.blood scripts/spatial-viewport.sh scripts/render-replay-offscreen.py scripts/stage-*.sh patches/*) | tee "$out/sources.sha256"
 cd "$out/ws"
-for item in spatial-viewport/viewport_tests spatial-viewport/oracle_tests spatial-paint/paint_tests framework-exam/exam_tests keyed-collection/collection_tests identity/identity_tests; do
+for item in spatial-viewport/viewport_tests spatial-viewport/oracle_tests spatial-viewport/regression_tests spatial-paint/paint_tests framework-exam/exam_tests keyed-collection/collection_tests identity/identity_tests; do
     "$blood" --db "$out/db" test "fixtures/$item.blood" | tee "$out/${item//\//-}.txt"
 done
 # This helper is staged only after logical tests. It is not a production API.

@@ -33,38 +33,61 @@ pub fn Camera2D.valid(c: Camera2D) -> bool {
     c.zoom >= VIEWPORT_MIN_ZOOM && c.zoom <= VIEWPORT_MAX_ZOOM
 }
 
-pub fn Camera2D.world_to_logical(c: Camera2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
-    if !c.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
-    let lx = ((p.x.to_f64() - c.pan_x.to_f64()) * c.zoom.to_f64()).to_f32()
-    let ly = ((p.y.to_f64() - c.pan_y.to_f64()) * c.zoom.to_f64()).to_f32()
+@derive(Copy, Eq)
+pub struct WorldPt {
+    x: f64
+    y: f64
+}
+
+pub fn WorldPt.new(x: f64, y: f64) -> WorldPt { WorldPt { x, y } }
+pub fn WorldPt.to_pt(p: WorldPt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x.to_f32(), p.y.to_f32()) }
+
+pub trait SpatialPoint {
+    fn coords(p: Self) -> (f64, f64)
+}
+
+impl SpatialPoint for ui.canvas.Pt {
+    fn coords(p: ui.canvas.Pt) -> (f64, f64) { (p.x.to_f64(), p.y.to_f64()) }
+}
+
+impl SpatialPoint for WorldPt {
+    fn coords(p: WorldPt) -> (f64, f64) { (p.x, p.y) }
+}
+
+pub fn Camera2D.world_to_logical<P: SpatialPoint>(c: Camera2D, p: P) -> Option<ui.canvas.Pt> {
+    let (px, py) = SpatialPoint.coords(p)
+    if !c.valid() || !std.f64.is_finite(px) || !std.f64.is_finite(py) { return .None }
+    let lx = ((px - c.pan_x.to_f64()) * c.zoom.to_f64()).to_f32()
+    let ly = ((py - c.pan_y.to_f64()) * c.zoom.to_f64()).to_f32()
     if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { return .None }
     .Some(ui.canvas.Pt.new(lx, ly))
 }
 
-pub fn Camera2D.logical_to_world(c: Camera2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+pub fn Camera2D.logical_to_world(c: Camera2D, p: ui.canvas.Pt) -> Option<WorldPt> {
     if !c.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
-    let wx = (c.pan_x.to_f64() + p.x.to_f64() / c.zoom.to_f64()).to_f32()
-    let wy = (c.pan_y.to_f64() + p.y.to_f64() / c.zoom.to_f64()).to_f32()
-    if !std.f32.is_finite(wx) || !std.f32.is_finite(wy) { return .None }
-    .Some(ui.canvas.Pt.new(wx, wy))
+    let wx = c.pan_x.to_f64() + p.x.to_f64() / c.zoom.to_f64()
+    let wy = c.pan_y.to_f64() + p.y.to_f64() / c.zoom.to_f64()
+    if !std.f64.is_finite(wx) || !std.f64.is_finite(wy) { return .None }
+    .Some(WorldPt { x: wx, y: wy })
 }
 
-pub fn Camera2D.world_to_backing(c: Camera2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
-    if !c.valid() || !valid_dpr(dpr) || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+pub fn Camera2D.world_to_backing<P: SpatialPoint>(c: Camera2D, dpr: f32, p: P) -> Option<ui.canvas.Pt> {
+    let (px, py) = SpatialPoint.coords(p)
+    if !c.valid() || !valid_dpr(dpr) || !std.f64.is_finite(px) || !std.f64.is_finite(py) { return .None }
     let scale = c.zoom.to_f64() * dpr.to_f64()
-    let bx = ((p.x.to_f64() - c.pan_x.to_f64()) * scale).to_f32()
-    let by = ((p.y.to_f64() - c.pan_y.to_f64()) * scale).to_f32()
+    let bx = ((px - c.pan_x.to_f64()) * scale).to_f32()
+    let by = ((py - c.pan_y.to_f64()) * scale).to_f32()
     if !std.f32.is_finite(bx) || !std.f32.is_finite(by) { return .None }
     .Some(ui.canvas.Pt.new(bx, by))
 }
 
-pub fn Camera2D.backing_to_world(c: Camera2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+pub fn Camera2D.backing_to_world(c: Camera2D, dpr: f32, p: ui.canvas.Pt) -> Option<WorldPt> {
     if !c.valid() || !valid_dpr(dpr) || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
     let scale = c.zoom.to_f64() * dpr.to_f64()
-    let wx = (c.pan_x.to_f64() + p.x.to_f64() / scale).to_f32()
-    let wy = (c.pan_y.to_f64() + p.y.to_f64() / scale).to_f32()
-    if !std.f32.is_finite(wx) || !std.f32.is_finite(wy) { return .None }
-    .Some(ui.canvas.Pt.new(wx, wy))
+    let wx = c.pan_x.to_f64() + p.x.to_f64() / scale
+    let wy = c.pan_y.to_f64() + p.y.to_f64() / scale
+    if !std.f64.is_finite(wx) || !std.f64.is_finite(wy) { return .None }
+    .Some(WorldPt { x: wx, y: wy })
 }
 
 pub fn Camera2D.world_rect_to_logical(c: Camera2D, r: ui.Rect) -> Option<ui.Rect> {
@@ -82,8 +105,10 @@ pub fn Camera2D.visible_world_rect(c: Camera2D, vw: f32, vh: f32, overscan: f32)
     let .Some(tl) = c.logical_to_world(ui.canvas.Pt.new(-overscan, -overscan)) else { return .None }
     let ww = ((vw.to_f64() + 2.0 * overscan.to_f64()) / c.zoom.to_f64()).to_f32()
     let wh = ((vh.to_f64() + 2.0 * overscan.to_f64()) / c.zoom.to_f64()).to_f32()
-    if !std.f32.is_finite(ww) || !std.f32.is_finite(wh) || ww <= 0.0 || wh <= 0.0 { return .None }
-    .Some(ui.Rect.new(tl.x, tl.y, ww, wh))
+    let tlx = tl.x.to_f32()
+    let tly = tl.y.to_f32()
+    if !std.f32.is_finite(tlx) || !std.f32.is_finite(tly) || !std.f32.is_finite(ww) || !std.f32.is_finite(wh) || ww <= 0.0 || wh <= 0.0 { return .None }
+    .Some(ui.Rect.new(tlx, tly, ww, wh))
 }
 
 /// Upper bound in backing pixels on Blood's De Casteljau cubic-to-quadratic lowering
@@ -372,6 +397,8 @@ pub fn SpatialIndex.query(mut idx: SpatialIndex, world_rect: ui.Rect, policy: De
         idx.query_gen += 1u64
     }
     let gen = idx.query_gen
+    // Pass 1: resolve dense tiles first so records crossing sparse/dense boundaries
+    // are claimed consistently regardless of tile traversal order and never double-counted.
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
             let bucket = idx.tiles[ty * idx.tiles_x + tx]
@@ -381,16 +408,30 @@ pub fn SpatialIndex.query(mut idx: SpatialIndex, world_rect: ui.Rect, policy: De
                 out.candidate_visits += 1u64
                 if out.controls >= MAX_VIEWPORT_CONTROLS { fail ViewportError.BudgetExceeded }
                 let rep = idx.records[bucket[0]].key
-                for rec_ix in bucket { idx.visited_gen[rec_ix] = gen }
-                let tile_bounds = ui.Rect.new(
-                    (idx.origin_x.to_f64() + tx.to_f64() * idx.tile_size.to_f64()).to_f32(),
-                    (idx.origin_y.to_f64() + ty.to_f64() * idx.tile_size.to_f64()).to_f32(),
-                    idx.tile_size, idx.tile_size
-                )
-                out.aggregates.push(SpatialAggregate { tile_x: tx, tile_y: ty, bounds: tile_bounds, count: bucket.len(), representative_key: rep })
-                out.controls += 1u64
-                continue
+                let unvisited: u64 = 0u64
+                for rec_ix in bucket {
+                    if idx.visited_gen[rec_ix] != gen {
+                        idx.visited_gen[rec_ix] = gen
+                        unvisited += 1u64
+                    }
+                }
+                if unvisited > 0u64 {
+                    let tile_bounds = ui.Rect.new(
+                        (idx.origin_x.to_f64() + tx.to_f64() * idx.tile_size.to_f64()).to_f32(),
+                        (idx.origin_y.to_f64() + ty.to_f64() * idx.tile_size.to_f64()).to_f32(),
+                        idx.tile_size, idx.tile_size
+                    )
+                    out.aggregates.push(SpatialAggregate { tile_x: tx, tile_y: ty, bounds: tile_bounds, count: unvisited, representative_key: rep })
+                    out.controls += 1u64
+                }
             }
+        }
+    }
+    // Pass 2: visit sparse tiles, skipping records already covered by a dense aggregate.
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let bucket = idx.tiles[ty * idx.tiles_x + tx]
+            if bucket.len() > idx.max_per_tile { continue }
             for rec_ix in bucket {
                 if out.candidate_visits >= MAX_CANDIDATE_VISITS { fail ViewportError.BudgetExceeded }
                 out.candidate_visits += 1u64

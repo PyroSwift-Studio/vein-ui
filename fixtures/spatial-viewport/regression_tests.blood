@@ -1,0 +1,52 @@
+namespace vein_spatial_viewport
+
+test "regression mixed sparse and dense tile crossing consistency under Aggregate" {
+    // Record key=1 straddles tile (0,0) and tile (1,0). Tile (1,0) is dense (71 records), tile (0,0) is sparse (1 record).
+    let mixed_lr: Vec<vein_ui_engine.SpatialRecord> = [
+        vein_ui_engine.SpatialRecord {
+            key: 1u64, row: 0u64, col: 0u64, label: "cross", detail: "spans sparse+dense",
+            x: 320.0, y: 100.0, bounds: ui.Rect.new(300.0, 90.0, 40.0, 20.0)
+        }
+    ]
+    for i in 0u64..70u64 {
+        let fx = 340.0 + (i % 10u64).to_f32() * 10.0
+        let fy = 20.0 + (i / 10u64).to_f32() * 10.0
+        mixed_lr.push(vein_ui_engine.SpatialRecord {
+            key: i + 2u64, row: 0u64, col: i + 1u64, label: "d_${i}", detail: "dense",
+            x: fx, y: fy, bounds: ui.Rect.new(fx - 2.0, fy - 2.0, 4.0, 4.0)
+        })
+    }
+    let midx_lr = vein_ui_engine.SpatialIndex.build(mixed_lr, 320.0, 64u64)?
+    defer vein_ui_engine.SpatialIndex.close(move midx_lr)
+    let res_lr = midx_lr.query(ui.Rect.new(0.0, 0.0, 640.0, 320.0), .Aggregate)?
+
+    // Mirror: tile (0,0) is dense (71 records), tile (1,0) is sparse (1 record).
+    let mixed_rl: Vec<vein_ui_engine.SpatialRecord> = [
+        vein_ui_engine.SpatialRecord {
+            key: 1u64, row: 0u64, col: 0u64, label: "cross", detail: "spans dense+sparse",
+            x: 320.0, y: 100.0, bounds: ui.Rect.new(300.0, 90.0, 40.0, 20.0)
+        }
+    ]
+    for i in 0u64..70u64 {
+        let fx = 20.0 + (i % 10u64).to_f32() * 10.0
+        let fy = 20.0 + (i / 10u64).to_f32() * 10.0
+        mixed_rl.push(vein_ui_engine.SpatialRecord {
+            key: i + 2u64, row: 0u64, col: i + 1u64, label: "d_${i}", detail: "dense",
+            x: fx, y: fy, bounds: ui.Rect.new(fx - 2.0, fy - 2.0, 4.0, 4.0)
+        })
+    }
+    let midx_rl = vein_ui_engine.SpatialIndex.build(mixed_rl, 320.0, 64u64)?
+    defer vein_ui_engine.SpatialIndex.close(move midx_rl)
+    let res_rl = midx_rl.query(ui.Rect.new(0.0, 0.0, 640.0, 320.0), .Aggregate)?
+
+    // Traversal order must not determine whether key=1 is realized individually or suppressed/double-counted.
+    assert res_lr.keys.len() == res_rl.keys.len()
+}
+
+test "regression camera inverse precision at valid max pan and zoom" {
+    let extreme_cam = vein_ui_engine.Camera2D { pan_x: 1000000.0, pan_y: -1000000.0, zoom: 8.0 }
+    assert extreme_cam.valid()
+    let .Some(wp) = extreme_cam.backing_to_world(2.0, ui.canvas.Pt.new(317.3, 211.7)) else { assert false; return }
+    let .Some(bp2) = extreme_cam.world_to_backing(2.0, wp) else { assert false; return }
+    assert std.f32.hypot(bp2.x - 317.3, bp2.y - 211.7) <= 0.25
+}
