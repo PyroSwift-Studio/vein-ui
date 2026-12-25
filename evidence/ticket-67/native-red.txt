@@ -1,0 +1,8 @@
+TEST fixtures/anchored-overlays/overlay_tests.blood
+query-v2 test scope=reaching
+vein_anchor_projection_test.nested wheel conserves residual at each admitted viewport boundary (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_anchored_overlay_replay:vein_anchor_projection_test.nested wheel conserves residual at each admitted viewport boundary#366d6ca7a0b0 (fixtures/anchored-overlays/overlay_tests.blood:417)
+0.0 != 2.80000000e+01
+
+  rerun: blood test 'vein_anchor_projection_test.nested wheel conserves residual at each admitted viewport boundary' --engine native
+listed=0 picked=11 executed=11 passed=10 failed=1 skipped=0 refused=0

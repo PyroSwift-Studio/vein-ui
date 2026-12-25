@@ -1,0 +1,14 @@
+TEST fixtures/anchored-overlays/overlay_tests.blood
+ok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0
+TEST fixtures/constraint-flow/flow_tests.blood
+ok listed=0 picked=20 executed=20 passed=20 failed=0 skipped=0 refused=0
+TEST fixtures/identity/identity_tests.blood
+ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
+TEST pkg/ui/kit/overlays_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST pkg/ui/kit/tabs_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST pkg/ui/slab_layout_tests.blood
+ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0
+TEST pkg/ui/memo_layout_tests.blood
+ok listed=0 picked=18 executed=18 passed=18 failed=0 skipped=0 refused=0

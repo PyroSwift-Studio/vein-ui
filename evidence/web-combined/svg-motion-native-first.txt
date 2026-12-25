@@ -1,0 +1,3 @@
+PASS actual CPU worker distinct from host; retained normalized source, red/midpoint/loop/end pixels, unchanged finish not rerasterized
+BLOCKED: Headless Window.open closed; no GPU pixel evidence
+native_exit=10 maxrss_bytes=14761984

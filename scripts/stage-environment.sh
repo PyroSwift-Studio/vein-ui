@@ -12,3 +12,11 @@ git apply --check "$patch"
 git apply "$patch"
 shasum -a 256 -c "$after"
 shasum -a 256 "$patch"
+
+# Shared input kernel (native and WASM). Do not stage browser code here.
+wheel="$repo/patches/blood-v0.0.22-wheel-residual"
+shasum -a 256 -c "$wheel.before.sha256"
+git apply --check "$wheel.patch"
+git apply "$wheel.patch"
+shasum -a 256 -c "$wheel.after.sha256"
+shasum -a 256 "$wheel.patch"
