@@ -1,0 +1,25 @@
+Evidence directory: build/linux-dpi-plan.<isolated>
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wgpu_linux.c: OK
+pkg/ui/linux/x11_linux.c: OK
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/wayland_buffer_plan.h: OK
+2a4ca61afbe43736ea5362841a35dabfc05405cbd08a7d8ed0305cccfe243e36  patches/blood-v0.0.22-linux-dpi-plan.patch
+pkg/ui/linux/shell_linux.h: OK
+pkg/ui/linux/shell_linux.c: OK
+pkg/ui/linux/wayland_linux.c: OK
+pkg/ui/linux/protocols/fractional-scale-v1-client-protocol.h: OK
+pkg/ui/linux/protocols/fractional-scale-v1-protocol.c: OK
+pkg/ui/linux/protocols/viewporter-client-protocol.h: OK
+pkg/ui/linux/protocols/viewporter-protocol.c: OK
+ae843eceb67d2f29f7c16dc8bf58c57e91f4e7cb8ff69509adecf0d6808445a1  patches/blood-v0.0.22-linux-dpi-native.patch
+37a0e8f3903af52004849f08ecd8f3902405fc941bc6b262e6b150c4d2fe9350  fixtures/linux-dpi/actual_wayland_plan.c
+5768b132764c85da0c2bdf3adaf79cf16acf27a3815e54f988ce7ec5e5708a92  fixtures/linux-dpi/wayland_buffer_plan.c
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+PASS 7 fractional scales, 3 missing-global combinations, configure/preference/detach, two surfaces, zoom counterexample, exact limits and refusal preservation
