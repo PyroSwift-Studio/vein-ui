@@ -71,7 +71,7 @@ if [[ "$mode" == --vein-tree ]]; then
     git apply --check "$repo/patches/blood-v0.0.22-web-routing.patch"
     git apply "$repo/patches/blood-v0.0.22-web-routing.patch"
     shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-routing.after.sha256"
-    for patch in environment assets editor semantics collection; do
+    for patch in environment assets editor semantics collection dashboard; do
         shasum -a 256 -c "$repo/patches/blood-v0.0.22-web-$patch.before.sha256"
         git apply --check "$repo/patches/blood-v0.0.22-web-$patch.patch"
         git apply "$repo/patches/blood-v0.0.22-web-$patch.patch"
@@ -83,6 +83,7 @@ if [[ "$mode" == --vein-tree ]]; then
     cp "$repo/fixtures/web-tree/bridge.blood" "$out/upstream/engine/web_bridge.blood"
     cp "$repo/fixtures/web-tree/assets.blood" "$out/upstream/engine/web_assets.blood"
     cp "$repo/fixtures/web-tree/managed.blood" "$out/upstream/engine/web_managed.blood"
+    cp "$repo/fixtures/framework-exam/dashboard.blood" "$out/upstream/engine/exam_dashboard.blood"
     # Web dependency exists only in this disposable target; native package and API unchanged.
     sed -i '' 's/Dep { name: "ui", allow_ffi: true }/Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.web" }, Dep { name: "vein_assets" }/; /version:/a\
     ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "web_*"] }
@@ -90,7 +91,7 @@ if [[ "$mode" == --vein-tree ]]; then
     printf '%s\n' 'Workspace { members: ["std", "pkg/verify", "pkg/abi", "pkg/ui", "pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/web", "engine", "assets", "pkg/image", "pkg/svg", "pkg/xml", "pkg/color"] }' > workspace.blood
     "$blood" --db db load . > "$out/load.txt" 2>&1 || { cat "$out/load.txt"; die "Vein workspace rejected"; }
     "$blood" --db db build "$entry" --cdylib --target wasm32-unknown-unknown --emit-ir -o "$out/ir" 2>&1 | tee "$out/ir-build.txt" || die "Vein IR emission failed"
-    (cd "$repo" && shasum -a 256 engine/*.blood assets/*.blood fixtures/web-tree/* fixtures/gif-assets/fixture.blood patches/blood-v0.0.22-web-projector.* patches/blood-v0.0.22-web-render.* patches/blood-v0.0.22-web-routing.* patches/blood-v0.0.22-web-environment.* patches/blood-v0.0.22-web-assets.* patches/blood-v0.0.22-web-editor.* patches/blood-v0.0.22-web-semantics.* patches/blood-v0.0.22-web-collection.* patches/blood-v0.0.22-wheel-residual.* patches/blood-v0.0.22-gif-accessors.blood scripts/stage-gif-accessors.sh scripts/stage-environment.sh scripts/web-preview.sh > "$out/vein-source.sha256")
+    (cd "$repo" && shasum -a 256 engine/*.blood assets/*.blood fixtures/web-tree/* fixtures/framework-exam/dashboard.blood fixtures/gif-assets/fixture.blood patches/blood-v0.0.22-web-projector.* patches/blood-v0.0.22-web-render.* patches/blood-v0.0.22-web-routing.* patches/blood-v0.0.22-web-environment.* patches/blood-v0.0.22-web-assets.* patches/blood-v0.0.22-web-editor.* patches/blood-v0.0.22-web-semantics.* patches/blood-v0.0.22-web-collection.* patches/blood-v0.0.22-web-dashboard.* patches/blood-v0.0.22-wheel-residual.* patches/blood-v0.0.22-gif-accessors.blood scripts/stage-gif-accessors.sh scripts/stage-environment.sh scripts/web-preview.sh > "$out/vein-source.sha256")
     stock=1
 else
     set +e
@@ -154,6 +155,7 @@ if [[ $stock != 0 ]]; then
         sed 's/data-height="160"/data-height="500"/' "$out/preview/index.html" > "$out/preview/editor.html"
         sed 's/data-height="160"/data-height="600"/' "$out/preview/index.html" > "$out/preview/semantics.html"
         sed 's/data-height="160"/data-height="800"/' "$out/preview/index.html" > "$out/preview/managed.html"
+        sed -e 's/data-height="160"/data-height="900"/' -e 's/488px/900px/' "$out/preview/index.html" > "$out/preview/dashboard.html"
         cp "$repo/fixtures/web-tree/bridge.blood" "$out/preview/view.txt"
         cp "$repo/fixtures/web-tree/asset-host.html" "$out/preview/"
         node "$repo/fixtures/web-tree/asset-host-fixture.mjs" "$repo/fixtures/gif-assets/fixture.blood" "$out/preview/fixture.gif"
@@ -177,6 +179,7 @@ node "$repo/fixtures/$fixture/contract.mjs" "$out/preview" | tee "$out/contract.
 if [[ "$mode" == --vein-tree ]]; then
     node "$repo/fixtures/web-tree/environment-contract.mjs" "$out/preview" | tee "$out/environment-contract.txt" || die "environment contract failed"
     node "$repo/fixtures/web-tree/managed-contract.mjs" "$out/preview" | tee "$out/managed-contract.txt" || die "managed collection contract failed"
+    node "$repo/fixtures/web-tree/dashboard-contract.mjs" "$out/preview" | tee "$out/dashboard-contract.txt" || die "dashboard contract failed"
     node "$repo/fixtures/web-tree/editor-contract.mjs" "$out/preview" | tee "$out/editor-contract.txt" || die "editor contract failed"
     node "$repo/fixtures/web-tree/semantics-contract.mjs" "$out/preview" | tee "$out/semantics-contract.txt" || die "composite semantics contract failed"
     node "$repo/fixtures/web-tree/assets-contract.mjs" "$out/preview" | tee "$out/assets-contract.txt" || die "asset contract failed"
@@ -234,7 +237,7 @@ if [[ "$mode" == --vein-tree && ${WEB_PREVIEW_SEMANTICS:-0} == 1 ]]; then
 fi
 
 if [[ "$mode" == --vein-tree && ${WEB_PREVIEW_MANAGED:-0} == 1 ]]; then
-    for lane in managed managed-gpu; do
+    for lane in managed managed-gpu dashboard dashboard-gpu; do
         mkdir -p "$out/$lane"
         node "$repo/fixtures/web-tree/browser.mjs" "$out/preview" "$chrome" "$out/$lane" "$lane" > "$out/$lane.json" || die "$lane proof failed"
         cat "$out/$lane.json"

@@ -7,6 +7,7 @@ priv linear struct WebState {
     tree: Tree
     list: KeyedList
     managed: bool = false
+    dashboard: bool = false
     list_result: u32 = 0u32
     list_measured: u64 = 0u64
     list_epoch: u64 = 0u64
@@ -167,7 +168,36 @@ priv fn semantic_nodes(s: WebState) -> Vec<Node> {
     move roots
 }
 
-priv fn WebState.managed_action(mut s: WebState, action: u64) -> bool {
+priv const DASH_ACTION: u64 = 2100000u64
+priv const DASH_HEIGHT: f32 = 900.0
+
+priv fn WebState.managed_action(mut s: WebState, action: u64, semantic: Option<SemanticAction>) -> bool {
+    if s.dashboard && action > DASH_ACTION {
+        match semantic {
+            .Some(.SetRange { id, action, value }) => {
+                if id != overlay_id("modal").child("range") || action != DASH_ACTION + 12u64 { return false }
+                s.level = value
+            },
+            .Some(.Select { id, action }) => {
+                if id == overlay_id("nested").child("choices").child("a") && action == DASH_ACTION + 14u64 { s.choice = false }
+                else if id == overlay_id("nested").child("choices").child("b") && action == DASH_ACTION + 16u64 { s.choice = true }
+                else { return false }
+            },
+            _ => {
+                match action - DASH_ACTION {
+                    7u64 | 8u64 | 9u64 => {},
+                    10u64 => { s.modal = 1u32 },
+                    11u64 => { s.modal = 2u32; s.list.cancel_request() },
+                    13u64 => { s.modal = 3u32 },
+                    90u64 => { s.modal = 0u32 },
+                    91u64 => { s.modal = 1u32 },
+                    92u64 => { s.modal = 2u32 },
+                    _ => { return false }
+                }
+            }
+        }
+        return s.rebuild()
+    }
     if action == WEB_MANAGED_REQUEST {
         s.list_result = if s.list.request(WEB_MANAGED_TARGET, .Activate) { 1u32 } else { 2u32 }
     } else if action == WEB_MANAGED_COMPLETE {
@@ -182,7 +212,7 @@ priv fn WebState.managed_action(mut s: WebState, action: u64) -> bool {
 }
 
 priv fn WebState.managed_scroll(mut s: WebState, x: f32, y: f32, dy: f32) -> bool {
-    if !s.tree.display_current() { return false }
+    if !s.tree.display_current() || (s.dashboard && s.modal >= 2u32) { return false }
     let .Some(rect) = s.tree.rect_of(s.list.mounted_id()) else { return false }
     if x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h { return false }
     let _ = s.list.scroll_delta(dy)
@@ -194,7 +224,12 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
         if s.managed {
-            s.list.commit_with(mut s.tree, managed_toolbar(s.list, s.list_result, s.list_measured), [], mut s.projector.shell, ui.OutlineText {})?
+            let before = if s.dashboard { exam_before(false, DASH_ACTION) } else { [] }
+            let toolbar = managed_toolbar(s.list, s.list_result, s.list_measured)
+            for n in move toolbar { before.push(move n) }
+            let field = match s.tree.value_of(overlay_id("modal").child("field")) { .Some(v) => move v, .None => "" }
+            let after = if s.dashboard { exam_portals(s.modal.to_u64(), s.level, field, DASH_ACTION, s.choice) } else { [] }
+            s.list.commit_with(mut s.tree, move before, move after, mut s.projector.shell, ui.OutlineText {})?
             return true
         }
         let nodes: Vec<Node> = if s.asset.gen == 0u64 {
@@ -213,10 +248,11 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let managed = height == WEB_MANAGED_HEIGHT
+    let dashboard = height == DASH_HEIGHT
+    let managed = height == WEB_MANAGED_HEIGHT || dashboard
     let list = try { KeyedList.open(managed_records(managed), 280.0, 160.0, 40.0)? } catch { _ => return 0u64 }
     let cap = if managed { 128u64 } else { 64u64 }
-    let state = WebState { tree: Tree.open(cap, width, height), list: move list, managed, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
+    let state = WebState { tree: Tree.open(cap, width, height), list: move list, managed, dashboard, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
     if managed { state.list.set_semantic_label(node_id("managed-tools","label")) }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
@@ -365,7 +401,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     let semantic = s.tree.take_semantic_action()
     if s.tree.take_action() is .Some(action) {
         if s.managed {
-            if !s.managed_action(action) { return 0u32 }
+            if !s.managed_action(action, semantic) { return 0u32 }
         } else {
             let changed = true
             if action == 11u64 { s.flipped = !s.flipped }
@@ -427,7 +463,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         if !s.rebuild() { return 0u32 }
     }
     let _ = s.tree.step_frame(mut s.projector.shell, ui.OutlineText {})
-    let h = s.projector.project(s.tree.scene, s.editing)
+    let h = s.projector.project(s.tree.scene, s.editing || s.dashboard)
     if h.quads > 4096u32 || h.runs > 4096u32 || h.clips > 4096u32 || h.controls > 4096u32 ||
        h.text_bytes > 1048576u32 || h.name_bytes > 1048576u32 ||
        h.tris > 4096u32 || h.icons > 4096u32 || h.glyphs > 4096u32 || h.strokes > 4096u32 || h.images > 4096u32 || h.surfaces > 4096u32 {
@@ -520,6 +556,19 @@ pub fn web_control_role(handle: u64, epoch: u64, index: u32, id: u64) -> u32 {
 
 // Same declared field typography and presented style used by retained text.
 // The host never guesses a second font scale or changes the admitted rect.
+// Zero is a legitimate revision for an initially empty editor. Check the
+// header against the same retained binding, independent of route admission.
+@export("web_field_revision")
+pub fn web_field_revision(handle: u64, epoch: u64, id: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch { return 0u64 }
+    for field in s.tree.scene.slab.v.fields {
+        if field.id.bits == id { return field.text_rev }
+    }
+    0u64
+}
+
 @export("web_field_metric")
 pub fn web_field_metric(handle: u64, epoch: u64, index: u32, id: u64, metric: u32) -> f32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return -1.0 }
@@ -549,6 +598,26 @@ pub fn web_field_metric(handle: u64, epoch: u64, index: u32, id: u64, metric: u3
 
 // Web-only semantic metadata. Values are copied by the loader while reading the
 // same projected frame; actions still require the exact composed Pick.
+// Enumerate retained alert owners only, not DOM-invented messages. Bounded
+// declaration scan, keyed by index with explicit native overlay scope.
+@export("web_alert_count")
+pub fn web_alert_count(handle: u64, epoch: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || !s.tree.environment().visible { return 0u64 }
+    s.tree.scene.slab.v.decl.id.len()
+}
+@export("web_alert_id")
+pub fn web_alert_id(handle: u64, epoch: u64, index: u64, overlay: bool) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || !s.tree.environment().visible { return 0u64 }
+    let frame = s.tree.scene.slab
+    if index >= frame.v.decl.id.len() || index >= frame.shown.style.len() || frame.shown.style[index].overlay != overlay { return 0u64 }
+    let id = frame.v.decl.id[index]
+    if s.tree.scene.a11y.node(id) is .Some(node) && node.composite is .Some(sem) && sem.role == .Alert { id.bits } else { 0u64 }
+}
+
 @export("web_semantic_word")
 pub fn web_semantic_word(handle: u64, epoch: u64, id: u64, word: u32) -> u64 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }

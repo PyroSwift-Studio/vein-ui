@@ -39,6 +39,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/framework-exam" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"
+mv "$out/ws/fixtures/framework-exam/dashboard.blood" "$out/ws/engine/exam_dashboard.blood"
 cat > "$out/ws/workspace.blood" <<'WORKSPACE'
 Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "fixtures/framework-exam"] }
 WORKSPACE

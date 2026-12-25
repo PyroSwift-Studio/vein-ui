@@ -40,3 +40,25 @@ combination, other browser engines, native physical AT and phone tests
 remain unqualified. #71 stays open; #56 native exam is independent. The
 additional keyboard and clipped-edge functional regressions do not change
 the originally frozen resource/latency envelopes.
+
+## Integrated dashboard (shared #56 declarations, second tranche)
+
+'Dashboard' adds the same actual native #56 board and anchored portals to the
+managed Tree: responsive navigation, grid/cards, clipped scroller, menu,
+native modal TextEntry/range/alert and nested choices. Both native and browser
+fixtures compile the shared declaration and record seed; the board retains
+one model, not a second list or route system. Browser fixture reserves height
+900 at creation and permits a 900px desktop viewport; responsive 390px mobile
+emulation exercises the narrow branch. The managed first-tranche workload and
+count/resource/latency ceilings above are unchanged.
+
+In addition to 20 local wheel-to-observed-DOM samples, require fresh exact
+list activation after responsive/modal cancellation, actual visible AX
+listbox/options, modal textbox/alert/range (background list absent), native
+CDP IME composition from a legitimate empty revision, stale/retired editor
+refusal, current alert relation liveness, nested disabled-skip and selected
+choice, then real CDP emulated touch scroll without activation. The browser
+uses a new exact binding witness for text revision 0; forged revision and
+alert-owner exports must fail closed. Physical screen readers, physical
+mobile devices, non-Chromium browser engines and physical monitor movement
+are distinct qualification lanes, not implied by CDP or native fixtures.
