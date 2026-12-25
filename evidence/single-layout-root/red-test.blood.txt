@@ -1,0 +1,14 @@
+test "multiple groups must occupy distinct nonempty layout rectangles" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, rows(0u64), mut shell, ui.OutlineText {})?
+    let a = ui.key("content").child("a")
+    let b = ui.key("content").child("b")
+    let other = ui.key("other").child("a")
+    let .Some(ra) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb) = scene.rect_of(b) else { assert false; return }
+    let .Some(ro) = scene.rect_of(other) else { assert false; return }
+    assert ro.w > 0.0 && ro.h > 0.0
+    assert ro.y >= rb.y + rb.h
+}

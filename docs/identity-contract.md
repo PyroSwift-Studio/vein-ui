@@ -203,10 +203,33 @@ candidate positioning remain unqualified.
 
 ## Keys, generations, revisions
 
-- Stable group, row and field keys derive via `ui.key(parent).child(key)`. A repeated
-  local key under distinct parents is legal; moving between parents changes
-  identity. Duplicate parent IDs and duplicate derived IDs, including hash
-  collisions, are rejected globally. Ordering does not contribute to identity.
+The 0.2.0 pre-release engine places the groups inside **one** native Blood
+layout root (a stack with a content column). Previously each group was emitted
+as a separate top-level root, and Blood assigned viewport dimensions only to
+the first root. Later groups could have nonempty rectangles at the same
+origin as earlier rows, defeating the intended layout and pointer selection.
+
+Use the engine's canonical constructors instead of assembling upstream IDs
+from the public keys:
+
+~~~blood
+let group = vein_ui_engine.group_id("content")
+let row = vein_ui_engine.node_id("content", "a")
+~~~
+
+This intentionally changes the numeric IDs from the 0.1.0 pre-release
+`ui.key("content").child("a")` formula. Source declaration keys do not change.
+Rebuild consumers and discard stored picks/permits from older engine versions;
+there is no old-ID alias. New group IDs do not depend on ordering or count,
+and row/field IDs derive from their owning group. Moving a node between groups
+changes identity. Internal root/container IDs are reserved in the same
+collision validator as group, row and field IDs. The native host and the
+Blood package pin are unchanged.
+
+The logical replay proves separate group rectangles, a synthetic pointer
+action on the second group, and preserved owner generation after reordering
+groups. It does not prove actual displayed geometry or native pointer input.
+
 - Tree revision increments after an accepted logical declaration or an admitted
   field value change. It is a
   consumer revision, not an authority frame stamp. The permit additionally binds
