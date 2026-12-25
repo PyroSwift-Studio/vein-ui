@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: ui.FlowOptions (fixtures/constraint-flow/flow_tests.blood) at fixtures/constraint-flow/flow_tests.blood:9:27
+ --> fixtures/constraint-flow/flow_tests.blood:9:27
+  |
+9 |     assert v.flow_options(ui.FlowOptions { grow: 1.0, bounds: ui.LayoutOptions { max_w: 6400 } })
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

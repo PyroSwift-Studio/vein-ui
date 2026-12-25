@@ -77,6 +77,7 @@ pub struct Node {
     kind: NodeKind
     layout: ui.Box = ui.Box {}
     paint: NodePaint = NodePaint {}
+    flow: Option<ui.FlowOptions> = .None
     children: Vec<Node> = []
 }
 
@@ -104,6 +105,7 @@ priv fn draw_node(n: Node, mut v: ui.View<Message>) {
             v.field(n.key, label, value, ui.FieldSpec { w: box.w, h: box.h, style }, |move value| .Text { id, value: move value })
         }
     }
+    if n.flow is .Some(opts) { assert v.flow_options(opts) }
 }
 
 enum Message { Action { action: u64 }, Text { id: ui.Id, value: str } }
@@ -307,10 +309,18 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
     }
     validate_color(n.paint.bg)?
     validate_color(n.paint.color)?
+    if n.flow is .Some(opts) {
+        if !opts.valid() { fail KeyError.Invalid }
+        if opts.bounds.wrap == .Wrap && !(n.kind is .Row) { fail KeyError.Invalid }
+        if opts.cross_gap is .Some(_) && opts.bounds.wrap != .Wrap { fail KeyError.Invalid }
+        // Explicit flow bounds must be the sole bound source when supplied.
+        if !opts.bounds.is_default() &&
+            (box.min_w != 0.0 || box.max_w != 0.0 || box.min_h != 0.0 || box.max_h != 0.0) { fail KeyError.Invalid }
+    }
 
     let cp = child_parent(n, id)
     if n.kind is .Portal { spec } {
-        if depth != 1u64 || budget.overlays >= 16u64 || spec.anchor.is_none() || n.paint.animate { fail KeyError.Invalid }
+        if depth != 1u64 || budget.overlays >= 16u64 || spec.anchor.is_none() || n.paint.animate || n.flow is .Some(_) { fail KeyError.Invalid }
         budget.overlays += 1u64
         if budget.nodes == MAX_NODES { fail KeyError.Invalid }
         budget.nodes += 1u64 // generated panel id is part of the same admitted tree

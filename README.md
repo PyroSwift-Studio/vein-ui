@@ -40,3 +40,5 @@ computing upstream IDs directly; see the [identity migration](docs/identity-cont
 PNG / simple SVG consumer, then attempts a genuine Headless offscreen fixture
 (no user-visible window). See [static asset contract](docs/static-assets-contract.md).
 An unavailable Headless device is a blocked lane, not an on-screen proof.
+
+Optional responsive foundations: [constraint sizing and weighted flow](docs/constraint-flow.md) (portable logical evidence, not native qualification).

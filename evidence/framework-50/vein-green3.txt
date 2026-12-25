@@ -1,0 +1,26 @@
+query-v2 test scope=reaching
+vein_constraint_flow.Vein commits weighted nested geometry and rejects invalid flow without replacing receipt (depth 0, Direct) native
+  fail cases=1: blood trap: heap_budget_exceeded in std.buf.reserve#bea6b4008d8500beac84aef7f6bfee39b7b39ea68d4ba0044e7df8e87aa95e6b at std/vec.blood:42
+backtrace:
+  #0 0x10512e044
+  #1 0x1050a7798
+  #2 0x1050b55ac
+  #3 0x1050b1638
+  #4 0x1050b30e4
+  #5 ui_ui.engine.init_axes (0x104cfbe9c)
+  #6 ui_ui.engine.place_axes_fd013a5b9701fd6084060b2a583d79c54ca60176 (0x104d220bc)
+  #7 ui_ui.engine.place_with_a72f2d46876ed140bbd265f55fccf4bb076395b7 (0x104d2cd28)
+  #8 ui_ui.engine.place_frame_with_6545f06f44d35128707c0c1521f42f5eaa (0x104d270f8)
+  #9 ui_ui.Scene.step_finish_ops_35e5bcf7d8099ba892329bc577b5a0774c21 (0x104ba94b0)
+  #10 ui_ui.step_finish_a4f3ec27fa18efdf81642e55e92000517e66c6ad24c285 (0x104dd5730)
+  #11 ui_ui.Scene.step_with_6313fbb68f206af014c1626fa51e1c3774bd5ef0ec (0x104bb2450)
+  #12 vein_ui_engine_vein_ui_engine.Tree.step_frame_a1d95ce91f447b6a81 (0x104df9128)
+  #13 vein_ui_engine_vein_ui_engine.Tree.accept_5a8fd8c3259fce9808d376 (0x104df6360)
+  #14 vein_ui_engine_vein_ui_engine.Tree.commit_nodes_0d15e5bd58dcba18 (0x104df68f0)
+  #15 vein_constraint_flow_vein_constraint_flow.Vein_commits_weighted_ (0x104ddf4a0)
+  #16 0x10509d2e0
+  #17 0x10509d4dc
+  #18 0x18c7d3dfc
+
+  rerun: blood test 'vein_constraint_flow.Vein commits weighted nested geometry and rejects invalid flow without replacing receipt' --engine native
+listed=0 picked=11 executed=11 passed=10 failed=1 skipped=0 refused=0

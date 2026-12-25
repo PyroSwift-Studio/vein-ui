@@ -1,0 +1,5 @@
+Package {
+    name: "vein_constraint_flow"
+    version: "0.1.0"
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "vein_ui_engine" }]
+}

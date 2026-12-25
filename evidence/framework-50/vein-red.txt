@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_constraint_flow.Vein commits weighted nested geometry and rejects invalid flow without replacing receipt (depth 0, Direct) unprepared
+refused vein_constraint_flow.Vein commits weighted nested geometry and rejects invalid flow without replacing receipt: [check] rejected extra_struct_field: flow (vein_constraint_flow.Vein commits weighted nested geometry and rejects invalid flow without replacing receipt) at fixtures/constraint-flow/flow_tests.blood:171:125 (expr 15)
+   --> fixtures/constraint-flow/flow_tests.blood:171:125
+    |
+171 |         vein_ui_engine.Node { key: "a", kind: .Button { label: "a", action: 1u64 }, layout: ui.Box.fixed(50.0, 20.0), flow: .Some(ui.FlowOptions { grow: 1.0, bounds: ui.LayoutOptions { max_w: 6400 } }) },
+listed=0 picked=11 executed=10 passed=10 failed=0 skipped=0 refused=1
