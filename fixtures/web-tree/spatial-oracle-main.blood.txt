@@ -1,0 +1,10 @@
+namespace vein_spatial_viewport
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let code = try { vein_ui_engine.spatial_web_metal_oracle()? } catch { _ => 3u8 }
+        if code == 10u8 {
+            std.sys.Stdio.eprintln("BLOCKED native_offscreen unavailable; no pixel evidence")
+        }
+        code
+    }
+}

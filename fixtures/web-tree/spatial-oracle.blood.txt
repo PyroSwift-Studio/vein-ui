@@ -1,0 +1,84 @@
+namespace vein_ui_engine
+
+priv fn so_sample(pixels: buf<u8>, stride_w: u64, dpr: f32, x: f32, y: f32) -> (u8, u8, u8, u8) {
+    let px = (x * dpr).to_u64()
+    let py = (y * dpr).to_u64()
+    let at = (py * stride_w + px) * 4u64
+    // Metal read_pixels is BGRA8; convert to RGBA8.
+    (pixels[at + 2u64], pixels[at + 1u64], pixels[at], pixels[at + 3u64])
+}
+
+priv fn so_rgba_json(c: (u8, u8, u8, u8)) -> str {
+    "[${c.0},${c.1},${c.2},${c.3}]"
+}
+
+priv fn so_pt_json(x: f32, y: f32) -> str {
+    "[${x},${y}]"
+}
+
+priv fn run_oracle_scale(scale: ui.BackingScale, dpr: f32) -> str needs { ui.WindowHost } fails { ViewportError } {
+    let sh = ui.Window.open(880.0, 400.0, "Spatial web oracle", .Dark, ui.SurfaceMode.Headless { scale })
+    defer sh.close()
+    if !sh.is_open() { return "" }
+
+    let records = spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = SpatialViewport.open(records, 640.0, 400.0, 32.0, 64u64)?
+    defer SpatialViewport.close(move vp)
+    let t = Tree.open(512u64, 880.0, 400.0)
+    defer Tree.close(move t)
+
+    if !vp.set_camera(Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, dpr, .Instant) { return "" }
+    if !vp.select(.Some(1u64)) { return "" }
+    t.input(.Tick { now_ns: 1000000000u64 })
+    vp.commit(mut t, dpr, mut sh, ui.OutlineText {})?
+    let _ = sh.present_offscreen(mut t.scene, .Paint, false)
+
+    let size = sh.pixel_size()
+    let sw = size.w.to_u64()
+    let shh = size.h.to_u64()
+    let byte_len = sw * shh * 4u64
+    let pixels: buf<u8> = std.buf.filled<u8>(byte_len, 0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels, 0u64, byte_len)) != byte_len { return "" }
+
+    let .Some(r1) = t.rect_of(spatial_marker_id(1u64)) else { return "" }
+    let .Some(r2) = t.rect_of(spatial_marker_id(2u64)) else { return "" }
+    let .Some(insp1) = t.rect_of(vp.inspector_row_id(1u64)) else { return "" }
+    let rec1 = vp.record_by_key(1u64)
+    let rec4 = vp.record_by_key(4u64)
+    let rec102 = vp.record_by_key(102u64)
+
+    let bg_x: f32 = 8.0
+    let bg_y: f32 = 8.0
+    let tri_x = rec102.x
+    let tri_y = rec102.y + 12.1
+    let ring_x = rec1.x + 14.0
+    let ring_y = rec1.y
+    let wc1_x = rec1.x + (rec1.route_to_x - rec1.x) * 0.33
+    let wc1_y = rec1.y - 16.0
+    let wc2_x = rec1.x + (rec1.route_to_x - rec1.x) * 0.67
+    let wc2_y = rec1.route_to_y + 16.0
+    let cubic_x = 0.125 * rec1.x + 0.375 * wc1_x + 0.375 * wc2_x + 0.125 * rec1.route_to_x
+    let cubic_y = 0.125 * rec1.y + 0.375 * wc1_y + 0.375 * wc2_y + 0.125 * rec1.route_to_y
+    let quad_x = (rec4.x + rec4.route_to_x) * 0.5
+    let quad_y = (rec4.y + rec4.route_to_y) * 0.5 - 6.0
+    let msel_x = r1.x + 2.0
+    let msel_y = r1.y + 2.0
+    let munsel_x = r2.x + 2.0
+    let munsel_y = r2.y + 2.0
+    let insp_x = insp1.x + 4.0
+    let insp_y = insp1.y + 4.0
+    let edge_x: f32 = 639.0
+    let edge_y: f32 = 395.0
+
+    let stats = vp.last_stats()
+    "{\"dpr\":${dpr},\"w\":${size.w},\"h\":${size.h},\"stats\":{\"tris\":${stats.tris},\"strokes\":${stats.strokes},\"quads\":${stats.quads},\"controls\":${stats.realized_controls}},\"points\":{\"bg\":${so_pt_json(bg_x,bg_y)},\"tri\":${so_pt_json(tri_x,tri_y)},\"selRing\":${so_pt_json(ring_x,ring_y)},\"cubicMid\":${so_pt_json(cubic_x,cubic_y)},\"quadMid\":${so_pt_json(quad_x,quad_y)},\"markerSel\":${so_pt_json(msel_x,msel_y)},\"markerUnsel\":${so_pt_json(munsel_x,munsel_y)},\"inspRow\":${so_pt_json(insp_x,insp_y)},\"mapEdge\":${so_pt_json(edge_x,edge_y)}},\"rgba\":{\"bg\":${so_rgba_json(so_sample(pixels,sw,dpr,bg_x,bg_y))},\"tri\":${so_rgba_json(so_sample(pixels,sw,dpr,tri_x,tri_y))},\"selRing\":${so_rgba_json(so_sample(pixels,sw,dpr,ring_x,ring_y))},\"cubicMid\":${so_rgba_json(so_sample(pixels,sw,dpr,cubic_x,cubic_y))},\"quadMid\":${so_rgba_json(so_sample(pixels,sw,dpr,quad_x,quad_y))},\"markerSel\":${so_rgba_json(so_sample(pixels,sw,dpr,msel_x,msel_y))},\"markerUnsel\":${so_rgba_json(so_sample(pixels,sw,dpr,munsel_x,munsel_y))},\"inspRow\":${so_rgba_json(so_sample(pixels,sw,dpr,insp_x,insp_y))},\"mapEdge\":${so_rgba_json(so_sample(pixels,sw,dpr,edge_x,edge_y))}}}"
+}
+
+pub fn spatial_web_metal_oracle() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { ViewportError } {
+    let s1 = run_oracle_scale(.Scale1x, 1.0)?
+    if s1.len == 0u64 { return 10u8 }
+    let s2 = run_oracle_scale(.Retina2x, 2.0)?
+    if s2.len == 0u64 { return 10u8 }
+    std.sys.Stdio.eprintln("ORACLE_JSON:{\"backend\":\"Metal\",\"offscreen\":true,\"scales\":{\"1\":${s1},\"2\":${s2}}}")
+    0u8
+}
