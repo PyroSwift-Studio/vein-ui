@@ -1,0 +1,7 @@
+query-v2 test scope=reaching
+vein_environment.theme and contrast paint only, font scale measures text and preserves keyed owner (depth 0, Direct) unprepared
+refused vein_environment.theme and contrast paint only, font scale measures text and preserves keyed owner: [check] rejected extra_struct_field: fill_role (vein_environment.theme and contrast paint only, font scale measures text and preserves keyed owner) at fixtures/environment/environment_tests.blood:99:92 (expr 38)
+  --> fixtures/environment/environment_tests.blood:99:92
+   |
+99 |             layout: ui.Box.fixed(80.0, 30.0), paint: vein_ui_engine.NodePaint { fill_role: .Some(.Surface), ink_role: .Some(.Text) } },
+listed=0 picked=3 executed=2 passed=2 failed=0 skipped=0 refused=1

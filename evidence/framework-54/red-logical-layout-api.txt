@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.LogicalInsets (fixtures/environment/environment_tests.blood) at fixtures/environment/environment_tests.blood:45:74
+  --> fixtures/environment/environment_tests.blood:45:74
+   |
+45 |         vein_ui_engine.Node { key: "row", kind: .Row, logical_pad: .Some(vein_ui_engine.LogicalInsets { start: 10.0, end: 20.0 }),
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

@@ -1,0 +1,69 @@
+Evidence directory: /tmp/vein-framework54/build/assets-regression.ZJhX08
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  /tmp/vein-framework54/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  /tmp/vein-framework54/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  /tmp/vein-framework54/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  /tmp/vein-framework54/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  /tmp/vein-framework54/patches/blood-v0.0.22-environment.patch
+staged GIF accessor patch (original_sha256=89ae34c2887b7977d6d251bf28b9238beb64e364ba0539f15029283563660bd5)
+90c735e9ff917f83430b573235f4a195cdc85a003c7376f03dbcec9d427f5346  /tmp/vein-framework54/patches/blood-v0.0.22-gif-accessors.blood
+3340caff582997dce5d244bf870e41295f11609a14ae6823af12b68f8dfbe0f5  /tmp/vein-framework54/build/assets-regression.ZJhX08/ws/pkg/image/gif.blood
+TEST fixtures/static-assets/static_tests.blood
+ok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0
+TEST fixtures/async-assets/async_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST fixtures/gif-assets/gif_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST fixtures/apng-assets/apng_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST fixtures/webp-assets/webp_tests.blood
+ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0
+TEST fixtures/svg-motion/motion_tests.blood
+ok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0
+TEST fixtures/svg-motion/cross_format_tests.blood
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
