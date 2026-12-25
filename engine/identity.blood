@@ -63,6 +63,8 @@ pub enum NodeKind {
     Grid { plan: ui.GridPlan }
     Text { label: str }
     Rect
+    /// A fixed-size decorative canvas declared as owned, static paint.
+    Canvas { drawing: SpatialPaint }
     /// A logical raster slot resolved by the host; no texture handle leaves its owner.
     Raster { slot: u32 }
     Button { label: str, action: u64, enabled: bool = true }
@@ -79,6 +81,9 @@ pub struct NodePaint {
     radius: f32 = 0.0
     animate: bool = false
     clip_children: bool = false
+    /// Two-stop surface gradient and shadow are supported on rectangular leaves only.
+    gradient: Option<ui.Gradient> = .None
+    shadow: Option<SpatialShadow> = .None
 }
 
 pub struct Node {
@@ -250,7 +255,10 @@ priv fn draw_node_nav(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, en
         bg: role_color(n.paint.fill_role, env, n.paint.bg), color: role_color(n.paint.ink_role, env, n.paint.color), hover_bg: role_color(n.paint.hover_role, env, .None), radius: n.paint.radius,
         animate: n.paint.animate, clip_children: n.paint.clip_children, pad,
         mirror_inline: env.direction == .Rtl,
-        font: ui.Font { scale: env.font_scale }
+        font: ui.Font { scale: env.font_scale }, gradient: n.paint.gradient,
+        shadow_blur: if n.paint.shadow is .Some(sh) { sh.blur } else { 0.0 },
+        shadow_dy: if n.paint.shadow is .Some(sh) { sh.dy } else { 0.0 },
+        shadow_alpha: if n.paint.shadow is .Some(sh) { sh.alpha } else { 0.0 }
     }
     let style = if desired == ui.Style.plain() { ui.StyleId.none() } else { v.style(desired) }
     let box = ui.Box { style, pad, ..n.layout }
@@ -306,6 +314,12 @@ priv fn draw_node_nav(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, en
         }
         .Portal { .. } => () // root-only; lowered by draw_model
         .Rect => { v.rect(n.key, box); v.decorative() }
+        .Canvas { drawing } => {
+            let .Fixed { pt: w } = box.w else { assert false; return }
+            let .Fixed { pt: h } = box.h else { assert false; return }
+            v.canvas_static_styled(n.key, ui.Size {w,h}, style, |mut ctx| { spatial_draw(drawing, mut ctx) })
+            v.decorative()
+        }
         .Raster { slot } => {
             let .Fixed { pt: w } = box.w else { assert false; return }
             let .Fixed { pt: h } = box.h else { assert false; return }
@@ -496,7 +510,7 @@ pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Perm
 pub const MAX_NODES: u64 = 16384u64
 pub const MAX_DEPTH: u64 = 64u64
 pub const MAX_DECL_BYTES: u64 = 16777216u64
-priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, overlays: u64 = 0u64, tracks: u64 = 0u64, composite: bool = false }
+priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, overlays: u64 = 0u64, tracks: u64 = 0u64, strokes: u64 = 0u64, triangles: u64 = 0u64, composite: bool = false }
 
 priv fn validate_points(pt: f32) fails { KeyError } {
     if !std.f32.is_finite(pt) || pt < 0.0 || pt > 1000000.0 { fail KeyError.Invalid }
@@ -568,6 +582,16 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         (n.paint.color is .Some(_) && n.paint.ink_role is .Some(_)) { fail KeyError.Invalid }
     validate_color(n.paint.bg)?
     validate_color(n.paint.color)?
+    if n.paint.gradient is .Some(g) {
+        if !(n.kind is .Rect) || n.paint.bg is .Some(_) || n.paint.fill_role is .Some(_) || n.paint.hover_role is .Some(_) { fail KeyError.Invalid }
+        validate_color(.Some(g.from))?; validate_color(.Some(g.to))?
+        if g.rim_alpha != 0.0 { fail KeyError.Invalid }
+    }
+    if n.paint.shadow is .Some(sh) {
+        if !(n.kind is .Rect) || !std.f32.is_finite(sh.blur) || sh.blur <= 0.0 || sh.blur > 256.0 ||
+            !std.f32.is_finite(sh.dy) || sh.dy.abs() > 256.0 ||
+            !std.f32.is_finite(sh.alpha) || sh.alpha < 0.0 || sh.alpha > 1.0 { fail KeyError.Invalid }
+    }
     if n.flow is .Some(opts) {
         if !opts.valid() { fail KeyError.Invalid }
         if opts.bounds.wrap == .Wrap && !(n.kind is .Row) { fail KeyError.Invalid }
@@ -621,6 +645,20 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
             || box.justify != .Start || box.snap || n.paint.clip_children { fail KeyError.Invalid }
     }
     match n.kind {
+        .Canvas { drawing } => {
+            let .Fixed { pt:w } = box.w else { fail KeyError.Invalid }
+            let .Fixed { pt:h } = box.h else { fail KeyError.Invalid }
+            if w <= 0.0 || h <= 0.0 || n.flow is .Some(_) || box.pad.specified || n.logical_pad is .Some(_) ||
+                box.gap != 0.0 || box.min_w != 0.0 || box.max_w != 0.0 || box.min_h != 0.0 || box.max_h != 0.0 ||
+                box.align != .Start || box.justify != .Start || box.snap ||
+                n.paint.bg is .Some(_) || n.paint.color is .Some(_) || n.paint.fill_role is .Some(_) ||
+                n.paint.ink_role is .Some(_) || n.paint.hover_role is .Some(_) || n.paint.radius != 0.0 ||
+                n.paint.animate || n.paint.clip_children { fail KeyError.Invalid }
+            let (strokes,triangles) = spatial_validate(drawing)?
+            if strokes > MAX_SPATIAL_STROKES - budget.strokes || triangles > MAX_SPATIAL_TRIANGLES - budget.triangles { fail KeyError.Invalid }
+            budget.strokes += strokes
+            budget.triangles += triangles
+        }
         .Raster { slot } => {
             if slot == 0u32 || slot >= 0x80000000u32 || !(box.w is .Fixed) || !(box.h is .Fixed) || n.flow is .Some(_) || n.paint.animate || n.paint.clip_children || box.pad.specified { fail KeyError.Invalid }
         }
@@ -685,7 +723,7 @@ priv fn index_relations(nodes: Vec<Node>, parent: ui.Id, mut index: std.Map<u64,
         let p = parent_for(n, parent)
         let id = p.child(n.key)
         let cp = child_parent(n, id)
-        if !(n.kind is .Rect | .Raster { .. }) {
+        if !(n.kind is .Rect | .Raster { .. } | .Canvas { .. }) {
             let enabled = if n.kind is .Button { enabled, .. } { enabled } else { true }
             let role: Option<ui.CompositeRole> = if n.semantics is .Some(sem) { .Some(sem.role) } else { .None }
             index.insert(cp.bits, RelationTarget { parent: p, role, enabled })

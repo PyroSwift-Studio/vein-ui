@@ -67,3 +67,4 @@ existing variable-height list and sticky geometry to exact retained frame
 receipts, with a bounded synthetic collection gate.
 
 - [Mixed retained replay and explicit native renderer reporting](docs/render-replay.md) (logical + bounded offscreen; physical adapter qualification remains open).
+- [Bounded retained spatial paint](docs/spatial-paint.md) (portable + Headless Metal tracer; Web parity is separate).

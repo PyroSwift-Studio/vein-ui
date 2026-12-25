@@ -1,0 +1,9 @@
+namespace vein_spatial_paint
+pub fn main()->u8 {
+    provide {ui.WindowHost,std.sys.SystemStdio} {
+        let code=try {vein_ui_engine.spatial_native_fixture()?} catch {_=>3u8}
+        if code==0u8 {std.sys.Stdio.eprintln("PASS native_offscreen Metal 160x160 BGRA: red triangle, overlaid blue stroke, clip, gradient direction, shared edge/translucent mesh; no displayed authority")}
+        if code==10u8 {std.sys.Stdio.eprintln("BLOCKED native_offscreen unavailable; no pixel evidence")}
+        code
+    }
+}

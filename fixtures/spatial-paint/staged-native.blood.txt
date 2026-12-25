@@ -1,0 +1,67 @@
+namespace vein_ui_engine
+
+priv fn sample(pixels:buf<u8>,x:f32,y:f32)->(u8,u8,u8,u8) {
+    let at=(y.to_u64()*160u64+x.to_u64())*4u64
+    (pixels[at],pixels[at+1u64],pixels[at+2u64],pixels[at+3u64])
+}
+priv fn pt(x:f32,y:f32)->ui.canvas.Pt {ui.canvas.Pt.new(x,y)}
+
+/// Gate-local helper owns its native Window and Tree. Not shipped in the engine.
+pub fn spatial_native_fixture()->u8 needs {ui.WindowHost,std.sys.Stdio} fails {KeyError} {
+    let sh=ui.Window.open(160.0,160.0,"Spatial paint offscreen",.Dark,ui.SurfaceMode.Headless {scale:.Scale1x})
+    defer sh.close()
+    if !sh.is_open() {return 10u8}
+    let t=Tree.open(64u64,160.0,160.0)
+    defer Tree.close(move t)
+    let red=ui.Color.from_rgb(0xff0000u32,1.0)
+    let blue=ui.Color.from_rgb(0x0000ffu32,1.0)
+    let green=ui.Color.from_rgb(0x00ff00u32,1.0)
+    let halfred=ui.Color.from_rgb(0xff0000u32,0.5)
+    t.input(.Tick {now_ns:1000000000u64})
+    t.commit_nodes(0u64,[Node {key:"map",kind:.Column,children:[
+        Node {key:"route",kind:.Canvas {drawing:SpatialPaint {
+            triangles:[SpatialTriangle {a:pt(10.0,10.0),b:pt(45.0,10.0),c:pt(10.0,45.0),ink_a:red,ink_b:red,ink_c:red},
+                SpatialTriangle {a:pt(60.0,10.0),b:pt(90.0,10.0),c:pt(60.0,40.0),ink_a:halfred,ink_b:halfred,ink_c:halfred,sharp_bc:true},
+                SpatialTriangle {a:pt(90.0,10.0),b:pt(90.0,40.0),c:pt(60.0,40.0),ink_a:halfred,ink_b:halfred,ink_c:halfred,sharp_ca:true}],
+            strokes:[.Line {a:pt(-10.0,20.0),b:pt(50.0,20.0),ink:SpatialInk {color:blue,width:8.0}},
+                     .Line {a:pt(95.0,55.0),b:pt(110.0,55.0),ink:SpatialInk {color:blue,width:8.0}}]
+        }},layout:ui.Box.fixed(100.0,100.0)},
+        Node {key:"gradient",kind:.Rect,layout:ui.Box.fixed(100.0,20.0),paint:NodePaint {
+            gradient:.Some(ui.Gradient {from:red,to:green,vertical:false}),
+            shadow:.Some(SpatialShadow {blur:4.0,dy:3.0,alpha:0.5})}},
+        Node {key:"button",kind:.Button {label:"Inspect route",action:1u64},layout:ui.Box.fixed(100.0,25.0)}
+    ]}],mut sh,ui.OutlineText {})?
+    if t.prepared_stamp().is_none() {return 20u8}
+    let _=sh.present_offscreen(mut t.scene,.Paint,false)
+    if t.control(node_id("map","button")).is_some() || t.display_current() {return 21u8}
+    let size=sh.pixel_size()
+    if size.w!=160u32 || size.h!=160u32 {return 22u8}
+    let pixels:buf<u8>=std.buf.filled<u8>(102400u64,0u8)
+    if sh.read_pixels(mut std.buf.slice_mut<u8>(mut pixels,0u64,102400u64))!=102400u64 {return 23u8}
+    let .Some(r)=t.rect_of(node_id("map","route")) else {return 24u8}
+    let (b,g,rr,a)=sample(pixels,r.x+14.0,r.y+13.0)
+    if b>2u8 || g>2u8 || rr<253u8 || a!=255u8 {return 25u8}
+    let (b2,g2,r2,a2)=sample(pixels,r.x+20.0,r.y+20.0)
+    if b2<253u8 || g2>2u8 || r2>2u8 || a2!=255u8 {return 26u8}
+    let (b3,g3,r3,_)=sample(pixels,r.x+98.0,r.y+55.0)
+    let (b4,g4,r4,_)=sample(pixels,r.x+105.0,r.y+55.0)
+    if b3<253u8 || g3>2u8 || r3>2u8 || (b4>=253u8 && g4<=2u8 && r4<=2u8) {return 27u8}
+    let .Some(grect)=t.rect_of(node_id("map","gradient")) else {return 28u8}
+    let (_,gl,rl,_)=sample(pixels,grect.x+8.0,grect.y+10.0)
+    let (_,gr,rr2,_)=sample(pixels,grect.x+92.0,grect.y+10.0)
+    if rl<=gl || gr<=rr2 {return 29u8}
+    // 50% red on a transparent offscreen surface. The diagonal edge follows top-left
+    // ownership, so the two triangles neither leave a seam nor double-blend.
+    let (bl,gl2,rl2,al)=sample(pixels,r.x+65.0,r.y+15.0)
+    let (bs,gs,rs,aa)=sample(pixels,r.x+75.0,r.y+24.0)
+    let (br,gr2,rr3,ar)=sample(pixels,r.x+85.0,r.y+35.0)
+    std.sys.Stdio.eprintln("mesh interiors rgba=${rl2},${gl2},${bl},${al} edge=${rs},${gs},${bs},${aa} other=${rr3},${gr2},${br},${ar}")
+
+    if (rl2.to_f32()-188.0).abs()>2.0 || bl>2u8 || gl2>2u8 ||
+       (al.to_f32()-128.0).abs()>2.0 || (aa.to_f32()-128.0).abs()>2.0 ||
+       (ar.to_f32()-128.0).abs()>2.0 {return 30u8}
+    if (rl2.to_f32()-rs.to_f32()).abs()>3.0 || (rl2.to_f32()-rr3.to_f32()).abs()>3.0 ||
+       (bl.to_f32()-bs.to_f32()).abs()>3.0 || (bl.to_f32()-br.to_f32()).abs()>3.0 ||
+       (gl2.to_f32()-gs.to_f32()).abs()>3.0 || (gl2.to_f32()-gr2.to_f32()).abs()>3.0 {return 31u8}
+    0u8
+}
