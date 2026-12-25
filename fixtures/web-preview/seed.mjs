@@ -16,9 +16,9 @@ const readRegular = path => {
   return readFileSync(path)
 }
 
-export function verifySeed(dir, clang, digestTool) {
+export function verifySeed(dir, clang, digestTool, entry = "preview") {
   const lines = readRegular(join(dir, 'MANIFEST.txt')).toString('utf8').trimEnd().split('\n')
-  assert.deepEqual(lines.slice(0, 3), ['schema: b2.seed.ir.v1', 'entry: preview', 'target: wasm32-unknown-unknown'])
+  assert.deepEqual(lines.slice(0, 3), ['schema: b2.seed.ir.v1', 'entry: ' + entry, 'target: wasm32-unknown-unknown'])
   // Split compilation is only qualified for this observed emitter identity.
   // Full matching Clang/LLD toolchains use the stock lane instead.
   assert.equal(lines[3], 'cc: b1e48a7f21bae08cfa0b7e29d73fb05bbcf2fbcb56b3faffa1e4dd68636e97eb', 'unqualified seed compiler identity')
@@ -62,7 +62,7 @@ export function verifySeed(dir, clang, digestTool) {
 }
 
 if (import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const result = verifySeed(process.argv[2], process.argv[3], process.argv[4])
+  const result = verifySeed(process.argv[2], process.argv[3], process.argv[4], process.argv[5])
   console.log('Verified ' + result.shards + ' distinct original IR shards (BLAKE3 derive-key b2.unit.bytes.v2); seed cc=' + result.seedCompilerIdentity)
   for (const receipt of result.receipts) console.log(receipt.sha256 + '  ' + receipt.name)
 }

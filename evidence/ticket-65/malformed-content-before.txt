@@ -1,0 +1,31 @@
+PASS: zero imports, exact header, pending/foreign/stale/drop/close refusal, memory.grow invalidates views, fresh receipt recovers
+PASS: real Wasm unreachable trap retires loader instance; no compositor callback
+PASS: actual Wasm malformed plane count retires loader before compositor callback
+BYPASS: radius half-float NaN compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: fill alpha half-float NaN compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: second ink infinity compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: shadow offset infinity compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: unknown quad flag compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: unknown face enum compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: invalid text alignment compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: unknown control flag compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: unsupported control role compositor callbacks=1 retired=false Missing expected exception.
+BYPASS: QUIT contradicts new route compositor callbacks=1 retired=false Missing expected exception.
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: malformed same-count content must not reach compositor
+
+10 !== 0
+
+    at <checkout>/fixtures/web-tree/contract.mjs:184:8 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 10,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.23.2

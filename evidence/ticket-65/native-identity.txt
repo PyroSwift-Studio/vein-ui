@@ -1,0 +1,15 @@
+ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
+refused vein_identity_replay.an owned node cannot be made its own child: [access] rejected use_after_move: use of moved value `node` (moved at expr 7) — `.clone()` `node` before moving it (vein_identity_replay:vein_identity_replay.an owned node cannot be made its own child) at fixtures/identity/identity_tests.blood:5:5 (expr 4)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Permit cannot clone into another owner: [access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (vein_identity_replay:vein_identity_replay.Permit cannot clone into another owner) at fixtures/identity/identity_tests.blood:7:18 (expr 18)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Permit cannot become Copy: [contract] rejected invalid_copy: field `value` holds a type not declared `@derive(Copy)`, which never copies: drop `Copy` from the type's `@derive(...)`, or change the field (CopiedPermit) (in fixtures/identity/identity_tests.blood:2:1)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Permit must be consumed: [access] rejected linear_not_consumed: linear value `p` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (vein_identity_replay:vein_identity_replay.Permit must be consumed) at fixtures/identity/identity_tests.blood:5:13 (expr 10)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Tree cannot clone into another owner: [access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (vein_identity_replay:vein_identity_replay.Tree cannot clone into another owner) at fixtures/identity/identity_tests.blood:5:18 (expr 9)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Tree cannot become Copy: [contract] rejected invalid_copy: field `value` holds a type not declared `@derive(Copy)`, which never copies: drop `Copy` from the type's `@derive(...)`, or change the field (CopiedTree) (in fixtures/identity/identity_tests.blood:2:1)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+refused vein_identity_replay.Tree must close: [access] rejected linear_not_consumed: linear value `t` must be consumed before scope exit (vein_identity_replay:vein_identity_replay.Tree must close) at fixtures/identity/identity_tests.blood:4:12 (expr 7)
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
