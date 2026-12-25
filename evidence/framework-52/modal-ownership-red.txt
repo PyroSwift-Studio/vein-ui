@@ -1,0 +1,10 @@
+query-v2 test scope=reaching
+vein_anchor_projection_test.modal allows transitive submenu descendants but rejects unrelated modal (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_anchored_overlay_replay:vein_anchor_projection_test.modal allows transitive submenu descendants but rejects unrelated modal#9d5d9b1483f7 (fixtures/anchored-overlays/overlay_tests.blood:334)
+
+  rerun: blood test 'vein_anchor_projection_test.modal allows transitive submenu descendants but rejects unrelated modal' --engine native
+vein_anchor_projection_test.modal blocks independent portal anchored to background (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_anchored_overlay_replay:vein_anchor_projection_test.modal blocks independent portal anchored to background#97c555c4b080 (fixtures/anchored-overlays/overlay_tests.blood:308)
+
+  rerun: blood test 'vein_anchor_projection_test.modal blocks independent portal anchored to background' --engine native
+listed=0 picked=9 executed=9 passed=7 failed=2 skipped=0 refused=0

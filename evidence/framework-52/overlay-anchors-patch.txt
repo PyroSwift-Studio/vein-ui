@@ -12,4 +12,4 @@ pkg/ui/slab/memo_layout.blood: OK
 pkg/ui/slab/slab.blood: OK
 pkg/ui/step.blood: OK
 pkg/ui/view.blood: OK
-440e5d0c098dedf4defcf729091c691928771356e3fe1171bd0a4147c42e2b7b  /tmp/vein-framework52/patches/blood-v0.0.22-anchors.patch
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  /tmp/vein-framework52/patches/blood-v0.0.22-anchors.patch
