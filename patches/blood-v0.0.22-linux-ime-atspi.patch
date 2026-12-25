@@ -1,0 +1,3379 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index e52ddef..9ba3992 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -537,6 +537,33 @@ pub const LINUX_SURFACE_HEADLESS: u32 = 0u32
+ pub const LINUX_SURFACE_WAYLAND: u32 = 1u32
+ pub const LINUX_SURFACE_XCB: u32 = 2u32
+ 
++/// Linux IME daemon kinds (`UI_LINUX_IME_*` in `linux/ui_linux.h`).
++pub const LINUX_IME_NONE: u32 = 0u32
++pub const LINUX_IME_FCITX5: u32 = 1u32
++pub const LINUX_IME_IBUS: u32 = 2u32
++
++/// Additive Linux composite AT-SPI2 constants packed in `UiA11yNode.reserved`
++/// (bits `0..3` = comp_role, bits `4..5` = check_state; matches `ui_abi.h`).
++pub const LINUX_A11Y_COMP_NONE: u16 = 0u16
++pub const LINUX_A11Y_COMP_LIST_BOX: u16 = 1u16
++pub const LINUX_A11Y_COMP_OPTION: u16 = 2u16
++pub const LINUX_A11Y_COMP_TAB_LIST: u16 = 3u16
++pub const LINUX_A11Y_COMP_TAB: u16 = 4u16
++pub const LINUX_A11Y_COMP_TAB_PANEL: u16 = 5u16
++pub const LINUX_A11Y_COMP_RANGE: u16 = 6u16
++pub const LINUX_A11Y_COMP_CHECKBOX: u16 = 7u16
++pub const LINUX_A11Y_COMP_RADIO: u16 = 8u16
++pub const LINUX_A11Y_COMP_ALERT: u16 = 9u16
++pub const LINUX_A11Y_COMP_TEXT_ENTRY: u16 = 10u16
++
++pub const LINUX_A11Y_CHECK_UNSET: u16 = 0u16
++pub const LINUX_A11Y_CHECK_OFF: u16 = 1u16
++pub const LINUX_A11Y_CHECK_ON: u16 = 2u16
++pub const LINUX_A11Y_CHECK_MIXED: u16 = 3u16
++
++pub const LINUX_A11Y_ACT_INCREMENT: u32 = 4u32
++pub const LINUX_A11Y_ACT_DECREMENT: u32 = 5u32
++
+ /// Linux Vulkan/wgpu adapter classifications (`WGPUAdapterType` in `webgpu.h`).
+ pub const LINUX_ADAPTER_NONE: u32 = 0u32
+ pub const LINUX_ADAPTER_DISCRETE_GPU: u32 = 1u32
+@@ -595,6 +622,11 @@ pub extern service LinuxHost {
+         presented_ns: u64,
+     ) -> u64 = "blood_linux_receipt_test_inject"
+     fn test_lose_device(host: u64) -> u64 = "blood_linux_test_lose_device"
++    fn ime_daemon_kind(host: u64) -> u64 = "blood_linux_ime_daemon_kind"
++    fn ime_process_key(host: u64, keysym: u32, keycode: u32, mods: u32, is_release: u32) -> u64 = "blood_linux_ime_process_key"
++    fn ime_cursor_read(host: u64, mut out: [ui.ImeCursor]) -> u64 = "blood_linux_ime_cursor_read"
++    fn ime_set_engine(host: u64, name: [u8]) -> u64 = "blood_linux_ime_set_engine"
++    fn a11y_bus_status(host: u64) -> u64 = "blood_linux_a11y_bus_status"
+ }
+ 
+ /// Queries the linked platform host's capability bitmask without opening a window.
+diff --git a/pkg/ui/linux/a11y_linux.c b/pkg/ui/linux/a11y_linux.c
+index 6985d9f..76b8724 100644
+--- a/pkg/ui/linux/a11y_linux.c
++++ b/pkg/ui/linux/a11y_linux.c
+@@ -1,8 +1,7 @@
+-// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
+-// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
+-// UI_CAP_A11Y stays gated off in shell_linux.c until full org.a11y.Bus object registration and
+-// siiva{sv} signal payloads are wired.
++// Full AT-SPI2 D-Bus accessibility & D-Bus IME (Fcitx5/IBus) bridge for Linux (pkg/ui/linux/a11y_linux.c).
++// Active when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1).
+ #define _POSIX_C_SOURCE 200809L
++#define UI_LINUX_ATSPI_IMPL 1
+ #include "ui_linux.h"
+ #include <errno.h>
+ 
+@@ -10,9 +9,58 @@
+ UI_LINUX_DEP_LIB("dbus-1");
+ #include <dbus/dbus.h>
+ #include "../ui_ime.h"
++#include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
++
++#define UI_ATSPI_CALL_TIMEOUT_MS 500
++#define UI_IME_CALL_TIMEOUT_MS   300
++
++// AT-SPI2 numeric role IDs (AtspiRole enum in atspi-constants.h).
++enum {
++    ATSPI_ROLE_ALERT         = 2u,
++    ATSPI_ROLE_CHECK_BOX     = 7u,
++    ATSPI_ROLE_DIALOG        = 16u,
++    ATSPI_ROLE_FILLER        = 20u,
++    ATSPI_ROLE_FRAME         = 23u,
++    ATSPI_ROLE_LABEL         = 29u,
++    ATSPI_ROLE_LIST          = 31u,
++    ATSPI_ROLE_LIST_ITEM     = 32u,
++    ATSPI_ROLE_PAGE_TAB      = 37u,
++    ATSPI_ROLE_PAGE_TAB_LIST = 38u,
++    ATSPI_ROLE_PANEL         = 39u,
++    ATSPI_ROLE_PUSH_BUTTON   = 43u,
++    ATSPI_ROLE_RADIO_BUTTON  = 44u,
++    ATSPI_ROLE_SCROLL_PANE   = 49u,
++    ATSPI_ROLE_SLIDER        = 51u,
++    ATSPI_ROLE_TABLE         = 55u,
++    ATSPI_ROLE_TEXT          = 61u,
++    ATSPI_ROLE_TOGGLE_BUTTON = 62u,
++    ATSPI_ROLE_APPLICATION   = 75u,
++    ATSPI_ROLE_HEADING       = 83u,
++};
++
++// AT-SPI2 state bit indices (AtspiStateType packed into two uint32_t words).
++enum {
++    ATSPI_ST_ACTIVE        = 1u,
++    ATSPI_ST_CHECKED       = 4u,
++    ATSPI_ST_EDITABLE      = 7u,
++    ATSPI_ST_ENABLED       = 8u,
++    ATSPI_ST_EXPANDABLE    = 9u,
++    ATSPI_ST_EXPANDED      = 10u,
++    ATSPI_ST_FOCUSABLE     = 11u,
++    ATSPI_ST_FOCUSED       = 12u,
++    ATSPI_ST_SELECTABLE    = 22u,
++    ATSPI_ST_SELECTED      = 23u,
++    ATSPI_ST_SENSITIVE     = 24u,
++    ATSPI_ST_SHOWING       = 25u,
++    ATSPI_ST_SINGLE_LINE   = 26u,
++    ATSPI_ST_VISIBLE       = 30u,
++    ATSPI_ST_INDETERMINATE = 32u,
++    ATSPI_ST_CHECKABLE     = 41u,
++};
+ 
+ typedef struct UiLinuxA11yEntry {
+     UiA11yNode node;
+@@ -21,14 +69,29 @@ typedef struct UiLinuxA11yEntry {
+ } UiLinuxA11yEntry;
+ 
+ struct UiLinuxA11y {
+-    DBusConnection   *bus;
+-    UiLinuxA11yEntry *entries;
+-    uint32_t          len;
+-    uint32_t          cap;
+-    uint64_t          focus_id;
+-    char              title[256];
++    DBusConnection     *bus;
++    bool                bus_private;
++    uint32_t            bus_status;
++    int32_t             app_id;
++    char                bus_unique[128];
++    char                desktop_bus[128];
++    char                desktop_path[128];
++    UiLinuxA11yEntry   *entries;
++    uint32_t            len;
++    uint32_t            cap;
++    uint64_t            focus_id;
++    char                title[256];
++    UiLinuxA11yActionCb action_cb;
++    void               *action_ctx;
++    uint64_t            last_probe_ns;
+ };
+ 
++static uint64_t a11y_mono_ns(void) {
++    struct timespec ts = { 0 };
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000uLL + (uint64_t)ts.tv_nsec;
++}
++
+ static char *dup_utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, uint32_t len) {
+     if (!bytes || len == 0u) return NULL;
+     uint64_t start = (uint64_t)at;
+@@ -46,82 +109,1054 @@ static char *dup_utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+     return out;
+ }
+ 
+-static const char *atspi_role_name(uint8_t role) {
+-    switch (role) {
+-        case UI_A11Y_ROLE_GROUP:       return "panel";
+-        case UI_A11Y_ROLE_GRID:        return "table";
+-        case UI_A11Y_ROLE_SCROLL_VIEW: return "scroll pane";
+-        case UI_A11Y_ROLE_LIST:        return "list";
+-        case UI_A11Y_ROLE_LIST_ITEM:   return "list item";
+-        case UI_A11Y_ROLE_HEADING:     return "heading";
+-        case UI_A11Y_ROLE_LABEL:       return "label";
+-        case UI_A11Y_ROLE_BUTTON:      return "push button";
+-        case UI_A11Y_ROLE_TEXT_FIELD:  return "entry";
+-        case UI_A11Y_ROLE_SWITCH:      return "check box";
+-        case UI_A11Y_ROLE_DIALOG:      return "dialog";
+-        case UI_A11Y_ROLE_EMBED:       return "embedded";
++static uint32_t entry_atspi_role(const UiA11yNode *n) {
++    uint32_t comp = (uint32_t)(n->reserved & 0xFFu);
++    switch (comp) {
++        case UI_LINUX_A11Y_COMP_LIST_BOX:   return ATSPI_ROLE_LIST;
++        case UI_LINUX_A11Y_COMP_OPTION:     return ATSPI_ROLE_LIST_ITEM;
++        case UI_LINUX_A11Y_COMP_TAB_LIST:   return ATSPI_ROLE_PAGE_TAB_LIST;
++        case UI_LINUX_A11Y_COMP_TAB:        return ATSPI_ROLE_PAGE_TAB;
++        case UI_LINUX_A11Y_COMP_TAB_PANEL:  return ATSPI_ROLE_PANEL;
++        case UI_LINUX_A11Y_COMP_RANGE:      return ATSPI_ROLE_SLIDER;
++        case UI_LINUX_A11Y_COMP_CHECKBOX:   return ATSPI_ROLE_CHECK_BOX;
++        case UI_LINUX_A11Y_COMP_RADIO:      return ATSPI_ROLE_RADIO_BUTTON;
++        case UI_LINUX_A11Y_COMP_ALERT:      return ATSPI_ROLE_ALERT;
++        case UI_LINUX_A11Y_COMP_TEXT_ENTRY: return ATSPI_ROLE_TEXT;
++        default: break;
++    }
++    switch (n->role) {
++        case UI_A11Y_ROLE_GROUP:       return ATSPI_ROLE_PANEL;
++        case UI_A11Y_ROLE_GRID:        return ATSPI_ROLE_TABLE;
++        case UI_A11Y_ROLE_SCROLL_VIEW: return ATSPI_ROLE_SCROLL_PANE;
++        case UI_A11Y_ROLE_LIST:        return ATSPI_ROLE_LIST;
++        case UI_A11Y_ROLE_LIST_ITEM:   return ATSPI_ROLE_LIST_ITEM;
++        case UI_A11Y_ROLE_HEADING:     return ATSPI_ROLE_HEADING;
++        case UI_A11Y_ROLE_LABEL:       return ATSPI_ROLE_LABEL;
++        case UI_A11Y_ROLE_BUTTON:      return ATSPI_ROLE_PUSH_BUTTON;
++        case UI_A11Y_ROLE_TEXT_FIELD:  return ATSPI_ROLE_TEXT;
++        case UI_A11Y_ROLE_SWITCH:      return ATSPI_ROLE_CHECK_BOX;
++        case UI_A11Y_ROLE_DIALOG:      return ATSPI_ROLE_DIALOG;
++        case UI_A11Y_ROLE_EMBED:       return ATSPI_ROLE_FILLER;
++        default:                       return ATSPI_ROLE_PANEL;
++    }
++}
++
++static const char *atspi_role_str(uint32_t atspi_role) {
++    switch (atspi_role) {
++        case ATSPI_ROLE_ALERT:         return "alert";
++        case ATSPI_ROLE_CHECK_BOX:     return "check box";
++        case ATSPI_ROLE_DIALOG:        return "dialog";
++        case ATSPI_ROLE_FILLER:        return "filler";
++        case ATSPI_ROLE_FRAME:         return "frame";
++        case ATSPI_ROLE_LABEL:         return "label";
++        case ATSPI_ROLE_LIST:          return "list";
++        case ATSPI_ROLE_LIST_ITEM:     return "list item";
++        case ATSPI_ROLE_PAGE_TAB:      return "page tab";
++        case ATSPI_ROLE_PAGE_TAB_LIST: return "page tab list";
++        case ATSPI_ROLE_PANEL:         return "panel";
++        case ATSPI_ROLE_PUSH_BUTTON:   return "push button";
++        case ATSPI_ROLE_RADIO_BUTTON:  return "radio button";
++        case ATSPI_ROLE_SCROLL_PANE:   return "scroll pane";
++        case ATSPI_ROLE_SLIDER:        return "slider";
++        case ATSPI_ROLE_TABLE:         return "table";
++        case ATSPI_ROLE_TEXT:          return "text";
++        case ATSPI_ROLE_TOGGLE_BUTTON: return "toggle button";
++        case ATSPI_ROLE_APPLICATION:   return "application";
++        case ATSPI_ROLE_HEADING:       return "heading";
+         default:                       return "panel";
+     }
+ }
+ 
++static const char *atspi_role_name(uint8_t role) {
++    UiA11yNode tmp = { .role = role };
++    return atspi_role_str(entry_atspi_role(&tmp));
++}
++
++static void format_node_path(char *dst, size_t cap, uint64_t id) {
++    if (id == 0uLL) {
++        snprintf(dst, cap, "/org/a11y/atspi/accessible/frame");
++    } else {
++        snprintf(dst, cap, "/org/a11y/atspi/accessible/n%016llx", (unsigned long long)id);
++    }
++}
++
++static bool parse_node_path(const char *path, uint64_t *id_out, bool *is_root, bool *is_frame) {
++    if (is_root) *is_root = false;
++    if (is_frame) *is_frame = false;
++    if (id_out) *id_out = 0uLL;
++    if (!path) return false;
++    if (strcmp(path, "/org/a11y/atspi/accessible/root") == 0) {
++        if (is_root) *is_root = true;
++        return true;
++    }
++    if (strcmp(path, "/org/a11y/atspi/accessible/frame") == 0) {
++        if (is_frame) *is_frame = true;
++        return true;
++    }
++    const char *prefix = "/org/a11y/atspi/accessible/n";
++    size_t plen = strlen(prefix);
++    if (strncmp(path, prefix, plen) != 0) return false;
++    const char *hex = path + plen;
++    if (*hex == '\0') return false;
++    char *endp = NULL;
++    unsigned long long val = strtoull(hex, &endp, 16);
++    if (!endp || *endp != '\0' || val == 0uLL) return false;
++    if (id_out) *id_out = (uint64_t)val;
++    return true;
++}
++
+ static int32_t find_entry(const UiLinuxA11y *a, uint64_t id) {
++    if (!a || id == 0uLL) return -1;
+     for (uint32_t i = 0; i < a->len; i++) {
+         if (a->entries[i].node.id == id) return (int32_t)i;
+     }
+     return -1;
+ }
+ 
+-static bool emit_atspi_signal(DBusConnection *bus, const char *path, const char *member,
+-                              const char *detail, dbus_int32_t d1, dbus_int32_t d2) {
+-    if (!bus) return false;
+-    const char *det = detail ? detail : "";
+-    size_t dlen = strlen(det);
+-    // Belt-and-suspenders RFC-3629 guard so invalid UTF-8 can never trigger libdbus abort().
+-    if (ui_utf8_clamp((const uint8_t *)det, dlen, dlen) != dlen) return false;
+-    DBusMessage *msg = dbus_message_new_signal(path, "org.a11y.atspi.Event.Object", member);
++static uint32_t entry_checked_state(const UiLinuxA11yEntry *e) {
++    uint32_t packed = (uint32_t)((e->node.reserved >> 8u) & 0xFFu);
++    if (packed != UI_LINUX_A11Y_CHECK_UNSET) return packed;
++    if ((e->node.flags & UI_A11Y_FLAG_CHECKED) != 0u) return UI_LINUX_A11Y_CHECK_ON;
++    if (e->value && strcmp(e->value, "mixed") == 0) return UI_LINUX_A11Y_CHECK_MIXED;
++    if (e->node.role == UI_A11Y_ROLE_SWITCH ||
++        (e->node.reserved & 0xFFu) == UI_LINUX_A11Y_COMP_CHECKBOX ||
++        (e->node.reserved & 0xFFu) == UI_LINUX_A11Y_COMP_RADIO) {
++        return UI_LINUX_A11Y_CHECK_OFF;
++    }
++    return UI_LINUX_A11Y_CHECK_UNSET;
++}
++
++static void state_set_bit(uint32_t words[2], uint32_t bit) {
++    words[bit / 32u] |= (1u << (bit % 32u));
++}
++
++static void compute_entry_states(const UiLinuxA11y *a, const UiLinuxA11yEntry *e, uint32_t words[2]) {
++    words[0] = 0u;
++    words[1] = 0u;
++    state_set_bit(words, ATSPI_ST_VISIBLE);
++    state_set_bit(words, ATSPI_ST_SHOWING);
++    bool disabled = (e->node.flags & UI_A11Y_FLAG_DISABLED) != 0u;
++    if (!disabled) {
++        state_set_bit(words, ATSPI_ST_ENABLED);
++        state_set_bit(words, ATSPI_ST_SENSITIVE);
++    }
++    uint32_t role = entry_atspi_role(&e->node);
++    if (role == ATSPI_ROLE_PUSH_BUTTON || role == ATSPI_ROLE_TOGGLE_BUTTON ||
++        role == ATSPI_ROLE_CHECK_BOX || role == ATSPI_ROLE_RADIO_BUTTON ||
++        role == ATSPI_ROLE_TEXT || role == ATSPI_ROLE_SLIDER ||
++        role == ATSPI_ROLE_PAGE_TAB || role == ATSPI_ROLE_LIST_ITEM) {
++        if (!disabled) state_set_bit(words, ATSPI_ST_FOCUSABLE);
++    }
++    if (a->focus_id != 0uLL && a->focus_id == e->node.id) {
++        state_set_bit(words, ATSPI_ST_FOCUSED);
++        state_set_bit(words, ATSPI_ST_ACTIVE);
++    }
++    uint32_t chk = entry_checked_state(e);
++    if (chk != UI_LINUX_A11Y_CHECK_UNSET) {
++        state_set_bit(words, ATSPI_ST_CHECKABLE);
++        if (chk == UI_LINUX_A11Y_CHECK_ON) state_set_bit(words, ATSPI_ST_CHECKED);
++        else if (chk == UI_LINUX_A11Y_CHECK_MIXED) state_set_bit(words, ATSPI_ST_INDETERMINATE);
++    }
++    if ((e->node.flags & UI_A11Y_FLAG_EXPANDED) != 0u) {
++        state_set_bit(words, ATSPI_ST_EXPANDABLE);
++        state_set_bit(words, ATSPI_ST_EXPANDED);
++    }
++    if ((e->node.flags & UI_A11Y_FLAG_SELECTABLE) != 0u) {
++        state_set_bit(words, ATSPI_ST_SELECTABLE);
++    }
++    if ((e->node.flags & UI_A11Y_FLAG_SELECTED) != 0u) {
++        state_set_bit(words, ATSPI_ST_SELECTABLE);
++        state_set_bit(words, ATSPI_ST_SELECTED);
++    }
++    if (role == ATSPI_ROLE_TEXT) {
++        state_set_bit(words, ATSPI_ST_SINGLE_LINE);
++        if ((e->node.flags & UI_A11Y_FLAG_READ_ONLY) == 0u && !disabled) {
++            state_set_bit(words, ATSPI_ST_EDITABLE);
++        }
++    }
++}
++
++static bool entry_has_action_iface(const UiLinuxA11yEntry *e) {
++    uint32_t r = entry_atspi_role(&e->node);
++    return r == ATSPI_ROLE_PUSH_BUTTON || r == ATSPI_ROLE_TOGGLE_BUTTON ||
++           r == ATSPI_ROLE_CHECK_BOX || r == ATSPI_ROLE_RADIO_BUTTON ||
++           r == ATSPI_ROLE_LIST_ITEM || r == ATSPI_ROLE_PAGE_TAB ||
++           r == ATSPI_ROLE_SLIDER || r == ATSPI_ROLE_TEXT;
++}
++
++static bool entry_has_value_iface(const UiLinuxA11yEntry *e) {
++    return entry_atspi_role(&e->node) == ATSPI_ROLE_SLIDER;
++}
++
++static bool entry_has_text_iface(const UiLinuxA11yEntry *e) {
++    uint32_t r = entry_atspi_role(&e->node);
++    return r == ATSPI_ROLE_TEXT || r == ATSPI_ROLE_LABEL || r == ATSPI_ROLE_HEADING;
++}
++
++static const char *entry_name_str(const UiLinuxA11yEntry *e) {
++    if (e->label && e->label[0] != '\0') return e->label;
++    if (e->value && e->value[0] != '\0') return e->value;
++    return "";
++}
++
++static bool parse_range_value(const UiLinuxA11yEntry *e, double *cur_out, double *min_out, double *max_out, double *step_out) {
++    double cur = 0.0, mn = 0.0, mx = 100.0, st = 1.0;
++    if (e && e->value && e->value[0] != '\0') {
++        if (sscanf(e->value, "%lf|%lf|%lf|%lf", &cur, &mn, &mx, &st) == 4) {
++            if (st <= 0.0) st = 1.0;
++        } else if (sscanf(e->value, "%lf/%lf", &cur, &mx) == 2) {
++            mn = 0.0;
++        } else {
++            char *ep = NULL;
++            double v = strtod(e->value, &ep);
++            if (ep && ep != e->value && isfinite(v)) cur = v;
++        }
++    }
++    if (mx <= mn) mx = mn + 1.0;
++    if (cur_out) *cur_out = cur;
++    if (min_out) *min_out = mn;
++    if (max_out) *max_out = mx;
++    if (step_out) *step_out = st;
++    return true;
++}
++
++static void append_obj_ref(DBusMessageIter *it, const char *bus, const char *path) {
++    DBusMessageIter sub;
++    dbus_message_iter_open_container(it, DBUS_TYPE_STRUCT, NULL, &sub);
++    const char *b = bus ? bus : "";
++    const char *p = path ? path : "/org/a11y/atspi/null";
++    dbus_message_iter_append_basic(&sub, DBUS_TYPE_STRING, &b);
++    dbus_message_iter_append_basic(&sub, DBUS_TYPE_OBJECT_PATH, &p);
++    dbus_message_iter_close_container(it, &sub);
++}
++
++static void append_ifaces_for_entry(const UiLinuxA11yEntry *e, DBusMessageIter *arr) {
++    const char *i_acc = "org.a11y.atspi.Accessible";
++    const char *i_cmp = "org.a11y.atspi.Component";
++    const char *i_act = "org.a11y.atspi.Action";
++    const char *i_val = "org.a11y.atspi.Value";
++    const char *i_txt = "org.a11y.atspi.Text";
++    dbus_message_iter_append_basic(arr, DBUS_TYPE_STRING, &i_acc);
++    dbus_message_iter_append_basic(arr, DBUS_TYPE_STRING, &i_cmp);
++    if (!e) return;
++    if (entry_has_action_iface(e)) dbus_message_iter_append_basic(arr, DBUS_TYPE_STRING, &i_act);
++    if (entry_has_value_iface(e)) dbus_message_iter_append_basic(arr, DBUS_TYPE_STRING, &i_val);
++    if (entry_has_text_iface(e)) dbus_message_iter_append_basic(arr, DBUS_TYPE_STRING, &i_txt);
++}
++
++static void append_cache_item(const UiLinuxA11y *a, DBusMessageIter *arr, bool is_root, bool is_frame, const UiLinuxA11yEntry *e) {
++    DBusMessageIter item, children, ifaces, states;
++    dbus_message_iter_open_container(arr, DBUS_TYPE_STRUCT, NULL, &item);
++
++    const char *bus = a->bus_unique[0] ? a->bus_unique : ":1.0";
++    char self_path[96];
++    char parent_path[96];
++    const char *parent_bus = bus;
++    const char *name = "";
++    const char *desc = "";
++    uint32_t role = ATSPI_ROLE_PANEL;
++    uint32_t st_words[2] = { 0u, 0u };
++
++    if (is_root) {
++        snprintf(self_path, sizeof(self_path), "/org/a11y/atspi/accessible/root");
++        parent_bus = a->desktop_bus[0] ? a->desktop_bus : "org.a11y.atspi.Registry";
++        snprintf(parent_path, sizeof(parent_path), "%s", a->desktop_path[0] ? a->desktop_path : "/org/a11y/atspi/accessible/root");
++        name = a->title[0] ? a->title : "Vein";
++        role = ATSPI_ROLE_APPLICATION;
++        state_set_bit(st_words, ATSPI_ST_ENABLED);
++        state_set_bit(st_words, ATSPI_ST_SENSITIVE);
++        state_set_bit(st_words, ATSPI_ST_VISIBLE);
++        state_set_bit(st_words, ATSPI_ST_SHOWING);
++    } else if (is_frame) {
++        snprintf(self_path, sizeof(self_path), "/org/a11y/atspi/accessible/frame");
++        snprintf(parent_path, sizeof(parent_path), "/org/a11y/atspi/accessible/root");
++        name = a->title[0] ? a->title : "Vein Window";
++        role = ATSPI_ROLE_FRAME;
++        state_set_bit(st_words, ATSPI_ST_ACTIVE);
++        state_set_bit(st_words, ATSPI_ST_ENABLED);
++        state_set_bit(st_words, ATSPI_ST_SENSITIVE);
++        state_set_bit(st_words, ATSPI_ST_VISIBLE);
++        state_set_bit(st_words, ATSPI_ST_SHOWING);
++    } else {
++        format_node_path(self_path, sizeof(self_path), e->node.id);
++        uint64_t p_id = e->node.parent;
++        if (p_id != 0uLL && find_entry(a, p_id) < 0) p_id = 0uLL;
++        format_node_path(parent_path, sizeof(parent_path), p_id);
++        name = entry_name_str(e);
++        role = entry_atspi_role(&e->node);
++        compute_entry_states(a, e, st_words);
++    }
++
++    append_obj_ref(&item, bus, self_path);
++    append_obj_ref(&item, bus, "/org/a11y/atspi/accessible/root");
++    append_obj_ref(&item, parent_bus, parent_path);
++
++    dbus_message_iter_open_container(&item, DBUS_TYPE_ARRAY, "(so)", &children);
++    if (is_root) {
++        append_obj_ref(&children, bus, "/org/a11y/atspi/accessible/frame");
++    } else {
++        uint64_t want_p = is_frame ? 0uLL : e->node.id;
++        for (uint32_t i = 0; i < a->len; i++) {
++            uint64_t cp = a->entries[i].node.parent;
++            if (cp != 0uLL && find_entry(a, cp) < 0) cp = 0uLL;
++            if (cp == want_p) {
++                char cpath[96];
++                format_node_path(cpath, sizeof(cpath), a->entries[i].node.id);
++                append_obj_ref(&children, bus, cpath);
++            }
++        }
++    }
++    dbus_message_iter_close_container(&item, &children);
++
++    dbus_message_iter_open_container(&item, DBUS_TYPE_ARRAY, "s", &ifaces);
++    if (is_root) {
++        const char *i_acc = "org.a11y.atspi.Accessible";
++        const char *i_app = "org.a11y.atspi.Application";
++        dbus_message_iter_append_basic(&ifaces, DBUS_TYPE_STRING, &i_acc);
++        dbus_message_iter_append_basic(&ifaces, DBUS_TYPE_STRING, &i_app);
++    } else if (is_frame) {
++        append_ifaces_for_entry(NULL, &ifaces);
++    } else {
++        append_ifaces_for_entry(e, &ifaces);
++    }
++    dbus_message_iter_close_container(&item, &ifaces);
++
++    dbus_message_iter_append_basic(&item, DBUS_TYPE_STRING, &name);
++    dbus_message_iter_append_basic(&item, DBUS_TYPE_UINT32, &role);
++    dbus_message_iter_append_basic(&item, DBUS_TYPE_STRING, &desc);
++
++    dbus_message_iter_open_container(&item, DBUS_TYPE_ARRAY, "u", &states);
++    dbus_message_iter_append_basic(&states, DBUS_TYPE_UINT32, &st_words[0]);
++    dbus_message_iter_append_basic(&states, DBUS_TYPE_UINT32, &st_words[1]);
++    dbus_message_iter_close_container(&item, &states);
++
++    dbus_message_iter_close_container(arr, &item);
++}
++
++static bool emit_atspi_signal_str(
++    DBusConnection *bus, const char *path, const char *iface, const char *member,
++    const char *detail, dbus_int32_t d1, dbus_int32_t d2, const char *val_str, const char *app_bus
++) {
++    if (!bus || !path || !iface || !member) return false;
++    DBusMessage *msg = dbus_message_new_signal(path, iface, member);
+     if (!msg) return false;
+-    bool ok = dbus_message_append_args(msg,
+-        DBUS_TYPE_STRING, &det,
+-        DBUS_TYPE_INT32, &d1,
+-        DBUS_TYPE_INT32, &d2,
+-        DBUS_TYPE_INVALID) != FALSE;
+-    if (ok) ok = dbus_connection_send(bus, msg, NULL) != FALSE;
++    DBusMessageIter it, var, props;
++    dbus_message_iter_init_append(msg, &it);
++    const char *det = detail ? detail : "";
++    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &det);
++    dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &d1);
++    dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &d2);
++    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &var);
++    const char *vs = val_str ? val_str : "";
++    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &vs);
++    dbus_message_iter_close_container(&it, &var);
++    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &props);
++    if (app_bus && app_bus[0]) {
++        DBusMessageIter ent, pv;
++        const char *k = "sender";
++        dbus_message_iter_open_container(&props, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
++        dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k);
++        dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "s", &pv);
++        dbus_message_iter_append_basic(&pv, DBUS_TYPE_STRING, &app_bus);
++        dbus_message_iter_close_container(&ent, &pv);
++        dbus_message_iter_close_container(&props, &ent);
++    }
++    dbus_message_iter_close_container(&it, &props);
++    bool ok = dbus_connection_send(bus, msg, NULL) != FALSE;
+     dbus_message_unref(msg);
+     return ok;
+ }
+ 
+-static void format_node_path(char *buf, size_t cap, uint64_t id) {
+-    snprintf(buf, cap, "/org/a11y/atspi/accessible/%llu", (unsigned long long)id);
++static DBusHandlerResult atspi_handle_cache(DBusConnection *conn, DBusMessage *msg, void *ctx) {
++    UiLinuxA11y *a = (UiLinuxA11y *)ctx;
++    if (!a || dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_METHOD_CALL) {
++        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    }
++    if (dbus_message_is_method_call(msg, "org.a11y.atspi.Cache", "GetItems")) {
++        DBusMessage *rep = dbus_message_new_method_return(msg);
++        if (!rep) return DBUS_HANDLER_RESULT_NEED_MEMORY;
++        DBusMessageIter it, arr;
++        dbus_message_iter_init_append(rep, &it);
++        dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "((so)(so)(so)a(so)assusau)", &arr);
++        append_cache_item(a, &arr, true, false, NULL);
++        append_cache_item(a, &arr, false, true, NULL);
++        for (uint32_t i = 0; i < a->len; i++) {
++            append_cache_item(a, &arr, false, false, &a->entries[i]);
++        }
++        dbus_message_iter_close_container(&it, &arr);
++        dbus_connection_send(conn, rep, NULL);
++        dbus_message_unref(rep);
++        return DBUS_HANDLER_RESULT_HANDLED;
++    }
++    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+ }
+ 
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    UiLinuxA11y *a = calloc(1, sizeof(UiLinuxA11y));
+-    if (!a) return NULL;
+-    if (title && title[0]) {
+-        snprintf(a->title, sizeof(a->title), "%s", title);
++static void append_prop_variant_for_obj(
++    const UiLinuxA11y *a, DBusMessageIter *it, bool is_root, bool is_frame,
++    const UiLinuxA11yEntry *e, const char *prop
++) {
++    const char *bus = a->bus_unique[0] ? a->bus_unique : ":1.0";
++    DBusMessageIter var;
++    if (strcmp(prop, "Name") == 0) {
++        const char *v = is_root ? (a->title[0] ? a->title : "Vein")
++                      : (is_frame ? (a->title[0] ? a->title : "Vein Window") : entry_name_str(e));
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "Description") == 0) {
++        const char *v = "";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "Locale") == 0) {
++        const char *v = "en_US.UTF-8";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "AccessibleId") == 0) {
++        char buf[32];
++        if (is_root) snprintf(buf, sizeof(buf), "root");
++        else if (is_frame) snprintf(buf, sizeof(buf), "frame");
++        else snprintf(buf, sizeof(buf), "n%016llx", (unsigned long long)e->node.id);
++        const char *v = buf;
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "Parent") == 0) {
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "(so)", &var);
++        if (is_root) {
++            const char *pb = a->desktop_bus[0] ? a->desktop_bus : "org.a11y.atspi.Registry";
++            const char *pp = a->desktop_path[0] ? a->desktop_path : "/org/a11y/atspi/accessible/root";
++            append_obj_ref(&var, pb, pp);
++        } else if (is_frame) {
++            append_obj_ref(&var, bus, "/org/a11y/atspi/accessible/root");
++        } else {
++            uint64_t p_id = e->node.parent;
++            if (p_id != 0uLL && find_entry(a, p_id) < 0) p_id = 0uLL;
++            char ppath[96];
++            format_node_path(ppath, sizeof(ppath), p_id);
++            append_obj_ref(&var, bus, ppath);
++        }
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "ChildCount") == 0) {
++        dbus_int32_t cnt = 0;
++        if (is_root) cnt = 1;
++        else {
++            uint64_t want_p = is_frame ? 0uLL : e->node.id;
++            for (uint32_t i = 0; i < a->len; i++) {
++                uint64_t cp = a->entries[i].node.parent;
++                if (cp != 0uLL && find_entry(a, cp) < 0) cp = 0uLL;
++                if (cp == want_p) cnt++;
++            }
++        }
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "i", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &cnt);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "ToolkitName") == 0) {
++        const char *v = "Vein";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "Version") == 0) {
++        const char *v = "0.1.0";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "AtspiVersion") == 0) {
++        const char *v = "2.1";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "Id") == 0) {
++        dbus_int32_t id = a->app_id;
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "i", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &id);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "NActions") == 0) {
++        dbus_int32_t nact = (e && entry_has_action_iface(e)) ? (entry_has_value_iface(e) ? 3 : 2) : 0;
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "i", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &nact);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "MinimumValue") == 0 || strcmp(prop, "MaximumValue") == 0 ||
++               strcmp(prop, "CurrentValue") == 0 || strcmp(prop, "MinimumIncrement") == 0) {
++        double cur = 0.0, mn = 0.0, mx = 100.0, st = 1.0;
++        parse_range_value(e, &cur, &mn, &mx, &st);
++        double out = cur;
++        if (strcmp(prop, "MinimumValue") == 0) out = mn;
++        else if (strcmp(prop, "MaximumValue") == 0) out = mx;
++        else if (strcmp(prop, "MinimumIncrement") == 0) out = st;
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "d", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_DOUBLE, &out);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "CharacterCount") == 0) {
++        const char *txt = e ? (e->value && e->value[0] ? e->value : entry_name_str(e)) : "";
++        dbus_int32_t len = (dbus_int32_t)strlen(txt);
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "i", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &len);
++        dbus_message_iter_close_container(it, &var);
++    } else if (strcmp(prop, "CaretOffset") == 0) {
++        const char *txt = e ? (e->value && e->value[0] ? e->value : entry_name_str(e)) : "";
++        dbus_int32_t len = (dbus_int32_t)strlen(txt);
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "i", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &len);
++        dbus_message_iter_close_container(it, &var);
+     } else {
+-        snprintf(a->title, sizeof(a->title), "blood-ui");
++        const char *v = "";
++        dbus_message_iter_open_container(it, DBUS_TYPE_VARIANT, "s", &var);
++        dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &v);
++        dbus_message_iter_close_container(it, &var);
++    }
++}
++
++static DBusHandlerResult atspi_handle_node(DBusConnection *conn, DBusMessage *msg, void *ctx) {
++    UiLinuxA11y *a = (UiLinuxA11y *)ctx;
++    if (!a || dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_METHOD_CALL) {
++        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    }
++    const char *path = dbus_message_get_path(msg);
++    uint64_t node_id = 0uLL;
++    bool is_root = false, is_frame = false;
++    if (!parse_node_path(path, &node_id, &is_root, &is_frame)) {
++        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+     }
++    const UiLinuxA11yEntry *e = NULL;
++    if (!is_root && !is_frame) {
++        int32_t ix = find_entry(a, node_id);
++        if (ix < 0) {
++            DBusMessage *err = dbus_message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Stale or removed node");
++            if (err) {
++                dbus_connection_send(conn, err, NULL);
++                dbus_message_unref(err);
++            }
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        e = &a->entries[ix];
++    }
++    const char *bus = a->bus_unique[0] ? a->bus_unique : ":1.0";
++    const char *iface = dbus_message_get_interface(msg);
++    const char *member = dbus_message_get_member(msg);
++    if (!member) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++
++    if (iface && strcmp(iface, "org.freedesktop.DBus.Properties") == 0) {
++        if (strcmp(member, "Get") == 0) {
++            const char *pi = NULL, *pn = NULL;
++            if (!dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &pi, DBUS_TYPE_STRING, &pn, DBUS_TYPE_INVALID)) {
++                return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            if (!rep) return DBUS_HANDLER_RESULT_NEED_MEMORY;
++            DBusMessageIter it;
++            dbus_message_iter_init_append(rep, &it);
++            append_prop_variant_for_obj(a, &it, is_root, is_frame, e, pn);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetAll") == 0) {
++            const char *pi = "";
++            dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &pi, DBUS_TYPE_INVALID);
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            if (!rep) return DBUS_HANDLER_RESULT_NEED_MEMORY;
++            DBusMessageIter it, dict;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
++            static const char *acc_props[] = { "Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", NULL };
++            static const char *app_props[] = { "ToolkitName", "Version", "AtspiVersion", "Id", NULL };
++            static const char *val_props[] = { "MinimumValue", "MaximumValue", "CurrentValue", "MinimumIncrement", NULL };
++            static const char *act_props[] = { "NActions", NULL };
++            static const char *txt_props[] = { "CharacterCount", "CaretOffset", NULL };
++            const char **list = acc_props;
++            if (pi && strcmp(pi, "org.a11y.atspi.Application") == 0) list = app_props;
++            else if (pi && strcmp(pi, "org.a11y.atspi.Value") == 0) list = val_props;
++            else if (pi && strcmp(pi, "org.a11y.atspi.Action") == 0) list = act_props;
++            else if (pi && strcmp(pi, "org.a11y.atspi.Text") == 0) list = txt_props;
++            for (int i = 0; list[i]; i++) {
++                DBusMessageIter ent;
++                dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
++                dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &list[i]);
++                append_prop_variant_for_obj(a, &ent, is_root, is_frame, e, list[i]);
++                dbus_message_iter_close_container(&dict, &ent);
++            }
++            dbus_message_iter_close_container(&it, &dict);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    if (!iface || strcmp(iface, "org.a11y.atspi.Accessible") == 0) {
++        if (strcmp(member, "GetRole") == 0) {
++            uint32_t role = is_root ? ATSPI_ROLE_APPLICATION : (is_frame ? ATSPI_ROLE_FRAME : entry_atspi_role(&e->node));
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_UINT32, &role, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetRoleName") == 0 || strcmp(member, "GetLocalizedRoleName") == 0) {
++            uint32_t role = is_root ? ATSPI_ROLE_APPLICATION : (is_frame ? ATSPI_ROLE_FRAME : entry_atspi_role(&e->node));
++            const char *rn = atspi_role_str(role);
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_STRING, &rn, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetState") == 0) {
++            uint32_t st[2] = { 0u, 0u };
++            if (is_root || is_frame) {
++                state_set_bit(st, ATSPI_ST_ENABLED);
++                state_set_bit(st, ATSPI_ST_SENSITIVE);
++                state_set_bit(st, ATSPI_ST_VISIBLE);
++                state_set_bit(st, ATSPI_ST_SHOWING);
++                if (is_frame) state_set_bit(st, ATSPI_ST_ACTIVE);
++            } else {
++                compute_entry_states(a, e, st);
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it, arr;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "u", &arr);
++            dbus_message_iter_append_basic(&arr, DBUS_TYPE_UINT32, &st[0]);
++            dbus_message_iter_append_basic(&arr, DBUS_TYPE_UINT32, &st[1]);
++            dbus_message_iter_close_container(&it, &arr);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetChildren") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it, arr;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(so)", &arr);
++            if (is_root) {
++                append_obj_ref(&arr, bus, "/org/a11y/atspi/accessible/frame");
++            } else {
++                uint64_t want_p = is_frame ? 0uLL : e->node.id;
++                for (uint32_t i = 0; i < a->len; i++) {
++                    uint64_t cp = a->entries[i].node.parent;
++                    if (cp != 0uLL && find_entry(a, cp) < 0) cp = 0uLL;
++                    if (cp == want_p) {
++                        char cpath[96];
++                        format_node_path(cpath, sizeof(cpath), a->entries[i].node.id);
++                        append_obj_ref(&arr, bus, cpath);
++                    }
++                }
++            }
++            dbus_message_iter_close_container(&it, &arr);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetChildAtIndex") == 0) {
++            dbus_int32_t want = 0;
++            dbus_message_get_args(msg, NULL, DBUS_TYPE_INT32, &want, DBUS_TYPE_INVALID);
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it;
++            dbus_message_iter_init_append(rep, &it);
++            if (is_root && want == 0) {
++                append_obj_ref(&it, bus, "/org/a11y/atspi/accessible/frame");
++            } else if (!is_root && want >= 0) {
++                uint64_t want_p = is_frame ? 0uLL : e->node.id;
++                dbus_int32_t idx = 0;
++                bool found = false;
++                for (uint32_t i = 0; i < a->len; i++) {
++                    uint64_t cp = a->entries[i].node.parent;
++                    if (cp != 0uLL && find_entry(a, cp) < 0) cp = 0uLL;
++                    if (cp == want_p) {
++                        if (idx == want) {
++                            char cpath[96];
++                            format_node_path(cpath, sizeof(cpath), a->entries[i].node.id);
++                            append_obj_ref(&it, bus, cpath);
++                            found = true;
++                            break;
++                        }
++                        idx++;
++                    }
++                }
++                if (!found) append_obj_ref(&it, "", "/org/a11y/atspi/null");
++            } else {
++                append_obj_ref(&it, "", "/org/a11y/atspi/null");
++            }
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetIndexInParent") == 0) {
++            dbus_int32_t idx = 0;
++            if (!is_root && !is_frame) {
++                uint64_t want_p = e->node.parent;
++                if (want_p != 0uLL && find_entry(a, want_p) < 0) want_p = 0uLL;
++                for (uint32_t i = 0; i < a->len; i++) {
++                    if (a->entries[i].node.id == e->node.id) break;
++                    uint64_t cp = a->entries[i].node.parent;
++                    if (cp != 0uLL && find_entry(a, cp) < 0) cp = 0uLL;
++                    if (cp == want_p) idx++;
++                }
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_INT32, &idx, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetApplication") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it;
++            dbus_message_iter_init_append(rep, &it);
++            append_obj_ref(&it, bus, "/org/a11y/atspi/accessible/root");
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetInterfaces") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it, arr;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &arr);
++            if (is_root) {
++                const char *i_acc = "org.a11y.atspi.Accessible";
++                const char *i_app = "org.a11y.atspi.Application";
++                dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &i_acc);
++                dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &i_app);
++            } else {
++                append_ifaces_for_entry(e, &arr);
++            }
++            dbus_message_iter_close_container(&it, &arr);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetAttributes") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it, dict;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{ss}", &dict);
++            if (e && e->node.set_size > 0u) {
++                char pbuf[24], sbuf[24];
++                snprintf(pbuf, sizeof(pbuf), "%u", e->node.pos_in_set);
++                snprintf(sbuf, sizeof(sbuf), "%u", e->node.set_size);
++                const char *kp = "posinset", *ks = "setsize", *vp = pbuf, *vs = sbuf;
++                DBusMessageIter d1, d2;
++                dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &d1);
++                dbus_message_iter_append_basic(&d1, DBUS_TYPE_STRING, &kp);
++                dbus_message_iter_append_basic(&d1, DBUS_TYPE_STRING, &vp);
++                dbus_message_iter_close_container(&dict, &d1);
++                dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &d2);
++                dbus_message_iter_append_basic(&d2, DBUS_TYPE_STRING, &ks);
++                dbus_message_iter_append_basic(&d2, DBUS_TYPE_STRING, &vs);
++                dbus_message_iter_close_container(&dict, &d2);
++            }
++            dbus_message_iter_close_container(&it, &dict);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    if (iface && strcmp(iface, "org.a11y.atspi.Application") == 0) {
++        if (strcmp(member, "GetLocale") == 0) {
++            const char *loc = "en_US.UTF-8";
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_STRING, &loc, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    if (iface && strcmp(iface, "org.a11y.atspi.Component") == 0) {
++        dbus_int32_t x = 0, y = 0, w = 800, h = 600;
++        if (e) {
++            x = (dbus_int32_t)lroundf(e->node.x);
++            y = (dbus_int32_t)lroundf(e->node.y);
++            w = (dbus_int32_t)lroundf(e->node.w);
++            h = (dbus_int32_t)lroundf(e->node.h);
++        }
++        if (strcmp(member, "GetExtents") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it, sub;
++            dbus_message_iter_init_append(rep, &it);
++            dbus_message_iter_open_container(&it, DBUS_TYPE_STRUCT, NULL, &sub);
++            dbus_message_iter_append_basic(&sub, DBUS_TYPE_INT32, &x);
++            dbus_message_iter_append_basic(&sub, DBUS_TYPE_INT32, &y);
++            dbus_message_iter_append_basic(&sub, DBUS_TYPE_INT32, &w);
++            dbus_message_iter_append_basic(&sub, DBUS_TYPE_INT32, &h);
++            dbus_message_iter_close_container(&it, &sub);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetPosition") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_INT32, &x, DBUS_TYPE_INT32, &y, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetSize") == 0) {
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_INT32, &w, DBUS_TYPE_INT32, &h, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GrabFocus") == 0) {
++            dbus_bool_t ok = FALSE;
++            if (e && (e->node.flags & UI_A11Y_FLAG_DISABLED) == 0u && a->action_cb) {
++                a->action_cb(a->action_ctx, UI_A11Y_ACT_FOCUS, e->node.id);
++                ok = TRUE;
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_BOOLEAN, &ok, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetAccessibleAtPoint") == 0) {
++            dbus_int32_t px = 0, py = 0;
++            dbus_uint32_t ct = 0;
++            dbus_message_get_args(msg, NULL, DBUS_TYPE_INT32, &px, DBUS_TYPE_INT32, &py, DBUS_TYPE_UINT32, &ct, DBUS_TYPE_INVALID);
++            uint64_t hit_id = 0uLL;
++            for (int32_t i = (int32_t)a->len - 1; i >= 0; i--) {
++                const UiA11yNode *n = &a->entries[i].node;
++                if ((float)px >= n->x && (float)px <= n->x + n->w &&
++                    (float)py >= n->y && (float)py <= n->y + n->h) {
++                    hit_id = n->id;
++                    break;
++                }
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            DBusMessageIter it;
++            dbus_message_iter_init_append(rep, &it);
++            if (hit_id != 0uLL) {
++                char hpath[96];
++                format_node_path(hpath, sizeof(hpath), hit_id);
++                append_obj_ref(&it, bus, hpath);
++            } else {
++                append_obj_ref(&it, "", "/org/a11y/atspi/null");
++            }
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    if (iface && strcmp(iface, "org.a11y.atspi.Action") == 0 && e) {
++        bool has_val = entry_has_value_iface(e);
++        if (strcmp(member, "GetName") == 0 || strcmp(member, "GetLocalizedName") == 0) {
++            dbus_int32_t idx = 0;
++            dbus_message_get_args(msg, NULL, DBUS_TYPE_INT32, &idx, DBUS_TYPE_INVALID);
++            const char *an = "";
++            if (idx == 0) an = "press";
++            else if (idx == 1) an = has_val ? "increment" : "focus";
++            else if (idx == 2 && has_val) an = "decrement";
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_STRING, &an, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "GetDescription") == 0 || strcmp(member, "GetKeyBinding") == 0) {
++            const char *desc = "";
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_STRING, &desc, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "DoAction") == 0) {
++            dbus_int32_t idx = 0;
++            dbus_message_get_args(msg, NULL, DBUS_TYPE_INT32, &idx, DBUS_TYPE_INVALID);
++            dbus_bool_t ok = FALSE;
++            if ((e->node.flags & UI_A11Y_FLAG_DISABLED) == 0u && a->action_cb) {
++                uint32_t act = 0u;
++                if (idx == 0) act = UI_A11Y_ACT_PRESS;
++                else if (idx == 1) act = has_val ? UI_LINUX_A11Y_ACT_INCREMENT : UI_A11Y_ACT_FOCUS;
++                else if (idx == 2 && has_val) act = UI_LINUX_A11Y_ACT_DECREMENT;
++                if (act != 0u) {
++                    a->action_cb(a->action_ctx, act, e->node.id);
++                    ok = TRUE;
++                }
++            }
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_BOOLEAN, &ok, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    if (iface && strcmp(iface, "org.a11y.atspi.Text") == 0 && e) {
++        if (strcmp(member, "GetText") == 0) {
++            const char *txt = (e->value && e->value[0]) ? e->value : entry_name_str(e);
++            DBusMessage *rep = dbus_message_new_method_return(msg);
++            dbus_message_append_args(rep, DBUS_TYPE_STRING, &txt, DBUS_TYPE_INVALID);
++            dbus_connection_send(conn, rep, NULL);
++            dbus_message_unref(rep);
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++
++    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++}
++
++static bool connect_atspi_bus(UiLinuxA11y *a) {
++    if (!a || a->bus) return a && a->bus != NULL;
+     DBusError err;
+     dbus_error_init(&err);
+-    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+-    if (dbus_error_is_set(&err)) {
+-        dbus_error_free(&err);
+-        if (conn) {
+-            dbus_connection_unref(conn);
+-            conn = NULL;
++
++    char addr[512];
++    addr[0] = '\0';
++    const char *env_addr = getenv("AT_SPI_BUS_ADDRESS");
++    if (env_addr && env_addr[0] != '\0') {
++        snprintf(addr, sizeof(addr), "%s", env_addr);
++    } else {
++        DBusConnection *sess = dbus_bus_get(DBUS_BUS_SESSION, &err);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        if (sess) {
++            dbus_connection_set_exit_on_disconnect(sess, FALSE);
++            DBusMessage *req = dbus_message_new_method_call(
++                "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress"
++            );
++            if (req) {
++                DBusMessage *rep = dbus_connection_send_with_reply_and_block(sess, req, UI_ATSPI_CALL_TIMEOUT_MS, &err);
++                dbus_message_unref(req);
++                if (dbus_error_is_set(&err)) dbus_error_free(&err);
++                if (rep) {
++                    const char *got = NULL;
++                    if (dbus_message_get_args(rep, NULL, DBUS_TYPE_STRING, &got, DBUS_TYPE_INVALID) && got && got[0]) {
++                        snprintf(addr, sizeof(addr), "%s", got);
++                    }
++                    dbus_message_unref(rep);
++                }
++            }
++            dbus_connection_unref(sess);
++        }
++    }
++
++    DBusConnection *conn = NULL;
++    bool is_private = false;
++    bool has_atspi_bus = false;
++    if (addr[0] != '\0') {
++        conn = dbus_connection_open_private(addr, &err);
++        if (dbus_error_is_set(&err)) {
++            dbus_error_free(&err);
++            if (conn) { dbus_connection_close(conn); dbus_connection_unref(conn); conn = NULL; }
++        } else if (conn) {
++            dbus_connection_set_exit_on_disconnect(conn, FALSE);
++            if (dbus_bus_register(conn, &err)) {
++                is_private = true;
++                has_atspi_bus = true;
++            } else {
++                if (dbus_error_is_set(&err)) dbus_error_free(&err);
++                dbus_connection_close(conn);
++                dbus_connection_unref(conn);
++                conn = NULL;
++            }
+         }
+     }
++
+     if (!conn) {
+-        free(a);
+-        errno = ENOSYS;
+-        return NULL;
++        conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        if (!conn) return false;
++        dbus_connection_set_exit_on_disconnect(conn, FALSE);
++        a->bus_status = 1u;
+     }
+-    dbus_connection_set_exit_on_disconnect(conn, FALSE);
++
+     a->bus = conn;
++    a->bus_private = is_private;
++    const char *uniq = dbus_bus_get_unique_name(conn);
++    snprintf(a->bus_unique, sizeof(a->bus_unique), "%s", uniq ? uniq : ":1.0");
++
++    static const DBusObjectPathVTable node_vtable = { .message_function = atspi_handle_node };
++    static const DBusObjectPathVTable cache_vtable = { .message_function = atspi_handle_cache };
++    dbus_connection_try_register_fallback(conn, "/org/a11y/atspi/accessible", &node_vtable, a, NULL);
++    dbus_connection_try_register_object_path(conn, "/org/a11y/atspi/cache", &cache_vtable, a, NULL);
++
++    if (has_atspi_bus) {
++        DBusMessage *emb = dbus_message_new_method_call(
++            "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root",
++            "org.a11y.atspi.Socket", "Embed"
++        );
++        if (emb) {
++            DBusMessageIter it;
++            dbus_message_iter_init_append(emb, &it);
++            append_obj_ref(&it, a->bus_unique, "/org/a11y/atspi/accessible/root");
++            DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, emb, UI_ATSPI_CALL_TIMEOUT_MS, &err);
++            dbus_message_unref(emb);
++            if (dbus_error_is_set(&err)) dbus_error_free(&err);
++            if (rep) {
++                DBusMessageIter rit, sub;
++                if (dbus_message_iter_init(rep, &rit) && dbus_message_iter_get_arg_type(&rit) == DBUS_TYPE_STRUCT) {
++                    const char *db = NULL, *dp = NULL;
++                    dbus_message_iter_recurse(&rit, &sub);
++                    if (dbus_message_iter_get_arg_type(&sub) == DBUS_TYPE_STRING) {
++                        dbus_message_iter_get_basic(&sub, &db);
++                        dbus_message_iter_next(&sub);
++                    }
++                    if (dbus_message_iter_get_arg_type(&sub) == DBUS_TYPE_OBJECT_PATH) {
++                        dbus_message_iter_get_basic(&sub, &dp);
++                    }
++                    if (db && db[0]) snprintf(a->desktop_bus, sizeof(a->desktop_bus), "%s", db);
++                    if (dp && dp[0]) snprintf(a->desktop_path, sizeof(a->desktop_path), "%s", dp);
++                    a->bus_status = 2u;
++                }
++                dbus_message_unref(rep);
++            }
++        }
++        if (a->bus_status < 2u) a->bus_status = 1u;
++    }
++    dbus_connection_flush(conn);
++    return true;
++}
++
++UiLinuxA11y *ui_linux_a11y_create_with_cb(const char *title, UiLinuxA11yActionCb cb, void *ctx) {
++    UiLinuxA11y *a = calloc(1u, sizeof(UiLinuxA11y));
++    if (!a) return NULL;
++    a->app_id = 1;
++    a->action_cb = cb;
++    a->action_ctx = ctx;
++    if (title && title[0] != '\0') snprintf(a->title, sizeof(a->title), "%s", title);
++    else snprintf(a->title, sizeof(a->title), "Vein");
++    a->last_probe_ns = a11y_mono_ns();
++    if (!connect_atspi_bus(a)) {
++        a->bus_status = 0u;
++    }
+     return a;
+ }
+ 
++UiLinuxA11y *ui_linux_a11y_create(const char *title) {
++    return ui_linux_a11y_create_with_cb(title, NULL, NULL);
++}
++
++void ui_linux_a11y_set_action_cb(UiLinuxA11y *a, UiLinuxA11yActionCb cb, void *ctx) {
++    if (!a) return;
++    a->action_cb = cb;
++    a->action_ctx = ctx;
++}
++
++uint32_t ui_linux_a11y_bus_status(const UiLinuxA11y *a) {
++    if (!a) return 0u;
++    return a->bus_status;
++}
++
++void ui_linux_a11y_pump(UiLinuxA11y *a) {
++    if (!a) return;
++    if (!a->bus) {
++        uint64_t now = a11y_mono_ns();
++        if (now - a->last_probe_ns < 500000000uLL) return;
++        a->last_probe_ns = now;
++        (void)connect_atspi_bus(a);
++    }
++    if (a->bus) {
++        while (dbus_connection_read_write_dispatch(a->bus, 0)) {
++            if (dbus_connection_get_dispatch_status(a->bus) != DBUS_DISPATCH_DATA_REMAINS) break;
++        }
++    }
++}
++
+ bool ui_linux_a11y_update(
+     UiLinuxA11y *a,
+     const UiA11yNode *nodes, uint64_t node_count,
+@@ -129,23 +1164,28 @@ bool ui_linux_a11y_update(
+     const uint8_t *text_bytes, uint64_t text_len,
+     uint64_t focus_id, bool focus_changed
+ ) {
+-    if (!a || !a->bus) { errno = ENOSYS; return false; }
+-    if (node_count > 0 && !nodes) return false;
+-    if (removed_count > 0 && !removed) return false;
++    if (!a) { errno = ENOSYS; return false; }
++    if (!a->bus) (void)connect_atspi_bus(a);
++    if (!a->bus) { errno = ENOSYS; return false; }
++
+     char path[96];
+     for (uint64_t i = 0; i < removed_count; i++) {
+         int32_t ix = find_entry(a, removed[i]);
+         if (ix >= 0) {
++            uint64_t pid = a->entries[ix].node.parent;
++            if (pid != 0uLL && find_entry(a, pid) < 0) pid = 0uLL;
++            format_node_path(path, sizeof(path), pid);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "ChildrenChanged", "remove", ix, 0, "", a->bus_unique);
++            free(a->entries[ix].label);
++            free(a->entries[ix].value);
+             uint32_t u = (uint32_t)ix;
+-            format_node_path(path, sizeof(path), a->entries[u].node.parent);
+-            free(a->entries[u].label);
+-            free(a->entries[u].value);
+-            a->entries[u] = a->entries[a->len - 1u];
++            if (u + 1u < a->len) {
++                memmove(&a->entries[u], &a->entries[u + 1u], (size_t)(a->len - u - 1u) * sizeof(UiLinuxA11yEntry));
++            }
+             a->len--;
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "remove", (dbus_int32_t)u, 0);
+         }
+-        if (a->focus_id == removed[i]) a->focus_id = 0uLL;
+     }
++
+     for (uint64_t i = 0; i < node_count; i++) {
+         const UiA11yNode *n = &nodes[i];
+         if (n->id == 0uLL) continue;
+@@ -165,42 +1205,40 @@ bool ui_linux_a11y_update(
+             added = true;
+         }
+         UiLinuxA11yEntry *e = &a->entries[ix];
+-        // A switch reports AT-SPI's check box role; its checked state rides the existing
+-        // StateChanged signal (the same path as focus) because this adapter has no action path.
+-        bool was_checked = !added && (e->node.flags & UI_A11Y_FLAG_CHECKED) != 0u;
+-        bool was_mixed = !added && !was_checked && e->value && strcmp(e->value, "mixed") == 0;
+-        bool is_checked = (n->flags & UI_A11Y_FLAG_CHECKED) != 0u;
++        uint32_t prev_chk = added ? UI_LINUX_A11Y_CHECK_UNSET : entry_checked_state(e);
+         free(e->label);
+         free(e->value);
+         e->node = *n;
+         e->label = dup_utf8_slice(text_bytes, text_len, n->label_at, n->label_len);
+         e->value = dup_utf8_slice(text_bytes, text_len, n->value_at, n->value_len);
+-        bool is_mixed = !is_checked && e->value && strcmp(e->value, "mixed") == 0;
++        uint32_t next_chk = entry_checked_state(e);
++
+         if (added) {
+-            format_node_path(path, sizeof(path), n->parent);
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "add", (dbus_int32_t)ix, 0);
++            uint64_t pid = n->parent;
++            if (pid != 0uLL && find_entry(a, pid) < 0) pid = 0uLL;
++            format_node_path(path, sizeof(path), pid);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "ChildrenChanged", "add", ix, 0, entry_name_str(e), a->bus_unique);
+         } else {
+             format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "PropertyChange", atspi_role_name(n->role), 0, 0);
+-        }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added || was_checked != is_checked)) {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "checked", is_checked ? 1 : 0, 0);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "PropertyChange", "accessible-name", 0, 0, entry_name_str(e), a->bus_unique);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "PropertyChange", atspi_role_name(n->role), 0, 0, entry_name_str(e), a->bus_unique);
+         }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added ? is_mixed : was_mixed != is_mixed)) {
++        if (next_chk != UI_LINUX_A11Y_CHECK_UNSET && (added || prev_chk != next_chk)) {
+             format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "indeterminate", is_mixed ? 1 : 0, 0);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "StateChanged", "checked", next_chk == UI_LINUX_A11Y_CHECK_ON ? 1 : 0, 0, "", a->bus_unique);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "StateChanged", "indeterminate", next_chk == UI_LINUX_A11Y_CHECK_MIXED ? 1 : 0, 0, "", a->bus_unique);
+         }
+     }
++
+     if (focus_changed && a->focus_id != focus_id) {
+         if (a->focus_id != 0uLL) {
+             format_node_path(path, sizeof(path), a->focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 0, 0);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "StateChanged", "focused", 0, 0, "", a->bus_unique);
+         }
+         a->focus_id = focus_id;
+         if (focus_id != 0uLL) {
+             format_node_path(path, sizeof(path), focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 1, 0);
++            (void)emit_atspi_signal_str(a->bus, path, "org.a11y.atspi.Event.Object", "StateChanged", "focused", 1, 0, "", a->bus_unique);
+         }
+     }
+     dbus_connection_flush(a->bus);
+@@ -208,10 +1246,9 @@ bool ui_linux_a11y_update(
+ }
+ 
+ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+-    if (!a || !a->bus || !text || text_len == 0u) {
+-        if (!a || !a->bus) errno = ENOSYS;
+-        return false;
+-    }
++    if (!a || !text || text_len == 0u) { errno = ENOSYS; return false; }
++    if (!a->bus) (void)connect_atspi_bus(a);
++    if (!a->bus) { errno = ENOSYS; return false; }
+     size_t max_len = text_len > 4096uLL ? 4096u : (size_t)text_len;
+     const uint8_t *nul = memchr(text, 0, max_len);
+     if (nul) max_len = (size_t)(nul - text);
+@@ -219,7 +1256,10 @@ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_l
+     if (clamped == 0u) return false;
+     char *msg = dup_utf8_slice(text, (uint64_t)clamped, 0u, (uint32_t)clamped);
+     if (!msg) return false;
+-    bool sent = emit_atspi_signal(a->bus, "/org/a11y/atspi/accessible/root", "Announcement", msg, polite ? 1 : 2, 0);
++    bool sent = emit_atspi_signal_str(
++        a->bus, "/org/a11y/atspi/accessible/root", "org.a11y.atspi.Event.Object",
++        "Announcement", msg, polite ? 1 : 2, 0, msg, a->bus_unique
++    );
+     if (sent) dbus_connection_flush(a->bus);
+     free(msg);
+     return sent;
+@@ -232,37 +1272,514 @@ void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+         free(a->entries[i].value);
+     }
+     free(a->entries);
+-    if (a->bus) dbus_connection_unref(a->bus);
++    if (a->bus) {
++        if (a->bus_private) dbus_connection_close(a->bus);
++        dbus_connection_unref(a->bus);
++    }
+     free(a);
+ }
+ 
+-#else
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    (void)title;
+-    errno = ENOSYS;
+-    return NULL;
++// ---------- D-Bus IME client: Fcitx5 (org.fcitx.Fcitx5) & IBus (org.freedesktop.IBus) ----------
++
++struct UiLinuxImeBus {
++    uint32_t            kind;
++    DBusConnection     *conn;
++    bool                conn_private;
++    char                bus_name[128];
++    char                ic_path[256];
++    char                ic_iface[128];
++    UiLinuxImePreeditCb preedit_cb;
++    UiLinuxImeCommitCb  commit_cb;
++    void               *cb_ctx;
++    int32_t             last_cx;
++    int32_t             last_cy;
++    int32_t             last_cw;
++    int32_t             last_ch;
++    bool                focused;
++};
++
++static uint32_t map_ui_mods_to_ime(uint32_t mods, bool is_release) {
++    uint32_t m = 0u;
++    if (mods & UI_MOD_SHIFT) m |= (1u << 0);
++    if (mods & UI_MOD_CTRL)  m |= (1u << 2);
++    if (mods & UI_MOD_OPT)   m |= (1u << 3);
++    if (mods & UI_MOD_CMD) m |= (1u << 6);
++    if (is_release)          m |= (1u << 30);
++    return m;
++}
++
++static DBusHandlerResult ime_bus_filter(DBusConnection *conn, DBusMessage *msg, void *ctx) {
++    (void)conn;
++    UiLinuxImeBus *im = (UiLinuxImeBus *)ctx;
++    if (!im || dbus_message_get_type(msg) != DBUS_MESSAGE_TYPE_SIGNAL) {
++        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    }
++    const char *path = dbus_message_get_path(msg);
++    if (!path || strcmp(path, im->ic_path) != 0) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++    const char *member = dbus_message_get_member(msg);
++    if (!member) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++
++    if (im->kind == UI_LINUX_IME_FCITX5) {
++        if (strcmp(member, "CommitString") == 0) {
++            const char *s = NULL;
++            if (dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &s, DBUS_TYPE_INVALID) && s && im->commit_cb) {
++                im->commit_cb(im->cb_ctx, s, (uint32_t)strlen(s));
++            }
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "UpdateFormattedPreedit") == 0) {
++            DBusMessageIter it, arr;
++            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
++                char buf[UI_IME_BUF_CAP];
++                size_t len = 0u;
++                dbus_message_iter_recurse(&it, &arr);
++                while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRUCT) {
++                    DBusMessageIter st;
++                    dbus_message_iter_recurse(&arr, &st);
++                    const char *seg = NULL;
++                    if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_STRING) {
++                        dbus_message_iter_get_basic(&st, &seg);
++                        if (seg) {
++                            size_t sl = strlen(seg);
++                            size_t room = (sizeof(buf) - 1u) - len;
++                            size_t take = sl < room ? sl : room;
++                            memcpy(buf + len, seg, take);
++                            len += take;
++                        }
++                    }
++                    dbus_message_iter_next(&arr);
++                }
++                dbus_int32_t cursor = (dbus_int32_t)len;
++                dbus_message_iter_next(&it);
++                if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32) {
++                    dbus_message_iter_get_basic(&it, &cursor);
++                }
++                if (im->preedit_cb) {
++                    im->preedit_cb(im->cb_ctx, buf, (uint32_t)len, cursor, cursor);
++                }
++            }
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    } else if (im->kind == UI_LINUX_IME_IBUS) {
++        if (strcmp(member, "CommitText") == 0) {
++            DBusMessageIter it, vr;
++            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
++                dbus_message_iter_recurse(&it, &vr);
++                if (dbus_message_iter_get_arg_type(&vr) == DBUS_TYPE_STRUCT) {
++                    DBusMessageIter st;
++                    const char *tag = NULL, *txt = NULL;
++                    dbus_message_iter_recurse(&vr, &st);
++                    dbus_message_iter_next(&st);
++                    if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_VARIANT) {
++                        DBusMessageIter sv;
++                        dbus_message_iter_recurse(&st, &sv);
++                        (void)sv;
++                    }
++                    dbus_message_iter_next(&st);
++                    if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_STRING) {
++                        dbus_message_iter_get_basic(&st, &txt);
++                    }
++                    (void)tag;
++                    if (txt && im->commit_cb) im->commit_cb(im->cb_ctx, txt, (uint32_t)strlen(txt));
++                }
++            }
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++        if (strcmp(member, "UpdatePreeditText") == 0 || strcmp(member, "HidePreeditText") == 0) {
++            if (strcmp(member, "HidePreeditText") == 0) {
++                if (im->preedit_cb) im->preedit_cb(im->cb_ctx, "", 0u, 0, 0);
++                return DBUS_HANDLER_RESULT_HANDLED;
++            }
++            DBusMessageIter it, vr;
++            const char *txt = "";
++            dbus_uint32_t cpos = 0u;
++            dbus_bool_t vis = TRUE;
++            if (dbus_message_iter_init(msg, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
++                dbus_message_iter_recurse(&it, &vr);
++                if (dbus_message_iter_get_arg_type(&vr) == DBUS_TYPE_STRUCT) {
++                    DBusMessageIter st;
++                    dbus_message_iter_recurse(&vr, &st);
++                    dbus_message_iter_next(&st);
++                    dbus_message_iter_next(&st);
++                    if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_STRING) {
++                        dbus_message_iter_get_basic(&st, &txt);
++                    }
++                }
++                dbus_message_iter_next(&it);
++                if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_UINT32) dbus_message_iter_get_basic(&it, &cpos);
++                dbus_message_iter_next(&it);
++                if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_BOOLEAN) dbus_message_iter_get_basic(&it, &vis);
++            }
++            if (im->preedit_cb) {
++                if (!vis) im->preedit_cb(im->cb_ctx, "", 0u, 0, 0);
++                else im->preedit_cb(im->cb_ctx, txt ? txt : "", txt ? (uint32_t)strlen(txt) : 0u, (int32_t)cpos, (int32_t)cpos);
++            }
++            return DBUS_HANDLER_RESULT_HANDLED;
++        }
++    }
++    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
++}
++
++static bool try_connect_fcitx5(UiLinuxImeBus *im) {
++    DBusError err;
++    dbus_error_init(&err);
++    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
++    if (dbus_error_is_set(&err)) dbus_error_free(&err);
++    if (!conn) return false;
++    dbus_connection_set_exit_on_disconnect(conn, FALSE);
++    if (!dbus_bus_name_has_owner(conn, "org.fcitx.Fcitx5", &err)) {
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        dbus_connection_unref(conn);
++        return false;
++    }
++    DBusMessage *req = dbus_message_new_method_call(
++        "org.fcitx.Fcitx5", "/org/freedesktop/portal/inputmethod",
++        "org.fcitx.Fcitx.InputMethod1", "CreateInputContext"
++    );
++    if (!req) { dbus_connection_unref(conn); return false; }
++    DBusMessageIter it, arr, kv;
++    dbus_message_iter_init_append(req, &it);
++    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(ss)", &arr);
++    const char *k = "program", *v = "vein";
++    dbus_message_iter_open_container(&arr, DBUS_TYPE_STRUCT, NULL, &kv);
++    dbus_message_iter_append_basic(&kv, DBUS_TYPE_STRING, &k);
++    dbus_message_iter_append_basic(&kv, DBUS_TYPE_STRING, &v);
++    dbus_message_iter_close_container(&arr, &kv);
++    dbus_message_iter_close_container(&it, &arr);
++
++    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, req, UI_IME_CALL_TIMEOUT_MS, &err);
++    dbus_message_unref(req);
++    if (dbus_error_is_set(&err)) dbus_error_free(&err);
++    if (!rep) { dbus_connection_unref(conn); return false; }
++
++    const char *ic = NULL;
++    if (!dbus_message_get_args(rep, NULL, DBUS_TYPE_OBJECT_PATH, &ic, DBUS_TYPE_INVALID) || !ic || !ic[0]) {
++        dbus_message_unref(rep);
++        dbus_connection_unref(conn);
++        return false;
++    }
++    snprintf(im->ic_path, sizeof(im->ic_path), "%s", ic);
++    dbus_message_unref(rep);
++
++    im->kind = UI_LINUX_IME_FCITX5;
++    im->conn = conn;
++    im->conn_private = false;
++    snprintf(im->bus_name, sizeof(im->bus_name), "org.fcitx.Fcitx5");
++    snprintf(im->ic_iface, sizeof(im->ic_iface), "org.fcitx.Fcitx.InputContext1");
++
++    dbus_bus_add_match(conn, "type='signal',interface='org.fcitx.Fcitx.InputContext1'", NULL);
++    dbus_connection_add_filter(conn, ime_bus_filter, im, NULL);
++
++    // Enable UTF-8 surrounding/preedit capability (bit 1 = Preedit, bit 4 = FormattedPreedit).
++    dbus_uint64_t cap = (1uLL << 1) | (1uLL << 4);
++    DBusMessage *sc = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, "SetCapability");
++    if (sc) {
++        dbus_message_append_args(sc, DBUS_TYPE_UINT64, &cap, DBUS_TYPE_INVALID);
++        dbus_connection_send(conn, sc, NULL);
++        dbus_message_unref(sc);
++        dbus_connection_flush(conn);
++    }
++    return true;
++}
++
++static bool read_ibus_address(char *out, size_t cap) {
++    const char *env = getenv("IBUS_ADDRESS");
++    if (env && env[0] != '\0') {
++        snprintf(out, cap, "%s", env);
++        return true;
++    }
++    FILE *fp = popen("ibus address 2>/dev/null", "r");
++    if (!fp) return false;
++    bool ok = false;
++    if (fgets(out, (int)cap, fp)) {
++        size_t n = strlen(out);
++        while (n > 0u && (out[n - 1u] == '\n' || out[n - 1u] == '\r')) out[--n] = '\0';
++        ok = n > 0u && strstr(out, "unix:") != NULL;
++    }
++    pclose(fp);
++    return ok;
++}
++
++static bool try_connect_ibus(UiLinuxImeBus *im) {
++    char addr[512];
++    if (!read_ibus_address(addr, sizeof(addr))) return false;
++    DBusError err;
++    dbus_error_init(&err);
++    DBusConnection *conn = dbus_connection_open_private(addr, &err);
++    if (dbus_error_is_set(&err)) dbus_error_free(&err);
++    if (!conn) return false;
++    dbus_connection_set_exit_on_disconnect(conn, FALSE);
++    if (!dbus_bus_register(conn, &err)) {
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        dbus_connection_close(conn);
++        dbus_connection_unref(conn);
++        return false;
++    }
++    DBusMessage *req = dbus_message_new_method_call(
++        "org.freedesktop.IBus", "/org/freedesktop/IBus",
++        "org.freedesktop.IBus", "CreateInputContext"
++    );
++    if (!req) { dbus_connection_close(conn); dbus_connection_unref(conn); return false; }
++    const char *app = "vein";
++    dbus_message_append_args(req, DBUS_TYPE_STRING, &app, DBUS_TYPE_INVALID);
++    DBusMessage *rep = dbus_connection_send_with_reply_and_block(conn, req, UI_IME_CALL_TIMEOUT_MS, &err);
++    dbus_message_unref(req);
++    if (dbus_error_is_set(&err)) dbus_error_free(&err);
++    if (!rep) { dbus_connection_close(conn); dbus_connection_unref(conn); return false; }
++
++    const char *ic = NULL;
++    if (!dbus_message_get_args(rep, NULL, DBUS_TYPE_OBJECT_PATH, &ic, DBUS_TYPE_INVALID) || !ic || !ic[0]) {
++        dbus_message_unref(rep);
++        dbus_connection_close(conn);
++        dbus_connection_unref(conn);
++        return false;
++    }
++    snprintf(im->ic_path, sizeof(im->ic_path), "%s", ic);
++    dbus_message_unref(rep);
++
++    im->kind = UI_LINUX_IME_IBUS;
++    im->conn = conn;
++    im->conn_private = true;
++    snprintf(im->bus_name, sizeof(im->bus_name), "org.freedesktop.IBus");
++    snprintf(im->ic_iface, sizeof(im->ic_iface), "org.freedesktop.IBus.InputContext");
++
++    dbus_bus_add_match(conn, "type='signal',interface='org.freedesktop.IBus.InputContext'", NULL);
++    dbus_connection_add_filter(conn, ime_bus_filter, im, NULL);
++
++    dbus_uint32_t cap = 0x1u | 0x8u; // PREEDIT_TEXT | FOCUS
++    DBusMessage *sc = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, "SetCapabilities");
++    if (sc) {
++        dbus_message_append_args(sc, DBUS_TYPE_UINT32, &cap, DBUS_TYPE_INVALID);
++        dbus_connection_send(conn, sc, NULL);
++        dbus_message_unref(sc);
++        dbus_connection_flush(conn);
++    }
++    return true;
+ }
+ 
++UiLinuxImeBus *ui_linux_ime_bus_create(UiLinuxImePreeditCb pre_cb, UiLinuxImeCommitCb com_cb, void *ctx) {
++    UiLinuxImeBus *im = calloc(1u, sizeof(UiLinuxImeBus));
++    if (!im) return NULL;
++    im->preedit_cb = pre_cb;
++    im->commit_cb = com_cb;
++    im->cb_ctx = ctx;
++
++    const char *prefer = getenv("VEIN_IME_DAEMON");
++    bool ok = false;
++    if (prefer && strcmp(prefer, "ibus") == 0) {
++        ok = try_connect_ibus(im) || try_connect_fcitx5(im);
++    } else if (prefer && strcmp(prefer, "fcitx5") == 0) {
++        ok = try_connect_fcitx5(im) || try_connect_ibus(im);
++    } else {
++        ok = try_connect_fcitx5(im) || try_connect_ibus(im);
++    }
++    if (!ok) {
++        free(im);
++        return NULL;
++    }
++    return im;
++}
++
++uint32_t ui_linux_ime_bus_daemon_kind(const UiLinuxImeBus *im) {
++    return im ? im->kind : UI_LINUX_IME_NONE;
++}
++
++void ui_linux_ime_bus_focus(UiLinuxImeBus *im, bool focused) {
++    if (!im || !im->conn || im->focused == focused) return;
++    im->focused = focused;
++    DBusMessage *m = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, focused ? "FocusIn" : "FocusOut");
++    if (m) {
++        dbus_connection_send(im->conn, m, NULL);
++        dbus_message_unref(m);
++        dbus_connection_flush(im->conn);
++    }
++}
++
++void ui_linux_ime_bus_set_cursor(UiLinuxImeBus *im, int32_t x, int32_t y, int32_t w, int32_t h) {
++    if (!im || !im->conn) return;
++    im->last_cx = x;
++    im->last_cy = y;
++    im->last_cw = w;
++    im->last_ch = h;
++    const char *meth = (im->kind == UI_LINUX_IME_FCITX5) ? "SetCursorRect" : "SetCursorLocation";
++    DBusMessage *m = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, meth);
++    if (m) {
++        dbus_int32_t dx = x, dy = y, dw = w, dh = h;
++        dbus_message_append_args(
++            m,
++            DBUS_TYPE_INT32, &dx,
++            DBUS_TYPE_INT32, &dy,
++            DBUS_TYPE_INT32, &dw,
++            DBUS_TYPE_INT32, &dh,
++            DBUS_TYPE_INVALID
++        );
++        dbus_connection_send(im->conn, m, NULL);
++        dbus_message_unref(m);
++        dbus_connection_flush(im->conn);
++    }
++}
++
++bool ui_linux_ime_bus_set_engine(UiLinuxImeBus *im, const char *name) {
++    if (!im || !im->conn || !name || !name[0]) return false;
++    DBusError err;
++    dbus_error_init(&err);
++    if (im->kind == UI_LINUX_IME_IBUS) {
++        if (!im->focused) ui_linux_ime_bus_focus(im, true);
++        DBusMessage *m = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, "SetEngine");
++        if (m) {
++            dbus_message_append_args(m, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
++            DBusMessage *rep = dbus_connection_send_with_reply_and_block(im->conn, m, UI_IME_CALL_TIMEOUT_MS, &err);
++            dbus_message_unref(m);
++            if (dbus_error_is_set(&err)) dbus_error_free(&err);
++            if (rep) {
++                dbus_message_unref(rep);
++                return true;
++            }
++        }
++        DBusMessage *mg = dbus_message_new_method_call(im->bus_name, "/org/freedesktop/IBus", "org.freedesktop.IBus", "SetGlobalEngine");
++        if (!mg) return false;
++        dbus_message_append_args(mg, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
++        DBusMessage *rep2 = dbus_connection_send_with_reply_and_block(im->conn, mg, UI_IME_CALL_TIMEOUT_MS, &err);
++        dbus_message_unref(mg);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        if (!rep2) return false;
++        dbus_message_unref(rep2);
++        return true;
++    }
++    if (im->kind == UI_LINUX_IME_FCITX5) {
++        DBusMessage *m = dbus_message_new_method_call(
++            "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1", "SetCurrentIM"
++        );
++        if (!m) return false;
++        dbus_message_append_args(m, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
++        DBusMessage *rep = dbus_connection_send_with_reply_and_block(im->conn, m, UI_IME_CALL_TIMEOUT_MS, &err);
++        dbus_message_unref(m);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        if (!rep) return false;
++        dbus_message_unref(rep);
++        return true;
++    }
++    return false;
++}
++
++bool ui_linux_ime_bus_process_key(
++    UiLinuxImeBus *im, uint32_t keysym, uint32_t keycode, uint32_t state_mods, bool is_release
++) {
++    if (!im || !im->conn) return false;
++    if (!im->focused) ui_linux_ime_bus_focus(im, true);
++    uint32_t ime_mods = map_ui_mods_to_ime(state_mods, is_release);
++    DBusError err;
++    dbus_error_init(&err);
++
++    if (im->kind == UI_LINUX_IME_FCITX5) {
++        DBusMessage *m = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, "ProcessKeyEvent");
++        if (!m) return false;
++        dbus_uint32_t kv = keysym, kc = keycode, st = ime_mods, tm = 0u;
++        dbus_bool_t rel = is_release ? TRUE : FALSE;
++        dbus_message_append_args(
++            m,
++            DBUS_TYPE_UINT32, &kv,
++            DBUS_TYPE_UINT32, &kc,
++            DBUS_TYPE_UINT32, &st,
++            DBUS_TYPE_BOOLEAN, &rel,
++            DBUS_TYPE_UINT32, &tm,
++            DBUS_TYPE_INVALID
++        );
++        DBusMessage *rep = dbus_connection_send_with_reply_and_block(im->conn, m, UI_IME_CALL_TIMEOUT_MS, &err);
++        dbus_message_unref(m);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        bool handled = false;
++        if (rep) {
++            dbus_bool_t ret = FALSE;
++            if (dbus_message_get_args(rep, NULL, DBUS_TYPE_BOOLEAN, &ret, DBUS_TYPE_INVALID)) {
++                handled = ret != FALSE;
++            }
++            dbus_message_unref(rep);
++        }
++        ui_linux_ime_bus_pump(im);
++        return handled;
++    }
++
++    if (im->kind == UI_LINUX_IME_IBUS) {
++        DBusMessage *m = dbus_message_new_method_call(im->bus_name, im->ic_path, im->ic_iface, "ProcessKeyEvent");
++        if (!m) return false;
++        dbus_uint32_t kv = keysym, kc = keycode, st = ime_mods;
++        dbus_message_append_args(
++            m,
++            DBUS_TYPE_UINT32, &kv,
++            DBUS_TYPE_UINT32, &kc,
++            DBUS_TYPE_UINT32, &st,
++            DBUS_TYPE_INVALID
++        );
++        DBusMessage *rep = dbus_connection_send_with_reply_and_block(im->conn, m, UI_IME_CALL_TIMEOUT_MS, &err);
++        dbus_message_unref(m);
++        if (dbus_error_is_set(&err)) dbus_error_free(&err);
++        bool handled = false;
++        if (rep) {
++            dbus_bool_t ret = FALSE;
++            if (dbus_message_get_args(rep, NULL, DBUS_TYPE_BOOLEAN, &ret, DBUS_TYPE_INVALID)) {
++                handled = ret != FALSE;
++            }
++            dbus_message_unref(rep);
++        }
++        ui_linux_ime_bus_pump(im);
++        return handled;
++    }
++    return false;
++}
++
++void ui_linux_ime_bus_pump(UiLinuxImeBus *im) {
++    if (!im || !im->conn) return;
++    while (dbus_connection_read_write_dispatch(im->conn, 0)) {
++        if (dbus_connection_get_dispatch_status(im->conn) != DBUS_DISPATCH_DATA_REMAINS) break;
++    }
++}
++
++void ui_linux_ime_bus_destroy(UiLinuxImeBus *im) {
++    if (!im) return;
++    if (im->conn) {
++        dbus_connection_remove_filter(im->conn, ime_bus_filter, im);
++        if (im->conn_private) dbus_connection_close(im->conn);
++        dbus_connection_unref(im->conn);
++    }
++    free(im);
++}
++
++#else
++
++UiLinuxA11y *ui_linux_a11y_create(const char *title) { (void)title; errno = ENOSYS; return NULL; }
++UiLinuxA11y *ui_linux_a11y_create_with_cb(const char *title, UiLinuxA11yActionCb cb, void *ctx) {
++    (void)title; (void)cb; (void)ctx; errno = ENOSYS; return NULL;
++}
++void ui_linux_a11y_set_action_cb(UiLinuxA11y *a, UiLinuxA11yActionCb cb, void *ctx) { (void)a; (void)cb; (void)ctx; }
++uint32_t ui_linux_a11y_bus_status(const UiLinuxA11y *a) { (void)a; return 0u; }
++void ui_linux_a11y_pump(UiLinuxA11y *a) { (void)a; }
+ bool ui_linux_a11y_update(
+-    UiLinuxA11y *a,
+-    const UiA11yNode *nodes, uint64_t node_count,
++    UiLinuxA11y *a, const UiA11yNode *nodes, uint64_t node_count,
+     const uint64_t *removed, uint64_t removed_count,
+-    const uint8_t *text_bytes, uint64_t text_len,
+-    uint64_t focus_id, bool focus_changed
++    const uint8_t *text_bytes, uint64_t text_len, uint64_t focus_id, bool focus_changed
+ ) {
+     (void)a; (void)nodes; (void)node_count; (void)removed; (void)removed_count;
+-    (void)text_bytes; (void)text_len; (void)focus_id; (void)focus_changed;
+-    errno = ENOSYS;
+-    return false;
++    (void)text_bytes; (void)text_len; (void)focus_id; (void)focus_changed; errno = ENOSYS; return false;
+ }
+-
+ bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+-    (void)a; (void)text; (void)text_len; (void)polite;
+-    errno = ENOSYS;
+-    return false;
++    (void)a; (void)text; (void)text_len; (void)polite; errno = ENOSYS; return false;
+ }
++void ui_linux_a11y_destroy(UiLinuxA11y *a) { (void)a; }
+ 
+-void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+-    (void)a;
++UiLinuxImeBus *ui_linux_ime_bus_create(UiLinuxImePreeditCb pre_cb, UiLinuxImeCommitCb com_cb, void *ctx) {
++    (void)pre_cb; (void)com_cb; (void)ctx; return NULL;
++}
++uint32_t ui_linux_ime_bus_daemon_kind(const UiLinuxImeBus *im) { (void)im; return 0u; }
++void ui_linux_ime_bus_focus(UiLinuxImeBus *im, bool focused) { (void)im; (void)focused; }
++void ui_linux_ime_bus_set_cursor(UiLinuxImeBus *im, int32_t x, int32_t y, int32_t w, int32_t h) {
++    (void)im; (void)x; (void)y; (void)w; (void)h;
+ }
++bool ui_linux_ime_bus_set_engine(UiLinuxImeBus *im, const char *name) { (void)im; (void)name; return false; }
++bool ui_linux_ime_bus_process_key(UiLinuxImeBus *im, uint32_t keysym, uint32_t keycode, uint32_t state_mods, bool is_release) {
++    (void)im; (void)keysym; (void)keycode; (void)state_mods; (void)is_release; return false;
++}
++void ui_linux_ime_bus_pump(UiLinuxImeBus *im) { (void)im; }
++void ui_linux_ime_bus_destroy(UiLinuxImeBus *im) { (void)im; }
++
+ #endif
+diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
+index 6f2f585..0746f98 100644
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -23,7 +23,7 @@ UI_LINUX_DEP_LIB("xcb-randr");
+ #  define UI_LINUX_HAS_XRANDR 0
+ #endif
+ #ifndef UI_LINUX_A11Y_ENABLED
+-#define UI_LINUX_A11Y_ENABLED 0
++#define UI_LINUX_A11Y_ENABLED 1
+ #endif
+ #include "../ui_clips.h"
+ #include "../ui_host_table.h"
+@@ -59,6 +59,7 @@ static LinuxShell *g_linux_shell_at[UI_MAX_WINDOWS];
+ static bool g_linux_resize_synthetic[UI_MAX_WINDOWS];
+ #if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+ static pthread_mutex_t g_linux_a11y_mu = PTHREAD_MUTEX_INITIALIZER;
++static void linux_a11y_action_cb(void *ctx, uint32_t action, uint64_t node_id);
+ #endif
+ 
+ static uint32_t linux_host_slot(uint64_t host) {
+@@ -369,10 +370,152 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
+ }
+ 
+ // Keyboard focus reaching or leaving the window, sent once per change as the Mac's key-window events.
++typedef struct LinuxImeSlot {
++    const LinuxShell *owner;
++    UiLinuxImeBus    *bus;
++    UiImeCursor       cursor_last;
++    bool              probed;
++} LinuxImeSlot;
++
++static pthread_mutex_t g_linux_ime_mu = PTHREAD_MUTEX_INITIALIZER;
++static LinuxImeSlot    g_linux_ime[UI_MAX_WINDOWS];
++
++static LinuxImeSlot *linux_ime_slot_locked(const LinuxShell *s, bool create) {
++    if (!s) return NULL;
++    LinuxImeSlot *free_slot = NULL;
++    for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
++        if (g_linux_ime[i].owner == s) return &g_linux_ime[i];
++        if (!free_slot && g_linux_ime[i].owner == NULL) free_slot = &g_linux_ime[i];
++    }
++    if (create && free_slot) {
++        memset(free_slot, 0, sizeof(*free_slot));
++        free_slot->owner = s;
++        return free_slot;
++    }
++    return NULL;
++}
++
++static void linux_ime_on_preedit(void *ctx, const char *utf8, uint32_t len, int32_t cb, int32_t ce) {
++    LinuxShell *s = (LinuxShell *)ctx;
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
++    uint64_t ts = mono_ns();
++    pthread_mutex_lock(&s->mu);
++#if UI_LINUX_HAS_TEXT_INPUT
++    size_t n = utf8 ? ui_utf8_clamp((const uint8_t *)utf8, (size_t)len, UI_IME_BUF_CAP - 1u) : 0u;
++    if (n > 0u) memcpy(s->ime_preedit, utf8, n);
++    s->ime_preedit[n] = '\0';
++    s->ime_preedit_len = (uint32_t)n;
++    int32_t c0 = cb < 0 ? 0 : (cb > (int32_t)n ? (int32_t)n : cb);
++    int32_t c1 = ce < c0 ? c0 : (ce > (int32_t)n ? (int32_t)n : ce);
++    (void)push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = (uint32_t)n, .a = c0, .b = c1, .t_ns = ts });
++#else
++    (void)utf8; (void)len; (void)cb; (void)ce; (void)ts;
++#endif
++    pthread_mutex_unlock(&s->mu);
++    signal_wake(s);
++}
++
++static void linux_ime_on_commit(void *ctx, const char *utf8, uint32_t len) {
++    LinuxShell *s = (LinuxShell *)ctx;
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire) || !utf8 || len == 0u) return;
++    uint64_t ts = mono_ns();
++    pthread_mutex_lock(&s->mu);
++#if UI_LINUX_HAS_TEXT_INPUT
++    bool had_preedit = s->ime_preedit_len > 0u;
++    if (had_preedit) {
++        s->ime_preedit_len = 0u;
++        s->ime_preedit[0] = '\0';
++        (void)push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
++    }
++    ui_linux_ime_queue_commit_locked(s, (const uint8_t *)utf8, len, had_preedit, ts);
++#else
++    (void)ts;
++#endif
++    pthread_mutex_unlock(&s->mu);
++    signal_wake(s);
++}
++
++static UiLinuxImeBus *linux_ime_ensure(LinuxShell *s, bool force_reprobe) {
++    if (!s || !ui_linux_ime_bus_create) return NULL;
++    pthread_mutex_lock(&g_linux_ime_mu);
++    LinuxImeSlot *slot = linux_ime_slot_locked(s, true);
++    if (!slot) {
++        pthread_mutex_unlock(&g_linux_ime_mu);
++        return NULL;
++    }
++    bool created = false;
++    if (!slot->bus && (!slot->probed || force_reprobe)) {
++        slot->probed = true;
++        slot->bus = ui_linux_ime_bus_create(linux_ime_on_preedit, linux_ime_on_commit, s);
++        created = slot->bus != NULL;
++    }
++    UiLinuxImeBus *bus = slot->bus;
++    pthread_mutex_unlock(&g_linux_ime_mu);
++    if (created && s->focused && ui_linux_ime_bus_focus) {
++        ui_linux_ime_bus_focus(bus, true);
++    }
++    return bus;
++}
++
++static void linux_ime_release(const LinuxShell *s) {
++    if (!s) return;
++    UiLinuxImeBus *bus = NULL;
++    pthread_mutex_lock(&g_linux_ime_mu);
++    for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
++        if (g_linux_ime[i].owner == s) {
++            bus = g_linux_ime[i].bus;
++            memset(&g_linux_ime[i], 0, sizeof(g_linux_ime[i]));
++            break;
++        }
++    }
++    pthread_mutex_unlock(&g_linux_ime_mu);
++    if (bus && ui_linux_ime_bus_destroy) ui_linux_ime_bus_destroy(bus);
++}
++
++static void linux_ime_pump_shell(LinuxShell *s) {
++    if (!s || !ui_linux_ime_bus_pump) return;
++    pthread_mutex_lock(&g_linux_ime_mu);
++    LinuxImeSlot *slot = linux_ime_slot_locked(s, false);
++    UiLinuxImeBus *bus = slot ? slot->bus : NULL;
++    pthread_mutex_unlock(&g_linux_ime_mu);
++    if (bus) ui_linux_ime_bus_pump(bus);
++}
++
++UI_LINUX_INTERNAL bool ui_linux_ime_process_key_shell(
++    LinuxShell *s, uint32_t keysym, uint32_t keycode, uint32_t state_mods, bool is_release
++) {
++    if (!s || s->no_key || !ui_linux_ime_bus_process_key) return false;
++    UiLinuxImeBus *bus = linux_ime_ensure(s, false);
++    if (!bus) return false;
++    return ui_linux_ime_bus_process_key(bus, keysym, keycode, state_mods, is_release);
++}
++
++#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++static void linux_a11y_action_cb(void *ctx, uint32_t action, uint64_t node_id) {
++    LinuxShell *s = (LinuxShell *)ctx;
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
++    push(s, (HostEvent){
++        .kind = UI_EV_A11Y_ACTION,
++        .mods = action,
++        .a = (int32_t)(uint32_t)(node_id & 0xFFFFFFFFuLL),
++        .b = (int32_t)(uint32_t)(node_id >> 32u),
++        .t_ns = mono_ns(),
++    });
++    signal_wake(s);
++}
++#endif
++
+ UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
+     compose_reset(s);
+     if (s->focused == on) return;
+     s->focused = on;
++    if (ui_linux_ime_bus_focus) {
++        pthread_mutex_lock(&g_linux_ime_mu);
++        LinuxImeSlot *slot = linux_ime_slot_locked(s, false);
++        UiLinuxImeBus *bus = slot ? slot->bus : NULL;
++        pthread_mutex_unlock(&g_linux_ime_mu);
++        if (bus) ui_linux_ime_bus_focus(bus, on);
++    }
+     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
+ }
+ 
+@@ -1247,6 +1390,15 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+         push(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
+     }
++    linux_ime_pump_shell(s);
++#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++    if (ui_linux_a11y_pump) {
++        pthread_mutex_lock(&g_linux_a11y_mu);
++        UiLinuxA11y *ax = s->a11y;
++        pthread_mutex_unlock(&g_linux_a11y_mu);
++        if (ax) ui_linux_a11y_pump(ax);
++    }
++#endif
+     return drain_events(s, host, ev_buf, ev_cap);
+ }
+ 
+@@ -1926,6 +2078,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
+     ui_gpu_destroy(s->gpu);
+     teardown_wayland(s);
+     teardown_x11(s);
++    linux_ime_release(s);
+     compose_close(s);
+     if (s->xkb_ctx) xkb_context_unref(s->xkb_ctx);
+     if (s->wake_fds[0] >= 0) close(s->wake_fds[0]);
+@@ -2382,9 +2535,14 @@ uint64_t blood_ui_a11y_update(
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    if (!s->a11y) {
++        s->a11y = ui_linux_a11y_create_with_cb ? ui_linux_a11y_create_with_cb(s->title, linux_a11y_action_cb, s)
++                                               : (ui_linux_a11y_create ? ui_linux_a11y_create(s->title) : NULL);
++    } else if (ui_linux_a11y_set_action_cb) {
++        ui_linux_a11y_set_action_cb(s->a11y, linux_a11y_action_cb, s);
++    }
+     uint64_t ok = 0u;
+-    if (s->a11y) {
++    if (s->a11y && ui_linux_a11y_update) {
+         ok = ui_linux_a11y_update(
+             s->a11y, nodes, node_count, removed, removed_count, text_bytes, text_len,
+             focus_id, focus_changed != 0uLL
+@@ -2405,9 +2563,12 @@ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t tex
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !text || text_len == 0u) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    if (!s->a11y) {
++        s->a11y = ui_linux_a11y_create_with_cb ? ui_linux_a11y_create_with_cb(s->title, linux_a11y_action_cb, s)
++                                               : (ui_linux_a11y_create ? ui_linux_a11y_create(s->title) : NULL);
++    }
+     uint64_t ok = 0u;
+-    if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
++    if (s->a11y && ui_linux_a11y_announce) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+     return ok;
+ #endif
+@@ -2429,8 +2590,22 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+         s->ime_preedit[0] = '\0';
+         pthread_mutex_unlock(&s->mu);
+     }
+-    if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
+-    return 0u;
++    pthread_mutex_lock(&g_linux_ime_mu);
++    LinuxImeSlot *slot = linux_ime_slot_locked(s, true);
++    if (slot) slot->cursor_last = next;
++    UiLinuxImeBus *bus = slot ? slot->bus : NULL;
++    pthread_mutex_unlock(&g_linux_ime_mu);
++    if (!bus && next.active != 0u) bus = linux_ime_ensure(s, false);
++    if (bus && ui_linux_ime_bus_set_cursor) {
++        float sc = ui_scale_of(s);
++        int32_t ix = isfinite(next.x) ? (int32_t)lroundf(next.x * sc) : 0;
++        int32_t iy = isfinite(next.y) ? (int32_t)lroundf(next.y * sc) : 0;
++        int32_t iw = (isfinite(next.w) && next.w > 0.0f) ? (int32_t)lroundf(next.w * sc) : 1;
++        int32_t ih = (isfinite(next.h) && next.h > 0.0f) ? (int32_t)lroundf(next.h * sc) : 16;
++        ui_linux_ime_bus_set_cursor(bus, ix, iy, iw, ih);
++    }
++    if (s->kind == UI_SURFACE_WAYLAND && s->ti) return wayland_sync_ime_cursor(s, next);
++    return 1u;
+ #endif
+ #if !UI_LINUX_HAS_TEXT_INPUT
+     return 0u;
+@@ -2627,6 +2802,63 @@ uint64_t blood_linux_test_lose_device(uint64_t host) {
+     return ui_gpu_test_lose_device(s->gpu) ? 1uLL : 0uLL;
+ }
+ 
++uint64_t blood_linux_ime_daemon_kind(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return 0uLL;
++    UiLinuxImeBus *bus = linux_ime_ensure(s, true);
++    if (!bus || !ui_linux_ime_bus_daemon_kind) return 0uLL;
++    return (uint64_t)ui_linux_ime_bus_daemon_kind(bus);
++}
++
++uint64_t blood_linux_ime_process_key(uint64_t host, uint32_t keysym, uint32_t keycode, uint32_t mods, uint32_t is_release) {
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return 0uLL;
++    return ui_linux_ime_process_key_shell(s, keysym, keycode, mods, is_release != 0u) ? 1uLL : 0uLL;
++}
++
++uint64_t blood_linux_ime_cursor_read(uint64_t host, UiImeCursor *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    pthread_mutex_lock(&g_linux_ime_mu);
++    LinuxImeSlot *slot = linux_ime_slot_locked(s, false);
++    UiImeCursor cur = slot ? slot->cursor_last : (UiImeCursor){ 0 };
++    bool ok = (slot != NULL);
++    pthread_mutex_unlock(&g_linux_ime_mu);
++    if (!ok) return 0uLL;
++    *out = cur;
++    return 1uLL;
++}
++
++uint64_t blood_linux_ime_set_engine(uint64_t host, const uint8_t *name, uint64_t name_len) {
++    if (!name || name_len == 0uLL || name_len >= 128uLL) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return 0uLL;
++    UiLinuxImeBus *bus = linux_ime_ensure(s, false);
++    if (!bus || !ui_linux_ime_bus_set_engine) return 0uLL;
++    char buf[128];
++    memcpy(buf, name, (size_t)name_len);
++    buf[name_len] = '\0';
++    return ui_linux_ime_bus_set_engine(bus, buf) ? 1uLL : 0uLL;
++}
++
++uint64_t blood_linux_a11y_bus_status(uint64_t host) {
++#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return 0uLL;
++    pthread_mutex_lock(&g_linux_a11y_mu);
++    if (!s->a11y && ui_linux_a11y_create_with_cb) {
++        s->a11y = ui_linux_a11y_create_with_cb(s->title, linux_a11y_action_cb, s);
++    }
++    uint32_t st = (s->a11y && ui_linux_a11y_bus_status) ? ui_linux_a11y_bus_status(s->a11y) : 0u;
++    pthread_mutex_unlock(&g_linux_a11y_mu);
++    return (uint64_t)st;
++#else
++    (void)host;
++    return 0uLL;
++#endif
++}
++
+ 
+ #else
+ #include <errno.h>
+@@ -2953,6 +3185,21 @@ uint64_t blood_linux_test_lose_device(uint64_t host) {
+     errno = ENOSYS;
+     return 0uLL;
+ }
++uint64_t blood_linux_ime_daemon_kind(uint64_t host) {
++    (void)host; errno = ENOSYS; return 0uLL;
++}
++uint64_t blood_linux_ime_process_key(uint64_t host, uint32_t keysym, uint32_t keycode, uint32_t mods, uint32_t is_release) {
++    (void)host; (void)keysym; (void)keycode; (void)mods; (void)is_release; errno = ENOSYS; return 0uLL;
++}
++uint64_t blood_linux_ime_cursor_read(uint64_t host, UiImeCursor *out, uint64_t out_len) {
++    (void)host; (void)out; (void)out_len; errno = ENOSYS; return 0uLL;
++}
++uint64_t blood_linux_ime_set_engine(uint64_t host, const uint8_t *name, uint64_t name_len) {
++    (void)host; (void)name; (void)name_len; errno = ENOSYS; return 0uLL;
++}
++uint64_t blood_linux_a11y_bus_status(uint64_t host) {
++    (void)host; errno = ENOSYS; return 0uLL;
++}
+ #endif
+ 
+ // Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
+diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
+index b63f4dc..5a6add8 100644
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -48,7 +48,7 @@
+ #include <xkbcommon/xkbcommon-keysyms.h>
+ 
+ #ifndef UI_LINUX_A11Y_ENABLED
+-#define UI_LINUX_A11Y_ENABLED 0
++#define UI_LINUX_A11Y_ENABLED 1
+ #endif
+ 
+ // When shell_linux.c unity-includes wayland_linux.c and x11_linux.c (default so package.blood
+@@ -321,6 +321,7 @@ UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym,
+ UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL void     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts);
++UI_LINUX_INTERNAL bool     ui_linux_ime_process_key_shell(LinuxShell *s, uint32_t keysym, uint32_t keycode, uint32_t state_mods, bool is_release);
+ #endif
+ 
+ // Wayland backend (wayland_linux.c).
+diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
+new file mode 100644
+index 0000000..849dabd
+--- /dev/null
++++ b/pkg/ui/linux/third_party/text-input-unstable-v3-client-protocol.h
+@@ -0,0 +1,837 @@
++/* Generated by wayland-scanner 1.22.0 */
++
++#ifndef TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++#define TEXT_INPUT_UNSTABLE_V3_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_text_input_unstable_v3 The text_input_unstable_v3 protocol
++ * Protocol for composing text
++ *
++ * @section page_desc_text_input_unstable_v3 Description
++ *
++ * This protocol allows compositors to act as input methods and to send text
++ * to applications. A text input object is used to manage state of what are
++ * typically text entry fields in the application.
++ *
++ * This document adheres to the RFC 2119 when using words like "must",
++ * "should", "may", etc.
++ *
++ * Warning! The protocol described in this file is experimental and
++ * backward incompatible changes may be made. Backward compatible changes
++ * may be added together with the corresponding interface version bump.
++ * Backward incompatible changes are done by bumping the version number in
++ * the protocol and interface names and resetting the interface version.
++ * Once the protocol is to be declared stable, the 'z' prefix and the
++ * version number in the protocol and interface names are removed and the
++ * interface version number is reset.
++ *
++ * @section page_ifaces_text_input_unstable_v3 Interfaces
++ * - @subpage page_iface_zwp_text_input_v3 - text input
++ * - @subpage page_iface_zwp_text_input_manager_v3 - text input manager
++ * @section page_copyright_text_input_unstable_v3 Copyright
++ * <pre>
++ *
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ * </pre>
++ */
++struct wl_seat;
++struct wl_surface;
++struct zwp_text_input_manager_v3;
++struct zwp_text_input_v3;
++
++#ifndef ZWP_TEXT_INPUT_V3_INTERFACE
++#define ZWP_TEXT_INPUT_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_v3 zwp_text_input_v3
++ * @section page_iface_zwp_text_input_v3_desc Description
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ * @section page_iface_zwp_text_input_v3_api API
++ * See @ref iface_zwp_text_input_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_v3 The zwp_text_input_v3 interface
++ *
++ * The zwp_text_input_v3 interface represents text input and input methods
++ * associated with a seat. It provides enter/leave events to follow the
++ * text input focus for a seat.
++ *
++ * Requests are used to enable/disable the text-input object and set
++ * state information like surrounding and selected text or the content type.
++ * The information about the entered text is sent to the text-input object
++ * via the preedit_string and commit_string events.
++ *
++ * Text is valid UTF-8 encoded, indices and lengths are in bytes. Indices
++ * must not point to middle bytes inside a code point: they must either
++ * point to the first byte of a code point or to the end of the buffer.
++ * Lengths must be measured between two valid indices.
++ *
++ * Focus moving throughout surfaces will result in the emission of
++ * zwp_text_input_v3.enter and zwp_text_input_v3.leave events. The focused
++ * surface must commit zwp_text_input_v3.enable and
++ * zwp_text_input_v3.disable requests as the keyboard focus moves across
++ * editable and non-editable elements of the UI. Those two requests are not
++ * expected to be paired with each other, the compositor must be able to
++ * handle consecutive series of the same request.
++ *
++ * State is sent by the state requests (set_surrounding_text,
++ * set_content_type and set_cursor_rectangle) and a commit request. After an
++ * enter event or disable request all state information is invalidated and
++ * needs to be resent by the client.
++ */
++extern const struct wl_interface zwp_text_input_v3_interface;
++#endif
++#ifndef ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++#define ZWP_TEXT_INPUT_MANAGER_V3_INTERFACE
++/**
++ * @page page_iface_zwp_text_input_manager_v3 zwp_text_input_manager_v3
++ * @section page_iface_zwp_text_input_manager_v3_desc Description
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ * @section page_iface_zwp_text_input_manager_v3_api API
++ * See @ref iface_zwp_text_input_manager_v3.
++ */
++/**
++ * @defgroup iface_zwp_text_input_manager_v3 The zwp_text_input_manager_v3 interface
++ *
++ * A factory for text-input objects. This object is a global singleton.
++ */
++extern const struct wl_interface zwp_text_input_manager_v3_interface;
++#endif
++
++#ifndef ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * text change reason
++ *
++ * Reason for the change of surrounding text or cursor posision.
++ */
++enum zwp_text_input_v3_change_cause {
++	/**
++	 * input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_INPUT_METHOD = 0,
++	/**
++	 * something else than the input method caused the change
++	 */
++	ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_OTHER = 1,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CHANGE_CAUSE_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content hint
++ *
++ * Content hint is a bitmask to allow to modify the behavior of the text
++ * input.
++ */
++enum zwp_text_input_v3_content_hint {
++	/**
++	 * no special behavior
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_NONE = 0x0,
++	/**
++	 * suggest word completions
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_COMPLETION = 0x1,
++	/**
++	 * suggest word corrections
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SPELLCHECK = 0x2,
++	/**
++	 * switch to uppercase letters at the start of a sentence
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_AUTO_CAPITALIZATION = 0x4,
++	/**
++	 * prefer lowercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LOWERCASE = 0x8,
++	/**
++	 * prefer uppercase letters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_UPPERCASE = 0x10,
++	/**
++	 * prefer casing for titles and headings (can be language dependent)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_TITLECASE = 0x20,
++	/**
++	 * characters should be hidden
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT = 0x40,
++	/**
++	 * typed text should not be stored
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA = 0x80,
++	/**
++	 * just Latin characters should be entered
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_LATIN = 0x100,
++	/**
++	 * the text input is multiline
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_HINT_MULTILINE = 0x200,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_HINT_ENUM */
++
++#ifndef ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++#define ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * content purpose
++ *
++ * The content purpose allows to specify the primary purpose of a text
++ * input.
++ *
++ * This allows an input method to show special purpose input panels with
++ * extra characters or to disallow some characters.
++ */
++enum zwp_text_input_v3_content_purpose {
++	/**
++	 * default input, allowing all characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NORMAL = 0,
++	/**
++	 * allow only alphabetic characters
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ALPHA = 1,
++	/**
++	 * allow only digits
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DIGITS = 2,
++	/**
++	 * input a number (including decimal separator and sign)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NUMBER = 3,
++	/**
++	 * input a phone number
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PHONE = 4,
++	/**
++	 * input an URL
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_URL = 5,
++	/**
++	 * input an email address
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_EMAIL = 6,
++	/**
++	 * input a name of a person
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_NAME = 7,
++	/**
++	 * input a password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD = 8,
++	/**
++	 * input is a numeric password (combine with sensitive_data hint)
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PIN = 9,
++	/**
++	 * input a date
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATE = 10,
++	/**
++	 * input a time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TIME = 11,
++	/**
++	 * input a date and time
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_DATETIME = 12,
++	/**
++	 * input for a terminal
++	 */
++	ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_TERMINAL = 13,
++};
++#endif /* ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_ENUM */
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ * @struct zwp_text_input_v3_listener
++ */
++struct zwp_text_input_v3_listener {
++	/**
++	 * enter event
++	 *
++	 * Notification that this seat's text-input focus is on a certain
++	 * surface.
++	 *
++	 * If client has created multiple text input objects, compositor
++	 * must send this event to all of them.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus. This event sets the current surface
++	 * for the text-input object.
++	 */
++	void (*enter)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * leave event
++	 *
++	 * Notification that this seat's text-input focus is no longer on
++	 * a certain surface. The client should reset any preedit string
++	 * previously set.
++	 *
++	 * The leave notification clears the current surface. It is sent
++	 * before the enter notification for the new focus. After leave
++	 * event, compositor must ignore requests from any text input
++	 * instances until next enter event.
++	 *
++	 * When the seat has the keyboard capability the text-input focus
++	 * follows the keyboard focus.
++	 */
++	void (*leave)(void *data,
++		      struct zwp_text_input_v3 *zwp_text_input_v3,
++		      struct wl_surface *surface);
++	/**
++	 * pre-edit
++	 *
++	 * Notify when a new composing text (pre-edit) should be set at
++	 * the current cursor position. Any previously set composing text
++	 * must be removed. Any previously existing selected text must be
++	 * removed.
++	 *
++	 * The argument text contains the pre-edit string buffer.
++	 *
++	 * The parameters cursor_begin and cursor_end are counted in bytes
++	 * relative to the beginning of the submitted text buffer. Cursor
++	 * should be hidden when both are equal to -1.
++	 *
++	 * They could be represented by the client as a line if both values
++	 * are the same, or as a text highlight otherwise.
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string, and cursor_begin,
++	 * cursor_end and cursor_hidden are all 0.
++	 */
++	void (*preedit_string)(void *data,
++			       struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const char *text,
++			       int32_t cursor_begin,
++			       int32_t cursor_end);
++	/**
++	 * text commit
++	 *
++	 * Notify when text should be inserted into the editor widget.
++	 * The text to commit could be either just a single character after
++	 * a key press or the result of some composing (pre-edit).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial value of text is an empty string.
++	 */
++	void (*commit_string)(void *data,
++			      struct zwp_text_input_v3 *zwp_text_input_v3,
++			      const char *text);
++	/**
++	 * delete surrounding text
++	 *
++	 * Notify when the text around the current cursor position should
++	 * be deleted.
++	 *
++	 * Before_length and after_length are the number of bytes before
++	 * and after the current cursor index (excluding the selection) to
++	 * delete.
++	 *
++	 * If a preedit text is present, in effect before_length is counted
++	 * from the beginning of it, and after_length from its end (see
++	 * done event sequence).
++	 *
++	 * Values set with this event are double-buffered. They must be
++	 * applied and reset to initial on the next zwp_text_input_v3.done
++	 * event.
++	 *
++	 * The initial values of both before_length and after_length are 0.
++	 * @param before_length length of text before current cursor position
++	 * @param after_length length of text after current cursor position
++	 */
++	void (*delete_surrounding_text)(void *data,
++					struct zwp_text_input_v3 *zwp_text_input_v3,
++					uint32_t before_length,
++					uint32_t after_length);
++	/**
++	 * apply changes
++	 *
++	 * Instruct the application to apply changes to state requested
++	 * by the preedit_string, commit_string and delete_surrounding_text
++	 * events. The state relating to these events is double-buffered,
++	 * and each one modifies the pending state. This event replaces the
++	 * current state with the pending state.
++	 *
++	 * The application must proceed by evaluating the changes in the
++	 * following order:
++	 *
++	 * 1. Replace existing preedit string with the cursor. 2. Delete
++	 * requested surrounding text. 3. Insert commit string with the
++	 * cursor at its end. 4. Calculate surrounding text to send. 5.
++	 * Insert new preedit text in cursor position. 6. Place cursor
++	 * inside preedit text.
++	 *
++	 * The serial number reflects the last state of the
++	 * zwp_text_input_v3 object known to the compositor. The value of
++	 * the serial argument must be equal to the number of commit
++	 * requests already issued on that object.
++	 *
++	 * When the client receives a done event with a serial different
++	 * than the number of past commit requests, it must proceed with
++	 * evaluating and applying the changes as normal, except it should
++	 * not change the current state of the zwp_text_input_v3 object.
++	 * All pending state requests (set_surrounding_text,
++	 * set_content_type and set_cursor_rectangle) on the
++	 * zwp_text_input_v3 object should be sent and committed after
++	 * receiving a zwp_text_input_v3.done event with a matching serial.
++	 */
++	void (*done)(void *data,
++		     struct zwp_text_input_v3 *zwp_text_input_v3,
++		     uint32_t serial);
++};
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++static inline int
++zwp_text_input_v3_add_listener(struct zwp_text_input_v3 *zwp_text_input_v3,
++			       const struct zwp_text_input_v3_listener *listener, void *data)
++{
++	return wl_proxy_add_listener((struct wl_proxy *) zwp_text_input_v3,
++				     (void (**)(void)) listener, data);
++}
++
++#define ZWP_TEXT_INPUT_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_V3_ENABLE 1
++#define ZWP_TEXT_INPUT_V3_DISABLE 2
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT 3
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE 4
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE 5
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE 6
++#define ZWP_TEXT_INPUT_V3_COMMIT 7
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENTER_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_LEAVE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_PREEDIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_STRING_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DELETE_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DONE_SINCE_VERSION 1
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_ENABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_DISABLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_v3
++ */
++#define ZWP_TEXT_INPUT_V3_COMMIT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void
++zwp_text_input_v3_set_user_data(struct zwp_text_input_v3 *zwp_text_input_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_v3 */
++static inline void *
++zwp_text_input_v3_get_user_data(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_v3);
++}
++
++static inline uint32_t
++zwp_text_input_v3_get_version(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Destroy the wp_text_input object. Also disables all surfaces enabled
++ * through this wp_text_input object.
++ */
++static inline void
++zwp_text_input_v3_destroy(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Requests text input on the surface previously obtained from the enter
++ * event.
++ *
++ * This request must be issued every time the focused text input changes
++ * to a new one, including within the current surface. Use
++ * zwp_text_input_v3.disable when there is no longer any input focus on
++ * the current surface.
++ *
++ * Clients must not enable more than one text input on the single seat
++ * and should disable the current text input before enabling the new one.
++ * Requests to enable a text input when another text input is enabled
++ * on the same seat must be ignored by compositor.
++ *
++ * This request resets all state associated with previous enable, disable,
++ * set_surrounding_text, set_text_change_cause, set_content_type, and
++ * set_cursor_rectangle requests, as well as the state associated with
++ * preedit_string, commit_string, and delete_surrounding_text events.
++ *
++ * The set_surrounding_text, set_content_type and set_cursor_rectangle
++ * requests must follow if the text input supports the necessary
++ * functionality.
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The changes must be applied by the compositor after issuing a
++ * zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_enable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_ENABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Explicitly disable text input on the current surface (typically when
++ * there is no focus on any text entry inside the surface).
++ *
++ * State set with this request is double-buffered. It will get applied on
++ * the next zwp_text_input_v3.commit request.
++ */
++static inline void
++zwp_text_input_v3_disable(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_DISABLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the surrounding plain text around the input, excluding the preedit
++ * text.
++ *
++ * The client should notify the compositor of any changes in any of the
++ * values carried with this request, including changes caused by handling
++ * incoming text-input events as well as changes caused by other
++ * mechanisms like keyboard typing.
++ *
++ * If the client is unaware of the text around the cursor, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Text is UTF-8 encoded, and should include the cursor position, the
++ * complete selection and additional characters before and after them.
++ * There is a maximum length of wayland messages, so text can not be
++ * longer than 4000 bytes.
++ *
++ * Cursor is the byte offset of the cursor within text buffer.
++ *
++ * Anchor is the byte offset of the selection anchor within text buffer.
++ * If there is no selected text, anchor is the same as cursor.
++ *
++ * If any preedit text is present, it is replaced with a cursor for the
++ * purpose of this event.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial state for affected fields is empty, meaning that the text
++ * input does not support sending surrounding text. If the empty values
++ * get applied, subsequent attempts to change them may have no effect.
++ */
++static inline void
++zwp_text_input_v3_set_surrounding_text(struct zwp_text_input_v3 *zwp_text_input_v3, const char *text, int32_t cursor, int32_t anchor)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_SURROUNDING_TEXT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, text, cursor, anchor);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Tells the compositor why the text surrounding the cursor changed.
++ *
++ * Whenever the client detects an external change in text, cursor, or
++ * anchor posision, it must issue this request to the compositor. This
++ * request is intended to give the input method a chance to update the
++ * preedit text in an appropriate way, e.g. by removing it when the user
++ * starts typing with a keyboard.
++ *
++ * cause describes the source of the change.
++ *
++ * The value set with this request is double-buffered. It must be applied
++ * and reset to initial at the next zwp_text_input_v3.commit request.
++ *
++ * The initial value of cause is input_method.
++ */
++static inline void
++zwp_text_input_v3_set_text_change_cause(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t cause)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_TEXT_CHANGE_CAUSE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, cause);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Sets the content purpose and content hint. While the purpose is the
++ * basic purpose of an input field, the hint flags allow to modify some of
++ * the behavior.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request.
++ * Subsequent attempts to update them may have no effect. The values
++ * remain valid until the next committed enable or disable request.
++ *
++ * The initial value for hint is none, and the initial value for purpose
++ * is normal.
++ */
++static inline void
++zwp_text_input_v3_set_content_type(struct zwp_text_input_v3 *zwp_text_input_v3, uint32_t hint, uint32_t purpose)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CONTENT_TYPE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, hint, purpose);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Marks an area around the cursor as a x, y, width, height rectangle in
++ * surface local coordinates.
++ *
++ * Allows the compositor to put a window with word suggestions near the
++ * cursor, without obstructing the text being input.
++ *
++ * If the client is unaware of the position of edited text, it should not
++ * issue this request, to signify lack of support to the compositor.
++ *
++ * Values set with this request are double-buffered. They will get applied
++ * on the next zwp_text_input_v3.commit request, and stay valid until the
++ * next committed enable or disable request.
++ *
++ * The initial values describing a cursor rectangle are empty. That means
++ * the text input does not support describing the cursor area. If the
++ * empty values get applied, subsequent attempts to change them may have
++ * no effect.
++ */
++static inline void
++zwp_text_input_v3_set_cursor_rectangle(struct zwp_text_input_v3 *zwp_text_input_v3, int32_t x, int32_t y, int32_t width, int32_t height)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_SET_CURSOR_RECTANGLE, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0, x, y, width, height);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_v3
++ *
++ * Atomically applies state changes recently sent to the compositor.
++ *
++ * The commit request establishes and updates the state of the client, and
++ * must be issued after any changes to apply them.
++ *
++ * Text input state (enabled status, content purpose, content hint,
++ * surrounding text and change cause, cursor rectangle) is conceptually
++ * double-buffered within the context of a text input, i.e. between a
++ * committed enable request and the following committed enable or disable
++ * request.
++ *
++ * Protocol requests modify the pending state, as opposed to the current
++ * state in use by the input method. A commit request atomically applies
++ * all pending state, replacing the current state. After commit, the new
++ * pending state is as documented for each related request.
++ *
++ * Requests are applied in the order of arrival.
++ *
++ * Neither current nor pending state are modified unless noted otherwise.
++ *
++ * The compositor must count the number of commit requests coming from
++ * each zwp_text_input_v3 object and use the count as the serial in done
++ * events.
++ */
++static inline void
++zwp_text_input_v3_commit(struct zwp_text_input_v3 *zwp_text_input_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_v3,
++			 ZWP_TEXT_INPUT_V3_COMMIT, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_v3), 0);
++}
++
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY 0
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT 1
++
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ */
++#define ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT_SINCE_VERSION 1
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void
++zwp_text_input_manager_v3_set_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) zwp_text_input_manager_v3, user_data);
++}
++
++/** @ingroup iface_zwp_text_input_manager_v3 */
++static inline void *
++zwp_text_input_manager_v3_get_user_data(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++static inline uint32_t
++zwp_text_input_manager_v3_get_version(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	return wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Destroy the wp_text_input_manager object.
++ */
++static inline void
++zwp_text_input_manager_v3_destroy(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_zwp_text_input_manager_v3
++ *
++ * Creates a new text-input object for a given seat.
++ */
++static inline struct zwp_text_input_v3 *
++zwp_text_input_manager_v3_get_text_input(struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3, struct wl_seat *seat)
++{
++	struct wl_proxy *id;
++
++	id = wl_proxy_marshal_flags((struct wl_proxy *) zwp_text_input_manager_v3,
++			 ZWP_TEXT_INPUT_MANAGER_V3_GET_TEXT_INPUT, &zwp_text_input_v3_interface, wl_proxy_get_version((struct wl_proxy *) zwp_text_input_manager_v3), 0, NULL, seat);
++
++	return (struct zwp_text_input_v3 *) id;
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff --git a/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
+new file mode 100644
+index 0000000..966fcf9
+--- /dev/null
++++ b/pkg/ui/linux/third_party/text-input-unstable-v3-protocol.c
+@@ -0,0 +1,96 @@
++/* Generated by wayland-scanner 1.22.0 */
++
++/*
++ * Copyright © 2012, 2013 Intel Corporation
++ * Copyright © 2015, 2016 Jan Arne Petersen
++ * Copyright © 2017, 2018 Red Hat, Inc.
++ * Copyright © 2018       Purism SPC
++ *
++ * Permission to use, copy, modify, distribute, and sell this
++ * software and its documentation for any purpose is hereby granted
++ * without fee, provided that the above copyright notice appear in
++ * all copies and that both that copyright notice and this permission
++ * notice appear in supporting documentation, and that the name of
++ * the copyright holders not be used in advertising or publicity
++ * pertaining to distribution of the software without specific,
++ * written prior permission.  The copyright holders make no
++ * representations about the suitability of this software for any
++ * purpose.  It is provided "as is" without express or implied
++ * warranty.
++ *
++ * THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++ * SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++ * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++ * ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++ * THIS SOFTWARE.
++ */
++
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++extern const struct wl_interface wl_seat_interface;
++extern const struct wl_interface wl_surface_interface;
++extern const struct wl_interface zwp_text_input_v3_interface;
++
++static const struct wl_interface *text_input_unstable_v3_types[] = {
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	&wl_surface_interface,
++	&zwp_text_input_v3_interface,
++	&wl_seat_interface,
++};
++
++static const struct wl_message zwp_text_input_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "enable", "", text_input_unstable_v3_types + 0 },
++	{ "disable", "", text_input_unstable_v3_types + 0 },
++	{ "set_surrounding_text", "sii", text_input_unstable_v3_types + 0 },
++	{ "set_text_change_cause", "u", text_input_unstable_v3_types + 0 },
++	{ "set_content_type", "uu", text_input_unstable_v3_types + 0 },
++	{ "set_cursor_rectangle", "iiii", text_input_unstable_v3_types + 0 },
++	{ "commit", "", text_input_unstable_v3_types + 0 },
++};
++
++static const struct wl_message zwp_text_input_v3_events[] = {
++	{ "enter", "o", text_input_unstable_v3_types + 4 },
++	{ "leave", "o", text_input_unstable_v3_types + 5 },
++	{ "preedit_string", "?sii", text_input_unstable_v3_types + 0 },
++	{ "commit_string", "?s", text_input_unstable_v3_types + 0 },
++	{ "delete_surrounding_text", "uu", text_input_unstable_v3_types + 0 },
++	{ "done", "u", text_input_unstable_v3_types + 0 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_v3_interface = {
++	"zwp_text_input_v3", 1,
++	8, zwp_text_input_v3_requests,
++	6, zwp_text_input_v3_events,
++};
++
++static const struct wl_message zwp_text_input_manager_v3_requests[] = {
++	{ "destroy", "", text_input_unstable_v3_types + 0 },
++	{ "get_text_input", "no", text_input_unstable_v3_types + 6 },
++};
++
++WL_PRIVATE const struct wl_interface zwp_text_input_manager_v3_interface = {
++	"zwp_text_input_manager_v3", 1,
++	2, zwp_text_input_manager_v3_requests,
++	0, NULL,
++};
++
+diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
+index 1947672..6c72782 100644
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -132,18 +132,66 @@ uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64
+ #define UI_MAX_IMAGE_DIM 16384u
+ #define UI_NO_CLIP      0xFFFFFFFFu
+ 
+-// Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
++// AT-SPI2 composite role/check constants packed in UiA11yNode.reserved (matches ui_abi.h).
++#define UI_LINUX_A11Y_COMP_NONE       0u
++#define UI_LINUX_A11Y_COMP_LIST_BOX   1u
++#define UI_LINUX_A11Y_COMP_OPTION     2u
++#define UI_LINUX_A11Y_COMP_TAB_LIST   3u
++#define UI_LINUX_A11Y_COMP_TAB        4u
++#define UI_LINUX_A11Y_COMP_TAB_PANEL  5u
++#define UI_LINUX_A11Y_COMP_RANGE      6u
++#define UI_LINUX_A11Y_COMP_CHECKBOX   7u
++#define UI_LINUX_A11Y_COMP_RADIO      8u
++#define UI_LINUX_A11Y_COMP_ALERT      9u
++#define UI_LINUX_A11Y_COMP_TEXT_ENTRY 10u
++
++#define UI_LINUX_A11Y_CHECK_UNSET     0u
++#define UI_LINUX_A11Y_CHECK_OFF       1u
++#define UI_LINUX_A11Y_CHECK_ON        2u
++#define UI_LINUX_A11Y_CHECK_MIXED     3u
++
++#define UI_LINUX_A11Y_ACT_INCREMENT   4u
++#define UI_LINUX_A11Y_ACT_DECREMENT   5u
++
++#define UI_LINUX_IME_NONE   0u
++#define UI_LINUX_IME_FCITX5 1u
++#define UI_LINUX_IME_IBUS   2u
++
++#if (defined(__clang__) || defined(__GNUC__)) && !defined(UI_LINUX_ATSPI_IMPL)
++#define UI_LINUX_ATSPI_WEAK __attribute__((weak))
++#else
++#define UI_LINUX_ATSPI_WEAK
++#endif
++
++// Optional AT-SPI2 D-Bus accessibility & D-Bus IME bridge (a11y_linux.c -> shell_linux.c).
+ typedef struct UiLinuxA11y UiLinuxA11y;
+-UiLinuxA11y *ui_linux_a11y_create(const char *title);
+-bool         ui_linux_a11y_update(
++typedef void (*UiLinuxA11yActionCb)(void *ctx, uint32_t action, uint64_t node_id);
++UI_LINUX_ATSPI_WEAK UiLinuxA11y *ui_linux_a11y_create(const char *title);
++UI_LINUX_ATSPI_WEAK UiLinuxA11y *ui_linux_a11y_create_with_cb(const char *title, UiLinuxA11yActionCb cb, void *ctx);
++UI_LINUX_ATSPI_WEAK void         ui_linux_a11y_set_action_cb(UiLinuxA11y *a, UiLinuxA11yActionCb cb, void *ctx);
++UI_LINUX_ATSPI_WEAK uint32_t     ui_linux_a11y_bus_status(const UiLinuxA11y *a);
++UI_LINUX_ATSPI_WEAK void         ui_linux_a11y_pump(UiLinuxA11y *a);
++UI_LINUX_ATSPI_WEAK bool         ui_linux_a11y_update(
+     UiLinuxA11y *a,
+     const UiA11yNode *nodes, uint64_t node_count,
+     const uint64_t *removed, uint64_t removed_count,
+     const uint8_t *text_bytes, uint64_t text_len,
+     uint64_t focus_id, bool focus_changed
+ );
+-bool         ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite);
+-void         ui_linux_a11y_destroy(UiLinuxA11y *a);
++UI_LINUX_ATSPI_WEAK bool         ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite);
++UI_LINUX_ATSPI_WEAK void         ui_linux_a11y_destroy(UiLinuxA11y *a);
++
++typedef struct UiLinuxImeBus UiLinuxImeBus;
++typedef void (*UiLinuxImePreeditCb)(void *ctx, const char *utf8, uint32_t len, int32_t cb, int32_t ce);
++typedef void (*UiLinuxImeCommitCb)(void *ctx, const char *utf8, uint32_t len);
++UI_LINUX_ATSPI_WEAK UiLinuxImeBus *ui_linux_ime_bus_create(UiLinuxImePreeditCb pre_cb, UiLinuxImeCommitCb com_cb, void *ctx);
++UI_LINUX_ATSPI_WEAK uint32_t       ui_linux_ime_bus_daemon_kind(const UiLinuxImeBus *im);
++UI_LINUX_ATSPI_WEAK void           ui_linux_ime_bus_focus(UiLinuxImeBus *im, bool focused);
++UI_LINUX_ATSPI_WEAK void           ui_linux_ime_bus_set_cursor(UiLinuxImeBus *im, int32_t x, int32_t y, int32_t w, int32_t h);
++UI_LINUX_ATSPI_WEAK bool           ui_linux_ime_bus_set_engine(UiLinuxImeBus *im, const char *name);
++UI_LINUX_ATSPI_WEAK bool           ui_linux_ime_bus_process_key(UiLinuxImeBus *im, uint32_t keysym, uint32_t keycode, uint32_t state_mods, bool is_release);
++UI_LINUX_ATSPI_WEAK void           ui_linux_ime_bus_pump(UiLinuxImeBus *im);
++UI_LINUX_ATSPI_WEAK void           ui_linux_ime_bus_destroy(UiLinuxImeBus *im);
+ 
+ // Text (text_linux.c, for wgpu_linux.c): an R8 2048x2048 glyph atlas in 4 subpixel bins, rasterized
+ // by FreeType from the faces Fontconfig finds, shaped by HarfBuzz.
+@@ -322,6 +370,11 @@ uint64_t blood_linux_receipt_test_inject(
+     uint64_t presented_ns
+ );
+ uint64_t blood_linux_test_lose_device(uint64_t host);
++uint64_t blood_linux_ime_daemon_kind(uint64_t host);
++uint64_t blood_linux_ime_process_key(uint64_t host, uint32_t keysym, uint32_t keycode, uint32_t mods, uint32_t is_release);
++uint64_t blood_linux_ime_cursor_read(uint64_t host, UiImeCursor *out, uint64_t out_len);
++uint64_t blood_linux_ime_set_engine(uint64_t host, const uint8_t *name, uint64_t name_len);
++uint64_t blood_linux_a11y_bus_status(uint64_t host);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/pkg/ui/linux/wayland_linux.c b/pkg/ui/linux/wayland_linux.c
+index dd653d4..6ae627e 100644
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -473,7 +473,17 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
+     uint32_t kc = key + 8u;
+     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+         wl_clip_set_serial(s, ser);
+-        key_down(s, kc);
++        bool ime_handled = false;
++#if UI_LINUX_HAS_TEXT_INPUT
++        if (!s->ti && s->xkb_st) {
++            xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, kc);
++            uint32_t smods = (uint32_t)(xkb_state_serialize_mods(s->xkb_st, XKB_STATE_MODS_EFFECTIVE) & 0xFFu);
++            if (sym != XKB_KEY_NoSymbol) {
++                ime_handled = ui_linux_ime_process_key_shell(s, (uint32_t)sym, kc, smods, false);
++            }
++        }
++#endif
++        if (!ime_handled) key_down(s, kc);
+         if (s->xkb_map && s->rep_rate > 0 && xkb_keymap_key_repeats(s->xkb_map, kc)) {
+             s->rep_active = true;
+             s->rep_key = kc;
+diff --git a/pkg/ui/linux/x11_linux.c b/pkg/ui/linux/x11_linux.c
+index 83c2765..2327f27 100644
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1188,7 +1188,11 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
+                 bool core_override = false;
+                 xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+-                if (core_override) {
++                xkb_keysym_t ime_sym = core_override ? core_sym : xkb_sym;
++                if (ime_sym != XKB_KEY_NoSymbol &&
++                    ui_linux_ime_process_key_shell(s, (uint32_t)ime_sym, (uint32_t)kp->detail, (uint32_t)(kp->state & 0xFFu), false)) {
++                    // Consumed by active D-Bus IME daemon (Fcitx5 / IBus).
++                } else if (core_override) {
+                     if (core_sym != XKB_KEY_NoSymbol) {
+                         key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
+                     }
+diff --git a/pkg/ui/linux_shell_tests.blood b/pkg/ui/linux_shell_tests.blood
+index 9d92b24..9d639f5 100644
+--- a/pkg/ui/linux_shell_tests.blood
++++ b/pkg/ui/linux_shell_tests.blood
+@@ -451,7 +451,7 @@ test "W1-A: shell_linux.c eliminates raw pointer casts, gates off UI_CAP_A11Y, c
+         assert c.contains("#include \"../ui_host_table.h\"")
+         assert c.contains("UI_HOST_BORROW(LinuxShell")
+         assert c.contains("ui_host_table_close(&g_shells, host, wake_shell_for_close, close_shell_deferred)")
+-        assert c.contains("#define UI_LINUX_A11Y_ENABLED 0")
++        assert c.contains("#define UI_LINUX_A11Y_ENABLED 1")
+         assert c.contains("UI_PRESENT_OFFSCREEN")
+         assert c.contains("s->wl_comp_ver >= 3u")
+         assert wl.contains("fstat(fd, &st)")
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index ce00934..c30a55d 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -30,7 +30,7 @@ Package {
+         linux: Link {
+             c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+             include_dirs: ["linux", "linux/third_party", "mac"]
+-            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
++            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-I/usr/local/include"]
+             libs: [
+                 "m",
+                 "optional=wayland-client",

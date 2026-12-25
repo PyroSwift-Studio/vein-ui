@@ -1,0 +1,733 @@
+namespace vein_linux_ime_atspi
+
+priv fn native_ime_scene(val: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "Linux IME + FreeType Live" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "entry"
+                    kind: .Field { label: "Search", value: val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }
+                },
+            ]
+        }
+    ]
+}
+
+priv fn native_a11y_scene(
+    show_banner: bool,
+    check_state: ui.CheckState,
+    vol_val: u64,
+    active_tab: u64,
+) -> Vec<vein_ui_engine.Node> {
+    let items: Vec<vein_ui_engine.Node> = []
+    if show_banner {
+        items.push(vein_ui_engine.Node {
+            key: "banner"
+            kind: .Text { label: "Live ATSPI Banner" }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+        })
+    }
+    items.push(vein_ui_engine.Node {
+        key: "tabs"
+        kind: .Row
+        layout: ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0 }
+        semantics: .Some(ui.CompositeSem { role: .TabList })
+        children: [
+            vein_ui_engine.Node {
+                key: "tab1"
+                kind: .Button { label: "General", action: 201u64, enabled: true }
+                layout: ui.Box.fixed(90.0, 28.0)
+                semantics: .Some(ui.CompositeSem { role: .Tab, selected: active_tab == 1u64 })
+            },
+            vein_ui_engine.Node {
+                key: "tab2"
+                kind: .Button { label: "Details", action: 202u64, enabled: true }
+                layout: ui.Box.fixed(90.0, 28.0)
+                semantics: .Some(ui.CompositeSem { role: .Tab, selected: active_tab == 2u64 })
+            },
+        ]
+    })
+    items.push(vein_ui_engine.Node {
+        key: "agree"
+        kind: .Button { label: "Terms", action: 301u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 26.0)
+        semantics: .Some(ui.CompositeSem { role: .Checkbox, checked: check_state, expanded: true })
+    })
+    items.push(vein_ui_engine.Node {
+        key: "volume"
+        kind: .Button { label: "Volume", action: 401u64, enabled: true }
+        layout: ui.Box.fixed(220.0, 26.0)
+        semantics: .Some(ui.CompositeSem {
+            role: .Range
+            range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: vol_val, step: 2u64 })
+        })
+    })
+    items.push(vein_ui_engine.Node {
+        key: "apply"
+        kind: .Button { label: "Apply", action: 501u64, enabled: true }
+        layout: ui.Box.fixed(110.0, 28.0)
+    })
+    items.push(vein_ui_engine.Node {
+        key: "locked"
+        kind: .Button { label: "Locked", action: 502u64, enabled: false }
+        layout: ui.Box.fixed(110.0, 28.0)
+    })
+    [
+        vein_ui_engine.Node {
+            key: "ws"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: move items
+        }
+    ]
+}
+
+priv const NATIVE_RECORD_COUNT: u64 = 10240u64
+priv const NATIVE_INSPECTOR_SEED: u64 = 0x5EED0018u64
+priv const NATIVE_CHART_BUCKETS: u64 = 16u64
+priv const NATIVE_LIST_WIDTH: f32 = 340.0
+priv const NATIVE_LIST_VIEW_H: f32 = 220.0
+priv const NATIVE_LIST_OVERSCAN: f32 = 48.0
+
+priv struct NativeRec {
+    id: u64
+    label: str
+    bucket: u8
+    latency_ms: u32
+}
+
+@derive(Copy, Eq)
+priv struct NativeChart {
+    buckets: [u64; 16]
+    max_count: u64
+    total_records: u64
+    selected_bucket: Option<u8>
+}
+
+priv fn native_splitmix64(seed: u64) -> u64 {
+    let x = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    let r1 = (x << 19u64) | (x >> 45u64)
+    let r2 = (x << 37u64) | (x >> 27u64)
+    x ^ r1 ^ r2
+}
+
+priv fn native_seeded_records(count: u64) -> Vec<NativeRec> {
+    let out: Vec<NativeRec> = Vec.with_capacity<NativeRec>(count)
+    let rng = NATIVE_INSPECTOR_SEED
+    for i in 0u64..count {
+        rng = native_splitmix64(rng ^ (i + 1u64))
+        let b = ((rng >> 28u64) % NATIVE_CHART_BUCKETS).to_u8()
+        rng = native_splitmix64(rng)
+        let lat = ((rng >> 24u64) % 400u64).to_u32() + 1u32
+        let id = i + 1u64
+        out.push(NativeRec { id, label: "rec-${id}-b${b}-${lat}ms", bucket: b, latency_ms: lat })
+    }
+    out
+}
+
+priv fn native_to_list_records(recs: Vec<NativeRec>) -> Vec<vein_ui_engine.ListRecord> {
+    let out: Vec<vein_ui_engine.ListRecord> = Vec.with_capacity<vein_ui_engine.ListRecord>(recs.len())
+    for r in recs {
+        out.push(vein_ui_engine.ListRecord {
+            key: r.id
+            label: r.label.clone()
+            detail: "b=${r.bucket} lat=${r.latency_ms}ms"
+            estimate: 24.0
+            header: false
+        })
+    }
+    out
+}
+
+priv fn native_compute_chart(recs: Vec<NativeRec>, selected_bucket: Option<u8>) -> NativeChart {
+    let buckets = [0u64; 16]
+    let max_c: u64 = 0u64
+    let n = recs.len()
+    for r in recs {
+        let idx = r.bucket.to_u64()
+        if idx < NATIVE_CHART_BUCKETS {
+            buckets[idx] += 1u64
+            if buckets[idx] > max_c { max_c = buckets[idx] }
+        }
+    }
+    NativeChart { buckets, max_count: max_c, total_records: n, selected_bucket }
+}
+
+priv fn native_64x64_rgba(cycle: u64) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(64u64 * 64u64 * 4u64)
+    let r = ((cycle * 37u64) % 200u64 + 32u64).to_u8()
+    let b = ((cycle * 53u64) % 200u64 + 32u64).to_u8()
+    for y in 0u64..64u64 {
+        for x in 0u64..64u64 {
+            let even = ((x / 8u64 + y / 8u64) % 2u64) == 0u64
+            px.push(if even { r } else { 28u8 })
+            px.push(if even { 180u8 } else { 64u8 })
+            px.push(if even { 48u8 } else { b })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+priv fn native_gate_nodes(
+    summary: NativeChart,
+    selected_id: Option<u64>,
+    revision: u64,
+    width: f32,
+    raster_slot: u32,
+) -> Vec<vein_ui_engine.Node> {
+    let gap: f32 = 2.0
+    let inner_w = width - gap * (NATIVE_CHART_BUCKETS - 1u64).to_f32()
+    let bar_w = std.num.max<f32>(4.0, inner_w / NATIVE_CHART_BUCKETS.to_f32())
+    let cols: Vec<vein_ui_engine.Node> = []
+    for k in 0u64..NATIVE_CHART_BUCKETS {
+        let count = summary.buckets[k]
+        let bar_h = if count == 0u64 || summary.max_count == 0u64 {
+            4.0
+        } else {
+            let h = 4.0 + (count.to_f32() / summary.max_count.to_f32()) * 44.0
+            if h > 48.0 { 48.0 } else { h }
+        }
+        let pad_h = std.num.max<f32>(0.0, 48.0 - bar_h)
+        let is_sel = summary.selected_bucket == .Some(k.to_u8())
+        let c = if is_sel {
+            ui.Color.from_rgb(0xffaa22u32, 1.0)
+        } else if k >= 14u64 {
+            ui.Color.from_rgb(0xef4444u32, 1.0)
+        } else {
+            ui.Color.from_rgb(0x3b82f6u32, 1.0)
+        }
+        let col_children: Vec<vein_ui_engine.Node> = []
+        if pad_h > 0.0 {
+            col_children.push(vein_ui_engine.Node { key: "pad_${k}", kind: .Rect, layout: ui.Box.fixed(bar_w, pad_h) })
+        }
+        col_children.push(vein_ui_engine.Node {
+            key: "bar_${k}"
+            kind: .Rect
+            layout: ui.Box.fixed(bar_w, bar_h)
+            paint: vein_ui_engine.NodePaint { bg: .Some(c), radius: 2.0 }
+        })
+        cols.push(vein_ui_engine.Node {
+            key: "bar_col_${k}"
+            kind: .Column
+            layout: ui.Box.fixed(bar_w, 48.0)
+            children: move col_children
+        })
+    }
+    let hdr_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "status"
+            kind: .Text { label: "Rev ${revision} | ${summary.total_records} records" }
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "chart_bars"
+            kind: .Row
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 48.0 }, gap: 2.0 }
+            children: move cols
+        },
+        vein_ui_engine.Node {
+            key: "thumb"
+            kind: .Raster { slot: raster_slot }
+            layout: ui.Box.fixed(64.0, 64.0)
+        },
+    ]
+    if selected_id is .Some(sid) {
+        hdr_children.push(vein_ui_engine.Node {
+            key: "sel"
+            kind: .Text { label: "Selected #${sid}" }
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+        })
+    }
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Column
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }
+            children: move hdr_children
+        }
+    ]
+}
+
+priv fn log_out(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+priv fn parse_u64_or(s: Option<str>, fallback: u64) -> u64 {
+    let .Some(txt) = s else { return fallback }
+    if txt.len == 0u64 { return fallback }
+    let val: u64 = 0u64
+    for i in 0u64..txt.len {
+        let b = txt.byte(i)
+        if b < '0' || b > '9' { return fallback }
+        val = val * 10u64 + (b - '0').to_u64()
+    }
+    val
+}
+
+priv fn commit_session_nodes(mut s: vein_host_linux.LinuxSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+priv fn pump_promoted(
+    mut s: vein_host_linux.LinuxSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    max_ticks: u64,
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.LinuxHost } {
+    for _tick in 0u64..max_ticks {
+        match s.poll_receipts() {
+            .Promoted { receipt } => return .Some(receipt)
+            .Dropped { .. } => return .None
+            .RejectedClosed => return .None
+            _ => ()
+        }
+        let n = s.poll_events(12u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+priv fn pump_bridge_promoted(
+    mut br: vein_host_linux.LinuxResourceBridge,
+    mut s: vein_host_linux.LinuxSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    max_ticks: u64,
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.LinuxHost } {
+    for _tick in 0u64..max_ticks {
+        match br.poll_and_settle(mut s) {
+            .Ok(.Promoted { receipt }) => return .Some(receipt)
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        let n = s.poll_events(10u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+priv fn pump_ime_cycle(
+    mut s: vein_host_linux.LinuxSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    rounds: u64,
+    mut preedit_hits: u64,
+    mut commit_hits: u64,
+) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    for _r in 0u64..rounds {
+        let n = s.poll_events(15u64, mut ev)
+        for i in 0u64..n {
+            let e = ev[i]
+            if e.kind == ui.engine.EV_QUIT { return false }
+            if e.kind == ui.engine.EV_PREEDIT { preedit_hits += 1u64 }
+            if e.kind == ui.engine.EV_COMMIT { commit_hits += 1u64 }
+            let _ = s.route_ime_host_event(e)
+        }
+    }
+    true
+}
+
+priv fn run_fcitx5_probe() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_linux.LinuxSession.open(
+        480.0, 320.0, "Vein Linux Fcitx5 Live", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 10u8 }
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let info = s.adapter_info()
+    if !s.has_ime_cap() {
+        vein_host_linux.LinuxSession.close(move s)
+        return 11u8
+    }
+
+    let entry = vein_ui_engine.node_id("panel", "entry")
+    if !commit_session_nodes(mut s, native_ime_scene("")) {
+        vein_host_linux.LinuxSession.close(move s)
+        return 12u8
+    }
+    if !s.step_and_present_freetype() || pump_promoted(mut s, mut ev, 80u64) is .None {
+        vein_host_linux.LinuxSession.close(move s)
+        return 13u8
+    }
+
+    s.input(.Focus { id: entry })
+    if !s.step_and_present_freetype() || pump_promoted(mut s, mut ev, 80u64) is .None {
+        vein_host_linux.LinuxSession.close(move s)
+        return 14u8
+    }
+    if !s.sync_ime_cursor() {
+        vein_host_linux.LinuxSession.close(move s)
+        return 15u8
+    }
+    let .Some(cur) = s.host_ime_cursor() else {
+        vein_host_linux.LinuxSession.close(move s)
+        return 16u8
+    }
+    if cur.active != 1u32 || !(cur.w > 0.0 && cur.h > 0.0) {
+        vein_host_linux.LinuxSession.close(move s)
+        return 17u8
+    }
+
+    // Live Wayland/X11 clipboard roundtrip.
+    let clip_ok = s.clipboard_write("VeinPaste_中文_😀") && s.clipboard_read() == .Some("VeinPaste_中文_😀")
+    if !clip_ok {
+        vein_host_linux.LinuxSession.close(move s)
+        return 18u8
+    }
+
+    let daemon = s.ime_daemon()
+    if daemon != .Fcitx5 {
+        log_out("FCITX5_FAIL daemon=${daemon}")
+        vein_host_linux.LinuxSession.close(move s)
+        return 19u8
+    }
+
+    // 1) Live Fcitx5 QuickPhrase composition: Super+grave (0x0060, mods=UI_MOD_CMD=1) + 'a' -> UpdateFormattedPreedit, then Escape cancels.
+    let pre_hits: u64 = 0u64
+    let com_hits: u64 = 0u64
+    let _ = s.ime_process_key(0x0060u32, 49u32, 1u32, false)
+    let _ = s.ime_process_key(0x0060u32, 49u32, 1u32, true)
+    let _ = s.ime_process_key(0x0061u32, 38u32, 0u32, false)
+    let _ = s.ime_process_key(0x0061u32, 38u32, 0u32, true)
+    let _ = pump_ime_cycle(mut s, mut ev, 5u64, mut pre_hits, mut com_hits)
+    let _ = s.ime_process_key(0xFF1Bu32, 9u32, 0u32, false)
+    let _ = s.ime_process_key(0xFF1Bu32, 9u32, 0u32, true)
+    let _ = pump_ime_cycle(mut s, mut ev, 4u64, mut pre_hits, mut com_hits)
+
+    // 2) Live Fcitx5 Unicode mode: Ctrl+Alt+Shift+U (0x0055, mods 8|4|2=14), "65e5", Return -> CommitString("⽇", U+2F47).
+    let _ = s.ime_process_key(0x0055u32, 30u32, 14u32, false)
+    let _ = s.ime_process_key(0x0055u32, 30u32, 14u32, true)
+    let _ = pump_ime_cycle(mut s, mut ev, 3u64, mut pre_hits, mut com_hits)
+
+    let keys: [u32; 5] = [0x0036u32, 0x0035u32, 0x0065u32, 0x0035u32, 0xFF0Du32]
+    let kcs: [u32; 5] = [15u32, 14u32, 26u32, 14u32, 36u32]
+    for idx in 0u64..5u64 {
+        let _ = s.ime_process_key(keys[idx], kcs[idx], 0u32, false)
+        let _ = s.ime_process_key(keys[idx], kcs[idx], 0u32, true)
+        let _ = pump_ime_cycle(mut s, mut ev, 3u64, mut pre_hits, mut com_hits)
+    }
+    let _ = pump_ime_cycle(mut s, mut ev, 6u64, mut pre_hits, mut com_hits)
+
+    let val = s.value_of(entry) ?? ""
+    let has_cjk = val == "⽇"
+    log_out("FCITX5_PROBE backend=${info.backend_kind} daemon=${daemon} preedit=${pre_hits} commit=${com_hits} cursor_active=${cur.active} clip_ok=1 value=${val}")
+    vein_host_linux.LinuxSession.close(move s)
+    if pre_hits > 0u64 && com_hits > 0u64 && has_cjk { 0u8 } else { 20u8 }
+}
+
+priv fn run_ibus_probe() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_linux.LinuxSession.open(
+        480.0, 320.0, "Vein Linux IBus Live", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 30u8 }
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let info = s.adapter_info()
+    let entry = vein_ui_engine.node_id("panel", "entry")
+    if !commit_session_nodes(mut s, native_ime_scene("")) {
+        vein_host_linux.LinuxSession.close(move s)
+        return 31u8
+    }
+    if !s.step_and_present_freetype() || pump_promoted(mut s, mut ev, 80u64) is .None {
+        vein_host_linux.LinuxSession.close(move s)
+        return 32u8
+    }
+    s.input(.Focus { id: entry })
+    if !s.step_and_present_freetype() || pump_promoted(mut s, mut ev, 80u64) is .None {
+        vein_host_linux.LinuxSession.close(move s)
+        return 33u8
+    }
+    let _ = s.sync_ime_cursor()
+
+    let daemon = s.ime_daemon()
+    if daemon != .IBus {
+        log_out("IBUS_FAIL daemon=${daemon}")
+        vein_host_linux.LinuxSession.close(move s)
+        return 34u8
+    }
+    let eng_ok = s.ime_set_engine("xkb:us:intl:eng")
+    let pre_hits: u64 = 0u64
+    let com_hits: u64 = 0u64
+    // Compose acute accent via xkb:us:intl:eng: dead_acute (0xFE51) -> 'a' (0x0061) => preedit '´', commit 'á'.
+    let _ = s.ime_process_key(0xFE51u32, 48u32, 0u32, false)
+    let _ = s.ime_process_key(0xFE51u32, 48u32, 0u32, true)
+    let _ = pump_ime_cycle(mut s, mut ev, 5u64, mut pre_hits, mut com_hits)
+    let _ = s.ime_process_key(0x0061u32, 38u32, 0u32, false)
+    let _ = s.ime_process_key(0x0061u32, 38u32, 0u32, true)
+    let _ = pump_ime_cycle(mut s, mut ev, 8u64, mut pre_hits, mut com_hits)
+
+    let val = s.value_of(entry) ?? ""
+    log_out("IBUS_PROBE backend=${info.backend_kind} daemon=${daemon} eng_ok=${eng_ok} preedit=${pre_hits} commit=${com_hits} value=${val}")
+    vein_host_linux.LinuxSession.close(move s)
+    if eng_ok && pre_hits > 0u64 && com_hits > 0u64 && val == "á" { 0u8 } else { 35u8 }
+}
+
+priv fn run_atspi_server() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_linux.LinuxSession.open(
+        480.0, 340.0, "Vein Linux ATSPI Live", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 40u8 }
+    if !s.has_a11y_cap() {
+        vein_host_linux.LinuxSession.close(move s)
+        return 41u8
+    }
+    let bridge = vein_host_linux.LinuxA11yBridge.new(s.window_id())
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let vol: u64 = 4u64
+    let show_banner: bool = true
+    let chk: ui.CheckState = .Mixed
+
+    if !commit_session_nodes(mut s, native_a11y_scene(show_banner, chk, vol, 1u64)) {
+        vein_host_linux.LinuxSession.close(move s)
+        return 42u8
+    }
+    if !s.step_and_present_freetype_a11y() || pump_promoted(mut s, mut ev, 80u64) is .None {
+        vein_host_linux.LinuxSession.close(move s)
+        return 43u8
+    }
+    let synced = s.sync_confirmed_a11y(mut bridge)
+    let _ = s.a11y_announce("Vein Linux ATSPI Live ready", true)
+    let bus_st = s.a11y_bus_status()
+    log_out("ATSPI_READY bus_status=${bus_st} synced=${synced} backend=${s.adapter_info().backend_kind}")
+
+    for _tick in 0u64..400u64 {
+        let n = s.poll_events(25u64, mut ev)
+        for i in 0u64..n {
+            let e = ev[i]
+            if e.kind == ui.engine.EV_QUIT {
+                vein_host_linux.LinuxSession.close(move s)
+                return 0u8
+            }
+            if e.kind == ui.engine.EV_A11Y_ACTION {
+                if s.route_a11y_host_event(e) is .Some(.Ok(out)) {
+                    let act = out.action ?? 0u64
+                    if act == 401u64 {
+                        if vol + 2u64 <= 10u64 { vol += 2u64 } else { vol = 10u64 }
+                    } else if act == 501u64 {
+                        show_banner = false
+                        chk = .On
+                    }
+                    if commit_session_nodes(mut s, native_a11y_scene(show_banner, chk, vol, 1u64)) {
+                        if s.step_and_present_freetype_a11y() && !(pump_promoted(mut s, mut ev, 60u64) is .None) {
+                            let _ = s.sync_confirmed_a11y(mut bridge)
+                        }
+                    }
+                    log_out("ATSPI_ACTION action=${act} vol=${vol} banner=${show_banner}")
+                }
+            } else {
+                if !s.route_host_event(e) {
+                    vein_host_linux.LinuxSession.close(move s)
+                    return 0u8
+                }
+            }
+        }
+    }
+    vein_host_linux.LinuxSession.close(move s)
+    0u8
+}
+
+priv fn open_native_list(move rows: Vec<vein_ui_engine.ListRecord>) -> Option<vein_ui_engine.KeyedList> {
+    try {
+        .Some(vein_ui_engine.KeyedList.open(move rows, NATIVE_LIST_WIDTH, NATIVE_LIST_VIEW_H, NATIVE_LIST_OVERSCAN)?)
+    } catch { _ => .None }
+}
+
+priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio, std.sys.Env } {
+    let cycles = parse_u64_or(std.sys.Env.var("VEIN_GATE_CYCLES"), 100u64)
+    let soak_secs = parse_u64_or(std.sys.Env.var("VEIN_GATE_SOAK_SECS"), 0u64)
+    let base = native_seeded_records(NATIVE_RECORD_COUNT)
+    let chart0 = native_compute_chart(base, .None)
+
+    let total_alloc: u64 = 0u64
+    let total_reclaim: u64 = 0u64
+    let total_gpu_up: u64 = 0u64
+    let total_gpu_rel: u64 = 0u64
+    let cycles_ok: u64 = 0u64
+    let max_cold_ns: u64 = 0u64
+    let max_input_ns: u64 = 0u64
+    let last_backend = "Headless"
+    let last_adapter = ""
+    let is_llvmpipe = true
+
+    for c in 0u64..cycles {
+        let t0 = ui.WindowHost.now_ns()
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            420.0, 440.0, "Vein Linux Gate Cycle", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 128u64,
+        ) else { return 60u8 }
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s, 8u64, 4u64, 16u64)
+        let info = s.adapter_info()
+        last_backend = "${info.backend_kind}"
+        last_adapter = info.name.clone()
+        is_llvmpipe = info.classification == .SoftwareLavapipe
+        let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+
+        let .Some(l) = open_native_list(native_to_list_records(base)) else {
+            vein_host_linux.LinuxSession.close(move s)
+            return 61u8
+        }
+        let rgba = native_64x64_rgba(c)
+        let .Ok(lease) = br.upload_image(mut s, rgba.view_of(), 64u64, 64u64) else {
+            vein_ui_engine.KeyedList.close(move l)
+            vein_host_linux.LinuxSession.close(move s)
+            return 62u8
+        }
+
+        let nodes = native_gate_nodes(chart0, .None, 1u64, NATIVE_LIST_WIDTH, lease.slot)
+        nodes.push(l.node())
+        if !commit_session_nodes(mut s, move nodes) {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 63u8
+        }
+        if !(br.step_and_present_with(mut s, [lease]) is .Ok(_)) || pump_bridge_promoted(mut br, mut s, mut ev, 80u64) is .None {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 64u8
+        }
+        let t1 = ui.WindowHost.now_ns()
+        let cold_dt = if t1 > t0 { t1 - t0 } else { 0u64 }
+        if cold_dt > max_cold_ns { max_cold_ns = cold_dt }
+
+        // Select + scroll interaction frame.
+        let t2 = ui.WindowHost.now_ns()
+        let sel = (c * 97u64) % NATIVE_RECORD_COUNT + 1u64
+        let _ = l.select(sel)
+        let _ = l.scroll_delta(28.0)
+        let nodes2 = native_gate_nodes(chart0, .Some(sel), 2u64, NATIVE_LIST_WIDTH, lease.slot)
+        nodes2.push(l.node())
+        if !commit_session_nodes(mut s, move nodes2) {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 65u8
+        }
+        if !(br.step_and_present_with(mut s, [lease]) is .Ok(_)) || pump_bridge_promoted(mut br, mut s, mut ev, 80u64) is .None {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 66u8
+        }
+        let t3 = ui.WindowHost.now_ns()
+        let in_dt = if t3 > t2 { t3 - t2 } else { 0u64 }
+        if in_dt > max_input_ns { max_input_ns = in_dt }
+        log_out("GATE_CYCLE idx=${c} cold_ns=${cold_dt} input_ns=${in_dt}")
+
+        vein_ui_engine.KeyedList.close(move l)
+        br.teardown(mut s)
+        let st = br.stats()
+        total_alloc += st.pool.allocated_total
+        total_reclaim += st.pool.reclaimed_total
+        total_gpu_up += st.gpu_uploads
+        total_gpu_rel += st.reclaimed_gpu_textures
+        if st.pool.active_count == 0u64 && st.pool.retired_pending_count == 0u64 && st.gpu_uploads == st.reclaimed_gpu_textures {
+            cycles_ok += 1u64
+        }
+        vein_host_linux.LinuxSession.close(move s)
+    }
+
+    if soak_secs > 0u64 {
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            420.0, 440.0, "Vein Linux Gate Soak", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 128u64,
+        ) else { return 67u8 }
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s, 8u64, 4u64, 16u64)
+        let .Some(l) = open_native_list(native_to_list_records(base)) else {
+            vein_host_linux.LinuxSession.close(move s)
+            return 68u8
+        }
+        let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+        let rgba = native_64x64_rgba(0u64)
+        let .Ok(lease) = br.upload_image(mut s, rgba.view_of(), 64u64, 64u64) else {
+            vein_ui_engine.KeyedList.close(move l)
+            vein_host_linux.LinuxSession.close(move s)
+            return 69u8
+        }
+        // Commit frame 0 so surface settles, then measure 2s idle window with zero submits.
+        let ch0 = native_compute_chart(base, .None)
+        let init_nodes = native_gate_nodes(ch0, .None, 1u64, NATIVE_LIST_WIDTH, lease.slot)
+        init_nodes.push(l.node())
+        if commit_session_nodes(mut s, move init_nodes) {
+            if br.step_and_present_with(mut s, [lease]) is .Ok(_) {
+                let _ = pump_bridge_promoted(mut br, mut s, mut ev, 40u64)
+            }
+        }
+        let idle_t0 = ui.WindowHost.now_ns()
+        log_out("GATE_IDLE_BEGIN t_ns=${idle_t0}")
+        for _iw in 0u64..40u64 {
+            let _ = s.poll_events(50u64, mut ev)
+        }
+        let idle_t1 = ui.WindowHost.now_ns()
+        log_out("GATE_IDLE_END t_ns=${idle_t1} elapsed_ns=${if idle_t1 > idle_t0 { idle_t1 - idle_t0 } else { 0u64 }}")
+
+        let end_ns = ui.WindowHost.now_ns() + soak_secs * 1_000_000_000u64
+        let step_idx: u64 = 0u64
+        let prev_present_ns: u64 = 0u64
+        while ui.WindowHost.now_ns() < end_ns {
+            let b_sel = (step_idx % NATIVE_CHART_BUCKETS).to_u8()
+            let ch = native_compute_chart(base, .Some(b_sel))
+            let sel = (step_idx * 131u64) % NATIVE_RECORD_COUNT + 1u64
+            let _ = l.select(sel)
+            let nodes = native_gate_nodes(ch, .Some(sel), step_idx + 1u64, NATIVE_LIST_WIDTH, lease.slot)
+            nodes.push(l.node())
+            if !commit_session_nodes(mut s, move nodes) { break }
+            let ft0 = ui.WindowHost.now_ns()
+            if br.step_and_present_with(mut s, [lease]) is .Ok(_) {
+                if pump_bridge_promoted(mut br, mut s, mut ev, 40u64) is .Some(rec) {
+                    let ft1 = ui.WindowHost.now_ns()
+                    let dt = if ft1 > ft0 { ft1 - ft0 } else { 0u64 }
+                    let p_ns = rec.presented_ns() ?? 0u64
+                    let idt = if prev_present_ns > 0u64 && p_ns > prev_present_ns { p_ns - prev_present_ns } else { dt }
+                    prev_present_ns = p_ns
+                    log_out("GATE_SOAK_FRAME idx=${step_idx} sync_dt_ns=${dt} present_dt_ns=${idt}")
+                }
+            }
+            step_idx += 1u64
+        }
+        vein_ui_engine.KeyedList.close(move l)
+        br.teardown(mut s)
+        let st = br.stats()
+        total_alloc += st.pool.allocated_total
+        total_reclaim += st.pool.reclaimed_total
+        total_gpu_up += st.gpu_uploads
+        total_gpu_rel += st.reclaimed_gpu_textures
+        vein_host_linux.LinuxSession.close(move s)
+    }
+
+    log_out("GATE_SUMMARY backend=${last_backend} adapter=${last_adapter} is_llvmpipe=${is_llvmpipe} cycles=${cycles} cycles_ok=${cycles_ok} alloc=${total_alloc} reclaim=${total_reclaim} gpu_up=${total_gpu_up} gpu_rel=${total_gpu_rel} max_cold_ns=${max_cold_ns} max_input_ns=${max_input_ns}")
+    if cycles_ok == cycles && total_alloc == total_reclaim && total_gpu_up == total_gpu_rel { 0u8 } else { 70u8 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let mode = std.sys.Env.var("VEIN_NATIVE_MODE") ?? "ime_fcitx5"
+        if mode == "ime_fcitx5" {
+            run_fcitx5_probe()
+        } else if mode == "ime_ibus" {
+            run_ibus_probe()
+        } else if mode == "atspi_server" {
+            run_atspi_server()
+        } else if mode == "gate_cycles" {
+            run_gate_cycles()
+        } else {
+            99u8
+        }
+    }
+}

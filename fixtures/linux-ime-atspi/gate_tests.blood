@@ -1,0 +1,488 @@
+namespace vein_linux_ime_atspi
+
+pub const RECORD_COUNT: u64 = 10240u64
+pub const INSPECTOR_SEED: u64 = 0x5EED0018u64
+pub const CHART_BUCKETS: u64 = 16u64
+pub const LIST_WIDTH: f32 = 340.0
+pub const LIST_VIEW_H: f32 = 220.0
+pub const LIST_OVERSCAN: f32 = 48.0
+pub const WINDOW_CYCLES_TARGET: u64 = 100u64
+
+@derive(Copy, Eq, Show)
+pub enum RecordBand {
+    Ok
+    Warn
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub enum FilterMode {
+    All
+    WarnOrError
+    ErrorOnly
+}
+
+@derive(Copy, Eq, Show)
+pub enum SortOrder {
+    KeyAsc
+    LatencyDesc
+}
+
+pub struct WorkloadRecord {
+    id: u64
+    label: str
+    bucket: u8
+    band: RecordBand
+    latency_ms: u32
+}
+
+@derive(Copy, Eq)
+pub struct ChartSummary {
+    buckets: [u64; 16]
+    max_count: u64
+    total_records: u64
+    selected_bucket: Option<u8>
+}
+
+pub fn make_64x64_rgba(cycle: u64) -> Vec<u8> {
+    let w: u64 = 64u64
+    let h: u64 = 64u64
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    let base_r: u8 = ((cycle * 37u64) % 200u64 + 32u64).to_u8()
+    let base_b: u8 = ((cycle * 53u64) % 200u64 + 32u64).to_u8()
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 8u64 + y / 8u64) % 2u64) == 0u64
+            px.push(if even { base_r } else { 28u8 })
+            px.push(if even { 180u8 } else { 64u8 })
+            px.push(if even { 48u8 } else { base_b })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+priv fn splitmix64(seed: u64) -> u64 {
+    let x = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    let r1 = (x << 19u64) | (x >> 45u64)
+    let r2 = (x << 37u64) | (x >> 27u64)
+    x ^ r1 ^ r2
+}
+
+pub fn seeded_records(count: u64) -> Vec<WorkloadRecord> {
+    let out: Vec<WorkloadRecord> = Vec.with_capacity<WorkloadRecord>(count)
+    let rng = INSPECTOR_SEED
+    for i in 0u64..count {
+        rng = splitmix64(rng ^ (i + 1u64))
+        let b = ((rng >> 28u64) % CHART_BUCKETS).to_u8()
+        rng = splitmix64(rng)
+        let lat = ((rng >> 24u64) % 400u64).to_u32() + 1u32
+        let band: RecordBand = if b >= 14u8 {
+            .Error
+        } else if b >= 9u8 {
+            .Warn
+        } else {
+            .Ok
+        }
+        let id = i + 1u64
+        out.push(WorkloadRecord {
+            id
+            label: "rec-${id}-b${b}-${lat}ms"
+            bucket: b
+            band
+            latency_ms: lat
+        })
+    }
+    out
+}
+
+pub fn to_list_records(recs: Vec<WorkloadRecord>) -> Vec<vein_ui_engine.ListRecord> {
+    let out: Vec<vein_ui_engine.ListRecord> = Vec.with_capacity<vein_ui_engine.ListRecord>(recs.len())
+    for r in recs {
+        out.push(vein_ui_engine.ListRecord {
+            key: r.id
+            label: r.label.clone()
+            detail: "b=${r.bucket} lat=${r.latency_ms}ms"
+            estimate: 24.0
+            header: false
+        })
+    }
+    out
+}
+
+pub fn compute_chart(recs: Vec<WorkloadRecord>, selected_bucket: Option<u8>) -> ChartSummary {
+    let buckets = [0u64; 16]
+    let max_c: u64 = 0u64
+    let n = recs.len()
+    for r in recs {
+        let idx = r.bucket.to_u64()
+        if idx < CHART_BUCKETS {
+            buckets[idx] += 1u64
+            if buckets[idx] > max_c { max_c = buckets[idx] }
+        }
+    }
+    ChartSummary {
+        buckets
+        max_count: max_c
+        total_records: n
+        selected_bucket
+    }
+}
+
+pub fn chart_bar_id(bucket: u64) -> ui.Id {
+    vein_ui_engine.group_id("header").child("chart").child("chart_bars").child("bar_col_${bucket}").child("bar_${bucket}")
+}
+
+pub fn expected_bar_height(count: u64, max_count: u64, chart_h: f32) -> f32 {
+    if count == 0u64 || max_count == 0u64 {
+        4.0
+    } else {
+        let scaled = (count.to_f32() / max_count.to_f32()) * (chart_h - 4.0)
+        let h = 4.0 + scaled
+        if h > chart_h { chart_h } else { h }
+    }
+}
+
+pub fn chart_node(summary: ChartSummary, width: f32, chart_h: f32) -> vein_ui_engine.Node {
+    let gap: f32 = 2.0
+    let inner_w = width - gap * (CHART_BUCKETS - 1u64).to_f32()
+    let bar_w = std.num.max<f32>(4.0, inner_w / CHART_BUCKETS.to_f32())
+    let cols: Vec<vein_ui_engine.Node> = []
+    for k in 0u64..CHART_BUCKETS {
+        let count = summary.buckets[k]
+        let bar_h = expected_bar_height(count, summary.max_count, chart_h)
+        let pad_h = std.num.max<f32>(0.0, chart_h - bar_h)
+        let is_sel = summary.selected_bucket == .Some(k.to_u8())
+        let bar_color = if is_sel {
+            ui.Color.from_rgb(0xffaa22u32, 1.0)
+        } else if k >= 14u64 {
+            ui.Color.from_rgb(0xef4444u32, 1.0)
+        } else if k >= 9u64 {
+            ui.Color.from_rgb(0xf59e0bu32, 1.0)
+        } else {
+            ui.Color.from_rgb(0x3b82f6u32, 1.0)
+        }
+        let col_children: Vec<vein_ui_engine.Node> = []
+        if pad_h > 0.0 {
+            col_children.push(vein_ui_engine.Node {
+                key: "pad_${k}"
+                kind: .Rect
+                layout: ui.Box.fixed(bar_w, pad_h)
+            })
+        }
+        col_children.push(vein_ui_engine.Node {
+            key: "bar_${k}"
+            kind: .Rect
+            layout: ui.Box.fixed(bar_w, bar_h)
+            paint: vein_ui_engine.NodePaint { bg: .Some(bar_color), radius: 2.0 }
+        })
+        cols.push(vein_ui_engine.Node {
+            key: "bar_col_${k}"
+            kind: .Column
+            layout: ui.Box.fixed(bar_w, chart_h)
+            children: move col_children
+        })
+    }
+    vein_ui_engine.Node {
+        key: "chart"
+        kind: .Column
+        layout: ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }
+        children: [
+            vein_ui_engine.Node {
+                key: "chart_title"
+                kind: .Text { label: "Distribution (${summary.total_records} rows, max=${summary.max_count})" }
+                layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+            },
+            vein_ui_engine.Node {
+                key: "chart_bars"
+                kind: .Row
+                layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: chart_h }, gap: 2.0 }
+                children: move cols
+            },
+        ]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn paint_chart_canvas(summary: ChartSummary, mut c: ui.canvas.Ctx, width: f32, height: f32) {
+    ui.canvas.Ctx.begin(mut c)
+    let axis = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.srgb(96u8, 104u8, 120u8, 1.0) }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(0.0, height - 1.0), ui.canvas.Pt.new(width, height - 1.0), axis)
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(1.0, 0.0), ui.canvas.Pt.new(1.0, height - 1.0), axis)
+    let slot_w = (width - 4.0) / CHART_BUCKETS.to_f32()
+    let bar_w = slot_w - 2.0
+    for k in 0u64..CHART_BUCKETS {
+        let x0 = 4.0 + k.to_f32() * slot_w
+        let x1 = x0 + bar_w
+        let h = expected_bar_height(summary.buckets[k], summary.max_count, height - 2.0)
+        let y0 = height - 2.0 - h
+        let y1 = height - 2.0
+        let ink = if summary.selected_bucket == .Some(k.to_u8()) {
+            ui.Color.srgb(255u8, 170u8, 34u8, 1.0)
+        } else {
+            ui.Color.srgb(59u8, 130u8, 246u8, 1.0)
+        }
+        ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), ink, 0u32)
+        ui.canvas.Ctx.tri_solid(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), ink, 0u32)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.StrokeStyle { width: 1.0, ink })
+    }
+}
+
+pub fn inspector_before_nodes(
+    filter_text: str,
+    sort: SortOrder,
+    filter: FilterMode,
+    summary: ChartSummary,
+    selected_id: Option<u64>,
+    revision: u64,
+    width: f32,
+    raster_slot: Option<u32>,
+) -> Vec<vein_ui_engine.Node> {
+    let hdr_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "filter_input"
+            kind: .Field { label: "Filter", value: filter_text.clone() }
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 30.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "status"
+            kind: .Text { label: "Rev ${revision} | ${summary.total_records} records" }
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+        },
+        chart_node(summary, width, 48.0),
+    ]
+    if raster_slot is .Some(slot) {
+        hdr_children.push(vein_ui_engine.Node {
+            key: "thumb"
+            kind: .Raster { slot }
+            layout: ui.Box.fixed(64.0, 64.0)
+        })
+    }
+    if selected_id is .Some(sid) {
+        hdr_children.push(vein_ui_engine.Node {
+            key: "sel"
+            kind: .Text { label: "Selected #${sid}" }
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 18.0 } }
+        })
+    }
+    let _ = sort
+    let _ = filter
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Column
+            layout: ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 4.0 }
+            children: move hdr_children
+        }
+    ]
+}
+
+@derive(Copy, Eq, Show)
+pub struct LinuxGateCeilings {
+    max_cold_p95_ns: u64 = 1_000_000_000u64
+    max_input_p95_ns: u64 = 100_000_000u64
+    max_idle_cpu_pct: f64 = 1.0
+    max_live_cpu_pct: f64 = 5.0
+    max_frame_dt_p95_ns: u64 = 16_700_000u64
+    min_window_cycles: u64 = 100u64
+    max_rss_bytes: u64 = 536_870_912u64
+    max_leaks: u64 = 0u64
+    full_soak_seconds: u64 = 7200u64
+}
+
+@derive(Copy)
+pub struct LinuxGateMetrics {
+    cold_p95_ns: u64
+    input_p95_ns: u64
+    idle_cpu_pct: f64
+    live_cpu_pct: f64
+    sync_dt_p95_ns: u64
+    pipelined_dt_p95_ns: u64
+    window_cycles_ok: u64
+    peak_rss_bytes: u64
+    peak_vm_size_bytes: u64
+    leaked_leases: u64
+    leaked_gpu_textures: u64
+    soak_seconds: u64
+    is_llvmpipe: bool
+    physical_gpu_available: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct LinuxGateVerdict {
+    cold_ok: bool
+    input_ok: bool
+    idle_cpu_ok: bool
+    live_cpu_ok: bool
+    sync_frame_target_ok: bool
+    pipelined_frame_target_ok: bool
+    cycles_ok: bool
+    rss_ok: bool
+    leaks_ok: bool
+    full_2h_soak_done: bool
+    non_hw_llvmpipe_partial: bool
+    physical_gpu_blocked: bool
+}
+
+pub fn LinuxGateVerdict.core_software_ok(v: LinuxGateVerdict) -> bool {
+    v.cold_ok && v.input_ok && v.idle_cpu_ok && v.live_cpu_ok
+        && v.cycles_ok && v.rss_ok && v.leaks_ok
+}
+
+pub fn evaluate_linux_gate(c: LinuxGateCeilings, m: LinuxGateMetrics) -> LinuxGateVerdict {
+    LinuxGateVerdict {
+        cold_ok: m.cold_p95_ns <= c.max_cold_p95_ns
+        input_ok: m.input_p95_ns <= c.max_input_p95_ns
+        idle_cpu_ok: m.idle_cpu_pct <= c.max_idle_cpu_pct
+        live_cpu_ok: m.live_cpu_pct <= c.max_live_cpu_pct
+        sync_frame_target_ok: m.sync_dt_p95_ns <= c.max_frame_dt_p95_ns
+        pipelined_frame_target_ok: m.pipelined_dt_p95_ns <= c.max_frame_dt_p95_ns
+        cycles_ok: m.window_cycles_ok >= c.min_window_cycles
+        rss_ok: m.peak_rss_bytes <= c.max_rss_bytes
+        leaks_ok: m.leaked_leases <= c.max_leaks && m.leaked_gpu_textures <= c.max_leaks
+        full_2h_soak_done: m.soak_seconds >= c.full_soak_seconds
+        non_hw_llvmpipe_partial: m.is_llvmpipe || !m.physical_gpu_available
+        physical_gpu_blocked: !m.physical_gpu_available
+    }
+}
+
+priv fn confirm_gate_fake(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+test "frozen #20 Workload v1 ceilings and llvmpipe partial / blocked-HW verdict semantics" {
+    let c = LinuxGateCeilings {}
+    let v_sw = evaluate_linux_gate(c, LinuxGateMetrics {
+        cold_p95_ns: 280_000_000u64
+        input_p95_ns: 25_000_000u64
+        idle_cpu_pct: 0.2
+        live_cpu_pct: 2.1
+        sync_dt_p95_ns: 28_000_000u64
+        pipelined_dt_p95_ns: 15_500_000u64
+        window_cycles_ok: 100u64
+        peak_rss_bytes: 120_000_000u64
+        peak_vm_size_bytes: 800_000_000u64
+        leaked_leases: 0u64
+        leaked_gpu_textures: 0u64
+        soak_seconds: 15u64
+        is_llvmpipe: true
+        physical_gpu_available: false
+    })
+    assert v_sw.core_software_ok()
+    assert v_sw.non_hw_llvmpipe_partial && v_sw.physical_gpu_blocked && !v_sw.full_2h_soak_done
+
+    let v_fail = evaluate_linux_gate(c, LinuxGateMetrics {
+        cold_p95_ns: 1_100_000_000u64
+        input_p95_ns: 120_000_000u64
+        idle_cpu_pct: 1.5
+        live_cpu_pct: 6.0
+        sync_dt_p95_ns: 35_000_000u64
+        pipelined_dt_p95_ns: 22_000_000u64
+        window_cycles_ok: 99u64
+        peak_rss_bytes: 600_000_000u64
+        peak_vm_size_bytes: 900_000_000u64
+        leaked_leases: 1u64
+        leaked_gpu_textures: 1u64
+        soak_seconds: 15u64
+        is_llvmpipe: true
+        physical_gpu_available: false
+    })
+    assert !v_fail.cold_ok && !v_fail.input_ok && !v_fail.idle_cpu_ok && !v_fail.live_cpu_ok
+    assert !v_fail.cycles_ok && !v_fail.rss_ok && !v_fail.leaks_ok && !v_fail.core_software_ok()
+}
+
+test "100 Linux portable #20 Workload v1 cycles with 10240 records, seed 0x5EED0018, and 64x64 texture leak zero leases" {
+    let base = seeded_records(RECORD_COUNT)
+    assert base.len() == RECORD_COUNT
+    let chart0 = compute_chart(base, .None)
+    let total_alloc: u64 = 0u64
+    let total_reclaim: u64 = 0u64
+
+    for cycle in 0u64..WINDOW_CYCLES_TARGET {
+        let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+        defer vein_ui_engine.KeyedList.close(move l)
+        let t = vein_ui_engine.Tree.open(128u64, 400.0, 440.0)
+        defer vein_ui_engine.Tree.close(move t)
+        let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 8u64, cycle + 1u64, 1u64)
+        let shell = ui.FakeShell {}
+        let .Ok(lease) = pool.acquire(1u32, .Image, 64u32, 64u32) else {
+            assert false
+            return
+        }
+
+        l.commit_with(mut t, inspector_before_nodes("", .KeyAsc, .All, chart0, .None, 1u64, LIST_WIDTH, .Some(1u32)), [], mut shell, ui.OutlineText {})?
+        let stamp1 = confirm_gate_fake(mut t, 1u64)
+        let .Ok(flight1) = pool.submit_frame(stamp1, 1u64, [lease]) else {
+            assert false
+            return
+        }
+        let rec1 = vein_ui_engine.FrameReceipt {
+            host_handle: 1u64
+            device_gen: cycle + 1u64
+            layer_gen: 1u64
+            stamp: stamp1
+            submit_serial: 1u64
+            status: .Confirmed { presented_ns: (cycle + 1u64) * 16_666_667u64 }
+        }
+        assert pool.settle_receipt(rec1) is .Ok(_)
+        let _ = flight1
+
+        let sel = (cycle * 97u64) % RECORD_COUNT + 1u64
+        assert l.select(sel)
+        let _ = l.scroll_delta(28.0)
+        assert l.realized_count() <= 24u64
+        assert t.presented_geometry(vein_ui_engine.list_row_id(9999u64)) == .Err(.NotMounted)
+
+        let dead = pool.invalidate_for_recovery(0u64, 0u64, true)
+        assert dead.len() == 1u64
+        let st = pool.stats()
+        assert st.active_count == 0u64 && st.retired_pending_count == 0u64 && st.in_flight_count == 0u64
+        assert st.allocated_total == 1u64 && st.reclaimed_total == 1u64 && st.live_bytes_estimate == 0u64
+        total_alloc += st.allocated_total
+        total_reclaim += st.reclaimed_total
+    }
+
+    assert total_alloc == WINDOW_CYCLES_TARGET && total_reclaim == WINDOW_CYCLES_TARGET
+}
+
+test "frozen 10k chart bars and zero-alloc ui.canvas Ctx stay within bounds" {
+    let base = seeded_records(RECORD_COUNT)
+    let chart = compute_chart(base, .Some(5u8))
+    let l = vein_ui_engine.KeyedList.open(to_list_records(base), LIST_WIDTH, LIST_VIEW_H, LIST_OVERSCAN)?
+    defer vein_ui_engine.KeyedList.close(move l)
+    let t = vein_ui_engine.Tree.open(128u64, 400.0, 440.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    l.commit_with(mut t, inspector_before_nodes("", .KeyAsc, .All, chart, .Some(5u64), 1u64, LIST_WIDTH, .None), [], mut shell, ui.OutlineText {})?
+    let _ = confirm_gate_fake(mut t, 1u64)
+
+    for k in 0u64..CHART_BUCKETS {
+        let .Ok(g) = t.presented_geometry(chart_bar_id(k)) else { assert false; return }
+        let exp_h = expected_bar_height(chart.buckets[k], chart.max_count, 48.0)
+        assert (g.rect.h - exp_h).abs() < 0.05
+    }
+
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, LIST_WIDTH, 48.0), 0u64)
+    let a0 = std.perf.heap_allocs()
+    for f in 0u64..60u64 {
+        ctx.t_ns = f * 16_666_667u64
+        paint_chart_canvas(chart, mut ctx, LIST_WIDTH, 48.0)
+        assert ctx.len() == 18u64 && ctx.tri_len() == 32u64
+    }
+    assert std.perf.heap_allocs() == a0
+}

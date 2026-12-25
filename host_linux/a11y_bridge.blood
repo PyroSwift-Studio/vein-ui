@@ -1,0 +1,390 @@
+namespace vein_host_linux
+
+pub const LINUX_A11Y_ACT_PRESS: u32 = ui.engine.A11Y_ACT_PRESS
+pub const LINUX_A11Y_ACT_FOCUS: u32 = ui.engine.A11Y_ACT_FOCUS
+pub const LINUX_A11Y_ACT_VOICE: u32 = ui.engine.A11Y_ACT_VOICE
+pub const LINUX_A11Y_ACT_INCREMENT: u32 = ui.LINUX_A11Y_ACT_INCREMENT
+pub const LINUX_A11Y_ACT_DECREMENT: u32 = ui.LINUX_A11Y_ACT_DECREMENT
+
+/// Native Linux AT-SPI2 adapter (`a11y_linux.c` + `host_linux/a11y_bridge.blood`)
+/// projects composite roles, tri-state checkboxes, ranges, and confirmed semantic diffs
+/// onto `org.a11y.Bus` / `org.a11y.atspi.Registry` while keeping
+/// `vein_ui_engine.native_composite_supported()` `false` for the portable contract.
+@budget(max_heap_allocs: 0)
+pub fn native_composite_supported() -> bool { true }
+
+/// Tracks the last receipt-confirmed `SemanticSnapshot` pushed to `UiLinuxA11y` (`a11y_linux.c`).
+pub struct LinuxA11yBridge {
+    priv last_stamp: ui.authority.Stamp
+    priv last_snapshot: Option<vein_ui_engine.SemanticSnapshot> = .None
+    priv sync_count: u64 = 0u64
+}
+
+pub fn LinuxA11yBridge.new(window_id: u64) -> LinuxA11yBridge {
+    LinuxA11yBridge {
+        last_stamp: ui.authority.Stamp { window: window_id, rev: 0u64 }
+    }
+}
+
+pub fn LinuxA11yBridge.last_synced_stamp(b: LinuxA11yBridge) -> ui.authority.Stamp { b.last_stamp }
+pub fn LinuxA11yBridge.sync_count(b: LinuxA11yBridge) -> u64 { b.sync_count }
+pub fn LinuxA11yBridge.last_snapshot(b: LinuxA11yBridge) -> Option<vein_ui_engine.SemanticSnapshot> {
+    if b.last_snapshot is .Some(s) {
+        .Some(clone_semantic_snapshot(s))
+    } else {
+        .None
+    }
+}
+
+priv fn clone_semantic_snapshot(s: vein_ui_engine.SemanticSnapshot) -> vein_ui_engine.SemanticSnapshot {
+    let nodes: Vec<vein_ui_engine.SemanticNode> = []
+    let index = std.Map.new<u64, u64>()
+    for n in s.nodes {
+        let at = nodes.len()
+        index.insert(n.id.bits, at)
+        nodes.push(vein_ui_engine.SemanticNode {
+            id: n.id
+            parent: n.parent
+            role: n.role
+            base_role: n.base_role
+            label: n.label.clone()
+            value: n.value.clone()
+            spoken: n.spoken.clone()
+            state: n.state
+            rect: n.rect
+            visible_rect: n.visible_rect
+            pixel_rect: n.pixel_rect
+            clip: n.clip
+            pos_in_set: n.pos_in_set
+            set_size: n.set_size
+            owner: n.owner
+            composite: n.composite
+            label_ref: n.label_ref
+            description_ref: n.description_ref
+            error_ref: n.error_ref
+            controls_ref: n.controls_ref
+            active_ref: n.active_ref
+        })
+    }
+    vein_ui_engine.SemanticSnapshot {
+        window: s.window
+        stamp: s.stamp
+        receipt: s.receipt
+        focus: s.focus
+        modal_active: s.modal_active
+        environment: s.environment
+        nodes: move nodes
+        index: move index
+    }
+}
+
+pub fn LinuxSession.has_a11y_cap(s: LinuxSession) -> bool {
+    !s.closed && s.window.is_open() && s.window.has_cap(ui.CAP_A11Y)
+}
+
+pub fn LinuxSession.a11y_bus_status(s: LinuxSession) -> u64 needs { ui.LinuxHost } {
+    if s.closed || s.host_handle == 0u64 { return 0u64 }
+    ui.LinuxHost.a11y_bus_status(s.host_handle)
+}
+
+pub fn LinuxSession.semantic_snapshot(
+    s: LinuxSession,
+) -> Result<vein_ui_engine.SemanticSnapshot, vein_ui_engine.SemanticError> {
+    s.tree.semantic_snapshot()
+}
+
+pub fn LinuxSession.semantic_node(
+    s: LinuxSession,
+    id: ui.Id,
+) -> Result<vein_ui_engine.SemanticNode, vein_ui_engine.SemanticError> {
+    s.tree.semantic_node(id)
+}
+
+pub fn LinuxSession.environment(s: LinuxSession) -> vein_ui_engine.Environment {
+    s.tree.environment()
+}
+
+pub fn LinuxSession.set_environment(mut s: LinuxSession, env: vein_ui_engine.Environment) -> bool {
+    s.tree.set_environment(env)
+}
+
+pub fn LinuxSession.environment_a11y(s: LinuxSession) -> vein_ui_engine.EnvironmentA11y {
+    s.tree.environment_a11y()
+}
+
+pub fn LinuxSession.invoke_semantic_action(
+    mut s: LinuxSession,
+    expected_stamp: ui.authority.Stamp,
+    id: ui.Id,
+    expected_owner: Option<ui.authority.Owner>,
+    kind: vein_ui_engine.SemanticActionKind,
+) -> Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError> {
+    s.tree.invoke_semantic_action(expected_stamp, id, expected_owner, kind)
+}
+
+pub fn LinuxSession.a11y_announce(s: LinuxSession, text: str, polite: bool) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.a11y_announce(text, polite)
+}
+
+priv fn clear_staged_window_a11y(mut win: ui.Window) {
+    win.a11y_nodes.clear()
+    win.a11y_removed.clear()
+    win.a11y_bytes.clear()
+    win.a11y_focus_changed = false
+    win.a11y_dirty = false
+}
+
+priv fn LinuxSession.step_and_present_a11y_with(
+    mut s: LinuxSession,
+    use_freetype: bool,
+    offscreen: bool,
+) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    if s.device_lost { return false }
+    let kind = if use_freetype {
+        let ft = LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+        s.tree.step_frame(mut s.window, ft)
+    } else {
+        s.tree.step_frame(mut s.window, ui.OutlineText {})
+    }
+    // Defer native UiLinuxA11y update until the presentation receipt promotes this frame.
+    clear_staged_window_a11y(mut s.window)
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let serial = ui.LinuxHost.receipt_arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    s.stats.armed += 1u64
+    let empty: [u8; 0] = []
+    let _ = if offscreen {
+        s.window.flush_offscreen(empty, kind, false)
+    } else {
+        s.window.flush(empty, kind, s.tree.wants_frame_now())
+    }
+    s.sync_identity()
+    true
+}
+
+/// Steps `Tree` and submits a receipt-armed frame without flushing unconfirmed `a11y` nodes
+/// into `a11y_linux.c`. Call `sync_confirmed_a11y` after `poll_receipts()` returns `.Promoted`.
+pub fn LinuxSession.step_and_present_a11y(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_a11y_with(false, false)
+}
+
+/// Offscreen variant of `step_and_present_a11y`.
+pub fn LinuxSession.step_and_present_a11y_offscreen(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_a11y_with(false, true)
+}
+
+/// FreeType/HarfBuzz-measured variant of `step_and_present_a11y`.
+pub fn LinuxSession.step_and_present_freetype_a11y(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_a11y_with(true, false)
+}
+
+/// FreeType/HarfBuzz-measured offscreen variant of `step_and_present_a11y`.
+pub fn LinuxSession.step_and_present_freetype_a11y_offscreen(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_a11y_with(true, true)
+}
+
+priv fn clamp_u32(v: u64) -> u32 {
+    if v > 4294967295u64 { 4294967295u32 } else { v.to_u32() }
+}
+
+priv fn push_utf8_bytes(mut dst: Vec<u8>, s: str) -> (u32, u32) {
+    if s.len == 0u64 { return (0u32, 0u32) }
+    let at = dst.len()
+    if at > 4294967295u64 || s.len > 4294967295u64 - at { return (0u32, 0u32) }
+    let raw = std.bytes.of_str(s)
+    for b in raw.view_of() { dst.push(b) }
+    (at.to_u32(), s.len.to_u32())
+}
+
+priv fn comp_role_code(c: Option<ui.CompositeSem>) -> u16 {
+    let .Some(sem) = c else { return ui.LINUX_A11Y_COMP_NONE }
+    match sem.role {
+        .ListBox => ui.LINUX_A11Y_COMP_LIST_BOX
+        .Option => ui.LINUX_A11Y_COMP_OPTION
+        .TabList => ui.LINUX_A11Y_COMP_TAB_LIST
+        .Tab => ui.LINUX_A11Y_COMP_TAB
+        .TabPanel => ui.LINUX_A11Y_COMP_TAB_PANEL
+        .Range => ui.LINUX_A11Y_COMP_RANGE
+        .Checkbox => ui.LINUX_A11Y_COMP_CHECKBOX
+        .Radio => ui.LINUX_A11Y_COMP_RADIO
+        .Alert => ui.LINUX_A11Y_COMP_ALERT
+        .TextEntry => ui.LINUX_A11Y_COMP_TEXT_ENTRY
+    }
+}
+
+priv fn comp_check_code(chk: ui.CheckState) -> u16 {
+    match chk {
+        .Unset => ui.LINUX_A11Y_CHECK_UNSET
+        .Off => ui.LINUX_A11Y_CHECK_OFF
+        .On => ui.LINUX_A11Y_CHECK_ON
+        .Mixed => ui.LINUX_A11Y_CHECK_MIXED
+    }
+}
+
+priv fn format_range_value(r: ui.RangeSem) -> str {
+    let out = ""
+    out.push_u64(r.value)
+    out.push("|")
+    out.push_u64(r.min)
+    out.push("|")
+    out.push_u64(r.max)
+    out.push("|")
+    out.push_u64(r.step)
+    out
+}
+
+priv fn node_flags_byte(st: vein_ui_engine.SemanticState) -> u8 {
+    let f: u8 = 0u8
+    if st.checked == .On { f |= ui.CHECKED }
+    if st.expanded { f |= ui.EXPANDED }
+    if st.selected { f |= ui.SELECTED }
+    if st.disabled { f |= ui.DISABLED }
+    if st.selectable { f |= ui.SELECTABLE }
+    if st.read_only { f |= ui.READ_ONLY }
+    f
+}
+
+/// Projects the single receipt-confirmed `SemanticSnapshot` onto Linux `UiLinuxA11y`
+/// (`a11y_linux.c` / AT-SPI2 D-Bus) via `WindowHost.a11y_update`, encoding composite
+/// roles/checked/ranges into `UiA11yNode.reserved` and parent-relative bounds.
+pub fn LinuxSession.sync_confirmed_a11y(
+    s: LinuxSession,
+    mut bridge: LinuxA11yBridge,
+) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() || s.host_handle == 0u64 { return false }
+    if !s.window.has_cap(ui.CAP_A11Y) { return false }
+    let .Ok(snap) = s.tree.semantic_snapshot() else { return false }
+
+    let removed: Vec<u64> = []
+    let focus_changed = true
+    if bridge.last_snapshot is .Some(prev) {
+        let diff = vein_ui_engine.semantic_diff(prev, snap)
+        if diff.is_empty() && bridge.last_stamp == snap.stamp {
+            return true
+        }
+        for rid in diff.removed { removed.push(rid.bits) }
+        focus_changed = diff.focus_changed || bridge.last_stamp.rev == 0u64
+    }
+
+    let nodes: Vec<ui.engine.A11yNode> = Vec.with_capacity<ui.engine.A11yNode>(snap.nodes.len())
+    let bytes: Vec<u8> = []
+    for n in snap.nodes {
+        let (lat, llen) = push_utf8_bytes(mut bytes, n.label)
+        let val_str = if n.role == .Range && n.state.range is .Some(r) {
+            format_range_value(r)
+        } else if (n.role == .Checkbox || n.role == .Switch) && n.state.checked == .Mixed && n.value.len == 0u64 {
+            "mixed"
+        } else {
+            n.value.clone()
+        }
+        let (vat, vlen) = push_utf8_bytes(mut bytes, val_str)
+        let reserved = comp_role_code(n.composite) | (comp_check_code(n.state.checked) << 8u16)
+        nodes.push(ui.engine.A11yNode {
+            id: n.id.bits
+            parent: n.parent.bits
+            x: n.rect.x
+            y: n.rect.y
+            w: n.rect.w
+            h: n.rect.h
+            label_at: lat
+            label_len: llen
+            value_at: vat
+            value_len: vlen
+            pos_in_set: clamp_u32(n.pos_in_set)
+            set_size: clamp_u32(n.set_size)
+            role: n.base_role.raw()
+            flags: node_flags_byte(n.state)
+            reserved
+            pad: 0u32
+        })
+    }
+
+    let ok = ui.WindowHost.a11y_update(
+        s.host_handle,
+        nodes.view_of(),
+        removed.view_of(),
+        bytes.view_of(),
+        snap.focus.bits,
+        ui.engine.shell_flag(focus_changed),
+    ) == 1u64
+    if ok {
+        bridge.last_stamp = snap.stamp
+        bridge.last_snapshot = .Some(move snap)
+        bridge.sync_count += 1u64
+    }
+    ok
+}
+
+/// Routes a native `EV_A11Y_ACTION` (`PRESS`, `FOCUS`, `VOICE`, `INCREMENT`, `DECREMENT`)
+/// strictly against the receipt-confirmed `PresentedSnapshot`, rejecting stale/removed/occluded/
+/// disabled targets without mutating live `Tree` state.
+pub fn LinuxSession.route_a11y_host_event(
+    mut s: LinuxSession,
+    ev: ui.engine.HostEvent,
+) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> {
+    if ev.kind != ui.engine.EV_A11Y_ACTION { return .None }
+    let id = ui.engine.a11y_event_id(ev)
+    let act: Option<vein_ui_engine.SemanticActionKind> = if ev.mods == LINUX_A11Y_ACT_PRESS {
+        .Some(.Press)
+    } else if ev.mods == LINUX_A11Y_ACT_FOCUS {
+        .Some(.Focus)
+    } else if ev.mods == LINUX_A11Y_ACT_VOICE {
+        .Some(.Voice)
+    } else if ev.mods == LINUX_A11Y_ACT_INCREMENT {
+        .Some(.Increment)
+    } else if ev.mods == LINUX_A11Y_ACT_DECREMENT {
+        .Some(.Decrement)
+    } else {
+        .None
+    }
+    let .Some(kind) = act else {
+        return .Some(.Err(.UnsupportedAction))
+    }
+    .Some(s.tree.invoke_semantic_action(s.tree.presented_stamp(), id, .None, kind))
+}
