@@ -22,7 +22,7 @@ or opt-in animation. Set `modal`, `dismiss_on_escape`, `dismiss_on_outside`
 and `dismiss_action` on the spec. The emitted action is a dismissal **request**;
 the caller closes/replaces the panel through its normal next commit. A modal
 uses the existing full-viewport input barrier while its anchor and panel are
-visible. A nonmodal panel blocks hits on its own area, not all base input;
+visible. A later portal must anchor within the highest visible modal or a portal transitively owned by it; an unrelated background anchor cannot open an input path through that modal. A nonmodal panel blocks hits on its own area, not all base input;
 a dismissing outside press cancels capture and consumes its matching release.
 
 ## One projected pose

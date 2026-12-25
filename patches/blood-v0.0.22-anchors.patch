@@ -56,7 +56,7 @@
              let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -345,6 +345,68 @@
+@@ -345,6 +345,110 @@
          }
      }
      (node_state, p_alpha * st.opacity_window.apply(eff_op), has_fx)
@@ -96,9 +96,51 @@
 +    false
 +}
 +
++/// A later portal cannot jump above a visible modal merely by being declared
++/// later. Its anchor must be inside that modal, or inside a previously shown
++/// portal transitively owned by the modal. Node indices descend on every
++/// owner hop, with at most the admitted 32 markers.
++@budget(max_heap_allocs: 0)
++priv fn anchor_within_modal(decl: Decl, shown: Shown, id: ui.Id, before: u64) -> bool {
++    let modal = ui.NO_NODE
++    for a in decl.anchors {
++        let n = a.node.to_u64()
++        if a.gate_only || n >= before || n >= shown.alpha.len() || !(shown.alpha[n] > 0.0) { continue }
++        let .Some(pol) = a.policy else { continue }
++        if !pol.modal { continue }
++        let area = clip_to(shown.clip[n], shown.presented[n])
++        if area.w > 0.0 && area.h > 0.0 && (modal == ui.NO_NODE || a.node > modal) { modal = a.node }
++    }
++    if modal == ui.NO_NODE { return true }
++    let target = id
++    for hop in 0..32u64 {
++        let .Some(node) = decl.find(target) else { return false }
++        let n = node.to_u64()
++        if n >= before || n >= shown.alpha.len() || !(shown.alpha[n] > 0.0) { return false }
++        if node >= modal && node < decl.end[modal.to_u64()] { return true }
++        let owner = ui.NO_NODE
++        let owner_anchor = ui.Id.none()
++        for a in decl.anchors {
++            let p = a.node.to_u64()
++            if a.gate_only || a.policy is .None || p > n || n >= decl.end[p] ||
++                p >= shown.alpha.len() || !(shown.alpha[p] > 0.0) { continue }
++            if owner == ui.NO_NODE || a.node > owner {
++                owner = a.node
++                owner_anchor = a.anchor
++            }
++        }
++        if owner == ui.NO_NODE { return false }
++        let .Some(owner_node) = decl.find(owner_anchor) else { return false }
++        if owner_node >= owner { return false }
++        target = owner_anchor
++    }
++    false
++}
++
 +/// Uses only already-projected nodes in the current preorder, never a prior Shown.
 +@budget(max_heap_allocs: 0)
 +priv fn anchor_visible(decl: Decl, shown: Shown, id: ui.Id, before: u64, vp: ui.Rect) -> Option<ui.Rect> {
++    if !anchor_within_modal(decl, shown, id, before) { return .None }
 +    let .Some(node) = decl.find(id) else { return .None }
 +    let i = node.to_u64()
 +    if i >= before || i >= shown.presented.len() || i >= shown.alpha.len() || !(shown.alpha[i] > 0.0) { return .None }
@@ -125,7 +167,7 @@
  }
  
  /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
-@@ -445,6 +507,43 @@
+@@ -445,6 +549,43 @@
              r.w = ui.nonneg_f32(l.w + motion.at(id, .OffsetW, t_ns).x)
              r.h = ui.nonneg_f32(l.h + motion.at(id, .OffsetH, t_ns).x)
          }
