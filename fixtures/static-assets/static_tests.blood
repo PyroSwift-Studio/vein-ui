@@ -1,0 +1,166 @@
+namespace vein_static_assets
+
+test "malformed SVG must not produce a publishable surface" {
+    let doc: [u8] = "<svg width='4' height='4'><rect width='4' height='4' fill='#ff0000'/><"
+    let rejected = try {
+        let _ = vein_assets.prepare_svg(doc, 4u64, 4u64)?
+        false
+    } catch { _ => true }
+    assert rejected
+}
+
+
+test "simple icon preserves transparent quadrant at destination extents" {
+    for scale in [1u64, 2u64] {
+        let w = 2u64 * scale
+        let result = vein_assets.prepare_svg(icon(), w, w)?
+        assert result.w.to_u64() == w && result.h.to_u64() == w
+        for y in 0u64..w {
+            for x in 0u64..w {
+                let i = (y * w + x) * 4u64
+                let want: [u8; 4] = if x < scale { [255u8,0u8,0u8,255u8] } else if y < scale { [0u8,0u8,0u8,0u8] } else { [0u8,0u8,255u8,255u8] }
+                assert result.pixels[i..i+4u64].eq(want)
+            }
+        }
+    }
+}
+
+
+test "PNG preserves exact straight alpha and nearest destination scale" {
+    let encoded = png_fixture()
+    for scale in [1u64, 2u64] {
+        let w = 2u64 * scale
+        let result = vein_assets.prepare_png(encoded.view_of(), w, w)?
+        assert result.w.to_u64() == w && result.h.to_u64() == w
+        for y in 0u64..w {
+            for x in 0u64..w {
+                let i = (y * w + x) * 4u64
+                let want: [u8; 4] = if y < scale { if x < scale { [255u8,0u8,0u8,255u8] } else { [0u8,255u8,0u8,128u8] } } else { if x < scale { [0u8,0u8,255u8,255u8] } else { [0u8,0u8,0u8,0u8] } }
+                assert result.pixels[i..i+4u64].eq(want)
+            }
+        }
+    }
+}
+
+test "cache retains only exact raster keys, evicts within the fixed budget" {
+    let c = vein_assets.Cache.new()
+    let k1 = c.load(.Svg, icon(), 2u64, 2u64)?
+    let k2 = c.load(.Svg, icon(), 4u64, 4u64)?
+    assert k1 != k2 && c.len() == 2u64
+    assert c.load(.Svg, icon(), 2u64, 2u64)? == k1
+    assert c.hits() == 1u64 && c.used_bytes() == 80u64
+    let p = png_fixture()
+    let k3 = c.load(.Png, p.view_of(), 2u64, 2u64)?
+    assert c.len() == 2u64 && c.used_bytes() == 32u64
+    assert c.get(k1) is .Some(_) && c.get(k2) is .None && c.get(k3) is .Some(_)
+}
+
+test "unsupported or partial assets fail closed without a cache entry" {
+    let c = vein_assets.Cache.new()
+    for doc in [
+        "<svg width='2' height='2'><script/></svg>",
+        "<svg width='2' height='2'><use href='https://example.test'/></svg>",
+        "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000' filter='url(#x)'/></svg>",
+        "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/><",
+        "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/></svg><svg/>"
+    ] {
+        assert try { let _ = c.load(.Svg, doc, 2u64, 2u64)?; false } catch { _ => true }
+        assert c.len() == 0u64
+    }
+    let p = png_fixture()
+    p.push(0u8)
+    assert try { let _ = c.load(.Png, p.view_of(), 2u64, 2u64)?; false } catch { _ => true }
+    assert try { let _ = c.load(.Svg, icon(), 257u64, 2u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert c.len() == 0u64
+}
+
+
+test "retained asset image boxes, replacement placeholder and unmount" {
+    let w = ui.Scene.open<Msg>(16u64, 32.0, 40.0)
+    defer w.close()
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let app = Gallery { png: from_upload(ui.ImageId { raw: 7u32 }), svg: from_upload(ui.ImageId { raw: 8u32 }) }
+    let _ = w.step(app, mut sh, ui.OutlineText {})
+    let key = ui.key("root").child("svg")
+    let .Some(before) = w.rect_of(key) else { assert false; return }
+    assert before.w == 16.0 && before.h == 16.0
+    assert sh.core.fb.images.len() == 2u64
+    let rejected = try {
+        let _ = vein_assets.prepare_svg("<svg><script/></svg>", 16u64, 16u64)?
+        AssetView.MissingTexture
+    } catch { e => AssetView.Rejected(e) }
+    assert rejected is .Rejected(_)
+    app.svg = rejected
+    w.invalidate()
+    let _ = w.step(app, mut sh, ui.OutlineText {})
+    assert sh.core.fb.images.len() == 1u64
+    assert w.rect_of(key) == .Some(before)
+    app.svg = from_upload(ui.ImageId.none())
+    w.invalidate()
+    let _ = w.step(app, mut sh, ui.OutlineText {})
+    assert sh.core.fb.images.len() == 1u64 && w.rect_of(key) == .Some(before)
+    assert from_upload(ui.ImageId.external(ui.ExternalSlot { raw: 1u32 })) is .MissingTexture
+    app.mounted = false
+    w.invalidate()
+    let _ = w.step(app, mut sh, ui.OutlineText {})
+    assert sh.core.fb.images.len() == 0u64 && w.rect_of(key) is .None
+}
+
+test "pinned texture leases reject old generation and reclaim only on exact completion" {
+    let leases = ui.render_plan.LeaseTracker.new(4u64, 2u64, 4u64)
+    let .Some(old) = leases.bind(1u32, 1u64) else { assert false; return }
+    let plan = ui.render_plan.RenderPlan { device_gen: 1u64, passes: [.Color, .External { color: ui.render_plan.PassId { index: 0u32 }, texture: old }, .Present { color: ui.render_plan.PassId { index: 1u32 } }] }
+    let fence = ui.render_plan.submit(mut leases, plan)?
+    assert leases.retire(old) && leases.reclaim() is .None
+    let .Some(new) = leases.bind(1u32, 1u64) else { assert false; return }
+    assert new != old
+    assert try { let _ = ui.render_plan.submit(mut leases, plan)?; false } catch { ui.render_plan.PlanError.StaleTexture => true, _ => false }
+    assert ui.render_plan.complete(mut leases, fence) && leases.reclaim() == .Some(old)
+    assert !ui.render_plan.complete(mut leases, fence) && leases.reclaim() is .None
+}
+
+
+test "prepared pixels cannot cross a source replacement, scale change or device generation" {
+    let c = vein_assets.Cache.new()
+    let stamp = vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 2u64, h: 2u64 }
+    let first = c.prepare(stamp, .Svg, icon())?
+    assert c.current(stamp, first) is .Some(_)
+    let replacement = stamp
+    replacement.source_gen = 2u64
+    assert c.current(replacement, first) is .None
+    let second = c.prepare(replacement, .Svg, icon())?
+    assert c.current(replacement, second) is .Some(_)
+    let resize = replacement
+    resize.w = 4u64
+    resize.h = 4u64
+    assert c.current(resize, second) is .None
+    let device = replacement
+    device.device_gen = 2u64
+    assert c.current(device, second) is .None
+    let owner = stamp
+    owner.owner = 2u64
+    assert c.current(owner, first) is .None
+}
+
+test "encoded, source, SVG work and raster admission limits reject before cache publication" {
+    let c = vein_assets.Cache.new()
+    let bytes = Vec.with_capacity_u8(65537u64)
+    for _ in 0u64..65537u64 { bytes.push(65u8) }
+    assert try { let _ = c.load(.Svg, bytes.view_of(), 2u64, 2u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert try { let _ = c.load(.Svg, "<svg width='257' height='2'><rect x='0' y='0' width='1' height='1' fill='#ff0000'/></svg>", 2u64, 2u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    let doc = "<svg width='2' height='2'>"
+    let rect = "<rect x='0' y='0' width='1' height='1' fill='#ff0000'/>"
+    for _ in 0u64..17u64 { doc = "$doc$rect" }
+    doc = "$doc</svg>"
+    assert try { let _ = c.load(.Svg, doc, 2u64, 2u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    let p = png_fixture()
+    p[45u64] = p[45u64] ^ 1u8
+    assert try { let _ = c.load(.Png, p.view_of(), 2u64, 2u64)?; false } catch { vein_assets.Failure.Malformed => true, _ => false }
+    assert c.len() == 0u64 && c.used_bytes() == 0u64
+    let a = c.load(.Svg, icon(), 256u64, 256u64)?
+    let b = c.load(.Svg, icon(), 255u64, 256u64)?
+    assert c.used_bytes() == 523264u64 && c.get(a) is .Some(_) && c.get(b) is .Some(_)
+    // A failed larger/malformed request leaves both resident rasters untouched.
+    assert try { let _ = c.load(.Svg, "<svg>", 256u64, 256u64)?; false } catch { _ => true }
+    assert c.used_bytes() == 523264u64 && c.get(a) is .Some(_) && c.get(b) is .Some(_)
+}

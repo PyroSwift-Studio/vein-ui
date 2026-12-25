@@ -1,0 +1,2 @@
+BLOCKED: native Headless Window.open returned closed; no device/pixel evidence
+native_exit=10

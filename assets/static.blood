@@ -1,0 +1,231 @@
+namespace vein_assets
+
+@derive(Copy, Eq)
+pub enum Failure { Malformed, Unsupported, Budget }
+
+priv const SIDE: u64 = 256
+priv const LIMIT: u64 = 65536
+
+priv fn dim(bytes: [u8]) -> u64 fails { Failure } {
+    if bytes.len() == 0u64 || bytes.len() > 3u64 { fail Failure.Unsupported }
+    let n = 0u64
+    for b in bytes {
+        if b < 48u8 || b > 57u8 { fail Failure.Unsupported }
+        n = n * 10u64 + (b - 48u8).to_u64()
+    }
+    if n > SIDE { fail Failure.Budget }
+    n
+}
+
+priv fn plain_color(bytes: [u8]) -> bool {
+    if bytes.len() != 7u64 || bytes[0u64] != 35u8 { return false }
+    for b in bytes[1u64..7u64] {
+        if !(b >= 48u8 && b <= 57u8) && !(b >= 65u8 && b <= 70u8) && !(b >= 97u8 && b <= 102u8) { return false }
+    }
+    true
+}
+
+priv fn attribute_dim(t: xml.Token, buf: [u8], name: str) -> u64 fails { Failure } {
+    let .Some(a) = t.attr_qualified(buf, name) else { fail Failure.Malformed }
+    dim(a.raw_value(buf))?
+}
+
+/// Narrow authoring subset: integral, bounded canvas and at most 16 filled
+/// axis-aligned rectangles. No paths, recursive references, clipping, layers
+/// or scaling transforms, so upstream partial-work cutoffs are unreachable.
+priv fn validate_svg(data: [u8]) fails { Failure } {
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let root = false
+    let closed = false
+    let w = 0u64
+    let h = 0u64
+    let count = 0u64
+    loop {
+        let step = try { scanner.next()? } catch { _ => fail Failure.Malformed }
+        match step {
+            .Eof => break
+            .NeedMore => fail Failure.Malformed
+            .Token { token: t } => {
+                let buf = scanner.buffer()
+                let name = t.qualified(buf)
+                match t.kind {
+                    .Text => {
+                        for b in t.content(buf) {
+                            if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 { fail Failure.Unsupported }
+                        }
+                    }
+                    .StartTag => {
+                        if root || closed || !name.eq(b"svg") { fail Failure.Unsupported }
+                        root = true
+                        let attrs = t.attrs(buf)
+                        while attrs.next(buf) is .Some(a) {
+                            let key = a.qualified(buf)
+                            if key.eq(b"xmlns") {
+                                if !a.raw_value(buf).eq(b"http://www.w3.org/2000/svg") { fail Failure.Unsupported }
+                            } else if !key.eq(b"width") && !key.eq(b"height") { fail Failure.Unsupported }
+                        }
+                        w = attribute_dim(t, buf, "width")?
+                        h = attribute_dim(t, buf, "height")?
+                        if w == 0u64 || h == 0u64 { fail Failure.Malformed }
+                    }
+                    .EndTag => {
+                        if !root || closed || !name.eq(b"svg") { fail Failure.Malformed }
+                        closed = true
+                    }
+                    .EmptyTag => {
+                        if !root || closed || !name.eq(b"rect") { fail Failure.Unsupported }
+                        count += 1u64
+                        if count > 16u64 { fail Failure.Budget }
+                        let attrs = t.attrs(buf)
+                        while attrs.next(buf) is .Some(a) {
+                            let key = a.qualified(buf)
+                            if key.eq(b"fill") {
+                                if !plain_color(a.raw_value(buf)) { fail Failure.Unsupported }
+                            } else if !key.eq(b"x") && !key.eq(b"y") && !key.eq(b"width") && !key.eq(b"height") { fail Failure.Unsupported }
+                        }
+                        let x = attribute_dim(t, buf, "x")?
+                        let y = attribute_dim(t, buf, "y")?
+                        let rw = attribute_dim(t, buf, "width")?
+                        let rh = attribute_dim(t, buf, "height")?
+                        if t.attr_qualified(buf, "fill") is .None || rw == 0u64 || rh == 0u64 || x + rw > w || y + rh > h { fail Failure.Malformed }
+                    }
+                    _ => fail Failure.Unsupported
+                }
+            }
+        }
+    }
+    if !root || !closed || count == 0u64 { fail Failure.Malformed }
+}
+
+pub fn prepare_svg(data: [u8], w: u64, h: u64) -> image.Image fails { Failure } {
+    if data.len() > LIMIT || w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    validate_svg(data)?
+    let surface = try { svg.render(data, w, h)? } catch { _ => fail Failure.Malformed }
+    image.Image { w: surface.width.to_u32(), h: surface.height.to_u32(), pixels: move surface.pixels }
+}
+
+priv fn u32be(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() * 16777216u64 + data[at + 1u64].to_u64() * 65536u64 + data[at + 2u64].to_u64() * 256u64 + data[at + 3u64].to_u64()
+}
+
+/// Only plain, non-interlaced RGB8/RGBA8 PNG in the assumed-sRGB lane.
+/// Reject every ancillary chunk (including APNG and all color profiles).
+priv fn validate_png(data: [u8]) fails { Failure } {
+    if data.len() < 45u64 || !data[0u64..8u64].eq([137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) { fail Failure.Malformed }
+    let at = 8u64
+    let seen_ihdr = false
+    let seen_idat = false
+    let chunks = 0u64
+    while at < data.len() {
+        if data.len() - at < 12u64 { fail Failure.Malformed }
+        let n = u32be(data, at)
+        if n > data.len() - at - 12u64 { fail Failure.Malformed }
+        let name = data[at+4u64..at+8u64]
+        let crc_at = at + 8u64 + n
+        if std.hash.crc32_from(0u32, data[at+4u64..crc_at]).to_u64() != u32be(data, crc_at) { fail Failure.Malformed }
+        chunks += 1u64
+        if chunks > 32u64 { fail Failure.Budget }
+        if name.eq(b"IHDR") {
+            if seen_ihdr || at != 8u64 || n != 13u64 { fail Failure.Malformed }
+            let w = u32be(data, at+8u64)
+            let h = u32be(data, at+12u64)
+            if w == 0u64 || h == 0u64 { fail Failure.Malformed }
+            if w > SIDE || h > SIDE { fail Failure.Budget }
+            if data[at+16u64] != 8u8 || (data[at+17u64] != 2u8 && data[at+17u64] != 6u8) || data[at+18u64] != 0u8 || data[at+19u64] != 0u8 || data[at+20u64] != 0u8 { fail Failure.Unsupported }
+            seen_ihdr = true
+        } else if name.eq(b"IDAT") {
+            if !seen_ihdr { fail Failure.Malformed }
+            seen_idat = true
+        } else if name.eq(b"IEND") {
+            if !seen_idat || n != 0u64 || crc_at + 4u64 != data.len() { fail Failure.Malformed }
+            return
+        } else { fail Failure.Unsupported }
+        at = crc_at + 4u64
+    }
+    fail Failure.Malformed
+}
+
+pub fn prepare_png(data: [u8], w: u64, h: u64) -> image.Image fails { Failure } {
+    if data.len() > LIMIT || w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    validate_png(data)?
+    let src = try { image.decode(data, image.Caps { max_pixels: SIDE * SIDE, max_chunks: 32u64 })? } catch { _ => fail Failure.Malformed }
+    try { image.resample(src, w.to_u32(), h.to_u32(), .Nearest)? } catch { _ => fail Failure.Malformed }
+}
+
+@derive(Copy, Eq)
+pub enum Format { Png, Svg }
+
+/// Exact raster extent and format/subset domain; source generation is a
+/// separate publication concern, not part of immutable decoded content.
+@derive(Copy, Eq)
+pub struct RasterKey { format: Format, content: image.ContentDigest, w: u64, h: u64 }
+
+priv struct Entry { key: RasterKey, raster: image.Image }
+
+/// Two LRU rasters, each capped at 256x256x4. The third raster may temporarily
+/// coexist during preparation; this is not a process-wide RSS bound.
+pub struct Cache {
+    priv entries: Vec<Entry> = []
+    priv hits: u64 = 0u64
+}
+
+pub fn Cache.new() -> Cache { Cache {} }
+pub fn Cache.len(c: Cache) -> u64 { c.entries.len() }
+pub fn Cache.hits(c: Cache) -> u64 { c.hits }
+pub fn Cache.used_bytes(c: Cache) -> u64 {
+    let sum = 0u64
+    for e in c.entries { sum += e.raster.pixels.len() }
+    sum
+}
+
+pub fn Cache.get(c: Cache, key: RasterKey) -> Option<view image.Image> {
+    for i in 0u64..c.entries.len() {
+        if c.entries[i].key == key { return .Some(c.entries[i].raster) }
+    }
+    .None
+}
+
+pub fn Cache.load(mut c: Cache, format: Format, data: [u8], w: u64, h: u64) -> RasterKey fails { Failure } {
+    if data.len() > LIMIT || w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    let key = RasterKey { format, content: image.ContentDigest.of(data), w, h }
+    for i in 0u64..c.entries.len() {
+        if c.entries[i].key == key {
+            if i == 0u64 && c.entries.len() == 2u64 { c.entries.swap(0u64, 1u64) }
+            if c.hits != std.u64.MAX { c.hits += 1u64 }
+            return key
+        }
+    }
+    let raster = match format {
+        .Png => prepare_png(data, w, h)?,
+        .Svg => prepare_svg(data, w, h)?,
+    }
+    if c.entries.len() == 2u64 {
+        c.entries.swap(0u64, 1u64)
+        let _ = (try c.entries.pop()).ok()
+    }
+    c.entries.push(Entry { key, raster })
+    key
+}
+
+/// The caller's existing retained owner and source/device generations.
+@derive(Copy, Eq)
+pub struct Stamp { owner: u64, source_gen: u64, device_gen: u64, w: u64, h: u64 }
+
+/// Immutable preparation receipt, not a native texture or display receipt.
+@derive(Copy)
+pub struct Prepared { priv stamp: Stamp, priv key: RasterKey }
+
+pub fn Cache.prepare(mut c: Cache, stamp: Stamp, format: Format, data: [u8]) -> Prepared fails { Failure } {
+    if stamp.owner == 0u64 || stamp.source_gen == 0u64 || stamp.device_gen == 0u64 { fail Failure.Malformed }
+    let key = c.load(format, data, stamp.w, stamp.h)?
+    Prepared { stamp, key }
+}
+
+/// Revalidate immediately before host-thread upload. Eviction and all stale
+/// owner/source/device/extent changes fail closed; no GPU lifetime is implied.
+pub fn Cache.current(c: Cache, expected: Stamp, p: Prepared) -> Option<view image.Image> {
+    if expected != p.stamp { return .None }
+    c.get(p.key)
+}

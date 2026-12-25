@@ -1,0 +1,47 @@
+test "true headless upload and retained offscreen readback at both backing scales" {
+    provide { ui.WindowHost } {
+        let bytes = png_fixture()
+        for scale in [1u64, 2u64] {
+            let mode = ui.SurfaceMode.Headless { scale: if scale == 1u64 { ui.BackingScale.Scale1x } else { ui.BackingScale.Retina2x } }
+            let sh = ui.Window.open(32.0, 40.0, "Static fixture", ui.tokens.Theme.Dark, mode)
+            defer sh.close()
+            assert sh.is_open()
+            let size = sh.pixel_size()
+            let sw = 32u64 * scale
+            let shh = 40u64 * scale
+            assert size.w.to_u64() == sw && size.h.to_u64() == shh
+            let c = vein_assets.Cache.new()
+            let pk = c.load(.Png, bytes.view_of(), 16u64 * scale, 16u64 * scale)?
+            let sk = c.load(.Svg, icon(), 16u64 * scale, 16u64 * scale)?
+            let .Some(p) = c.get(pk) else { assert false; return }
+            let .Some(s) = c.get(sk) else { assert false; return }
+            let png = sh.upload_image(p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+            let svg = sh.upload_image(s.pixels.view_of(), s.w.to_u64(), s.h.to_u64())
+            assert !png.is_none() && !svg.is_none() && png != svg
+            let scene = ui.Scene.open<Msg>(16u64, 32.0, 40.0)
+            defer scene.close()
+            let app = Gallery { png, svg }
+            let _ = scene.step(app, mut sh, ui.OutlineText {})
+            let empty: [u8; 0] = []
+            let _ = sh.flush_offscreen(empty, .Paint, false)
+            let n = sw * shh * 4u64
+            let px: buf<u8> = std.buf.filled<u8>(n, 0u8)
+            assert sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, n)) == n
+            // Exact opaque interior, away from filtering boundaries.
+            for y in [4u64, 20u64] {
+                let at = ((y * scale) * sw + 4u64 * scale) * 4u64
+                assert px[at] <= 2u8 && px[at+1u64] <= 2u8 && px[at+2u64] >= 253u8 && px[at+3u64] == 255u8
+            }
+            let at = ((28u64 * scale) * sw + 12u64 * scale) * 4u64
+            assert px[at] >= 253u8 && px[at+1u64] <= 2u8 && px[at+2u64] <= 2u8 && px[at+3u64] == 255u8
+            // Unmount then flush before releasing owned images.
+            app.mounted = false
+            scene.invalidate()
+            let _ = scene.step(app, mut sh, ui.OutlineText {})
+            let _ = sh.flush_offscreen(empty, .Paint, false)
+            assert sh.core.fb.images.len() == 0u64
+            sh.release_image(png)
+            sh.release_image(svg)
+        }
+    }
+}

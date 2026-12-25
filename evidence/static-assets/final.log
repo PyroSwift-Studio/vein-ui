@@ -1,0 +1,32 @@
+Evidence directory: /tmp/vein-rendering-34/build/static-assets.xwFg1C
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+ok listed=0 picked=9 executed=9 passed=9 failed=0 skipped=0 refused=0
+ok: built vein_static_assets.main -> /tmp/vein-rendering-34/build/static-assets.xwFg1C/static-assets
+BLOCKED: native Headless Window.open returned closed; no device/pixel evidence
+native_exit=10
+b9409db7d789d24c3b34034ef1ef2ad279e4bd631b69bb03c2e13a63ed662e86  assets/package.blood
+eddd7d49bf7aa8c3126c71cd3e7d6af8df21c500702cf2ef94b9a294e4778ede  assets/static.blood
+3ce46c4967702f5f613cface64a3145e6c7a0a4ac4e230d3a964f80957eceb16  fixtures/static-assets/consumer.blood
+807ae088a746f252558caa3dd60e68123fbc60ad5ebf65b3e28161dabdd3949f  fixtures/static-assets/main.blood
+f85037c7dad7f6890b52f0c67baecdbaa818a568da59406e917ada5e01796ffb  fixtures/static-assets/package.blood
+66795f6bc0dcd60e73b4f726c3efd3edd3f0f18e355389e4be80314768be0594  fixtures/static-assets/static_tests.blood
+1cbb602ed487cec5d237cdc577a98edd7da905105c5abbb4f8d02af21fec3ccc  fixtures/static-assets/fixture.png
+assets/package.blood: OK
+assets/static.blood: OK
+fixtures/static-assets/consumer.blood: OK
+fixtures/static-assets/main.blood: OK
+fixtures/static-assets/package.blood: OK
+fixtures/static-assets/static_tests.blood: OK
+fixtures/static-assets/fixture.png: OK
+BLOCKED: genuine offscreen device unavailable; portable tests passed, no GPU pixel evidence.

@@ -1,0 +1,7 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_assets.Stamp is not bound; did you mean ui.Stamp or ui.authority.Stamp? (fixtures/static-assets/static_tests.blood) at fixtures/static-assets/static_tests.blood:115:17
+   --> fixtures/static-assets/static_tests.blood:115:17
+    |
+115 |     let stamp = vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: 1u64, w: 2u64, h: 2u64 }
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1

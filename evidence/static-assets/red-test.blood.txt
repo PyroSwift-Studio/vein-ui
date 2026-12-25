@@ -1,0 +1,10 @@
+namespace vein_static_assets
+
+test "malformed SVG must not produce a publishable surface" {
+    let doc: [u8] = "<svg width='4' height='4'><rect width='4' height='4' fill='#ff0000'/><"
+    let rejected = try {
+        let _ = svg.render(doc, 4u64, 4u64)?
+        false
+    } catch { _ => true }
+    assert rejected
+}

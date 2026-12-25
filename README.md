@@ -30,3 +30,10 @@ supported transaction boundary, pinned upstream callback rollback limitation, an
 The 0.2.0 pre-release engine uses one retained layout root. Use the canonical
 `vein_ui_engine.group_id` and `vein_ui_engine.node_id` constructors instead of
 computing upstream IDs directly; see the [identity migration](docs/identity-contract.md#keys-generations-revisions).
+
+## Static asset tracer (portable)
+
+`scripts/static-assets.sh /path/to/pin` stages and tests the optional bounded
+PNG / simple SVG consumer, then attempts a genuine Headless offscreen fixture
+(no user-visible window). See [static asset contract](docs/static-assets-contract.md).
+An unavailable Headless device is a blocked lane, not an on-screen proof.

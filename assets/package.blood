@@ -1,0 +1,4 @@
+Package {
+    name: "vein_assets"
+    deps: [Dep { name: "image" }, Dep { name: "svg" }, Dep { name: "xml" }]
+}
