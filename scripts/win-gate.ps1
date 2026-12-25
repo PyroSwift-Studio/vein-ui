@@ -213,22 +213,51 @@ if ($LASTEXITCODE -ne 0) { throw "Build or headless gate tests failed (exit=$LAS
 
 # Session 1 runner via temporary scheduled task (/IT)
 $S1Log = Join-Path $Out "session1_gate.log"
+$S1Done = Join-Path $Out "session1_gate.done"
 $S1Script = Join-Path $Out "session1_gate.ps1"
 $SkipFlag = if ($SkipCycles) { "--skip-cycles" } else { "" }
 
 $S1Body = @"
 `$ErrorActionPreference = 'Continue'
 `$log = '$S1Log'
-Set-Content -Path `$log -Value '=== SESSION1_GATE_START ===' -Encoding utf8
+`$doneFile = '$S1Done'
+`$utf8 = New-Object System.Text.UTF8Encoding `$false
+function Log([string]`$msg) {
+    for (`$try = 0; `$try -lt 10; `$try++) {
+        try {
+            `$fs = [System.IO.File]::Open(`$log, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try {
+                `$sw = New-Object System.IO.StreamWriter(`$fs, `$utf8)
+                try { `$sw.WriteLine(`$msg) } finally { `$sw.Dispose() }
+            } finally { `$fs.Dispose() }
+            return
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds 20
+        }
+    }
+}
+if (Test-Path `$log) { Remove-Item -Force `$log -ErrorAction SilentlyContinue }
+if (Test-Path `$doneFile) { Remove-Item -Force `$doneFile -ErrorAction SilentlyContinue }
+Log '=== SESSION1_GATE_START ==='
 try {
-    & python '$RunnerPy' --exe '$GateExe' --dxgi-probe '$DxgiProbeExe' --soak-seconds $SoakSeconds --idle-seconds $IdleSeconds --live-seconds $LiveSeconds --json-out '$JsonReport' $SkipFlag 2>&1 | ForEach-Object { Add-Content -Path `$log -Value `$_.ToString() -Encoding utf8 }
-    Add-Content -Path `$log -Value "GATE_RUNNER_EXIT=`$LASTEXITCODE" -Encoding utf8
+    & python '$RunnerPy' --exe '$GateExe' --dxgi-probe '$DxgiProbeExe' --soak-seconds $SoakSeconds --idle-seconds $IdleSeconds --live-seconds $LiveSeconds --json-out '$JsonReport' $SkipFlag 2>&1 | ForEach-Object { Log `$_.ToString() }
+    Log "GATE_RUNNER_EXIT=`$LASTEXITCODE"
 } finally {
     Get-Process -Name 'vein_win_gate_native' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Add-Content -Path `$log -Value '=== SESSION1_GATE_DONE ===' -Encoding utf8
+    Log '=== SESSION1_GATE_DONE ==='
+    [System.IO.File]::WriteAllText(`$doneFile, 'DONE', `$utf8)
 }
 "@
 [System.IO.File]::WriteAllText($S1Script, $S1Body, $Utf8NoBom)
+
+function Read-SharedUtf8([string]$Path) {
+    if (-not (Test-Path $Path)) { return "" }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $sr = New-Object System.IO.StreamReader($fs, $Utf8NoBom)
+        try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally { $fs.Dispose() }
+}
 
 $TimeoutSec = [Math]::Max(240, $SoakSeconds + $IdleSeconds + $LiveSeconds + 240)
 $TaskName = "VeinWinGate_$PID`_$([int][double]::Parse((Get-Date -UFormat '%s')))"
@@ -244,17 +273,14 @@ try {
     $Deadline = (Get-Date).AddSeconds($TimeoutSec)
     $Done = $false
     while ((Get-Date) -lt $Deadline) {
-        if (Test-Path $S1Log) {
-            $Txt = Get-Content $S1Log -Raw -ErrorAction SilentlyContinue
-            if ($Txt -and $Txt.Contains("=== SESSION1_GATE_DONE ===")) {
-                $Done = $true
-                break
-            }
+        if (Test-Path $S1Done) {
+            $Done = $true
+            break
         }
         Start-Sleep -Milliseconds 500
     }
     if (-not $Done) {
-        $Partial = if (Test-Path $S1Log) { Get-Content $S1Log -Raw } else { "<no log>" }
+        $Partial = if (Test-Path $S1Log) { Read-SharedUtf8 $S1Log } else { "<no log>" }
         throw "Session 1 gate timed out after ${TimeoutSec}s. Partial log:`n$Partial"
     }
 } finally {
@@ -264,7 +290,7 @@ try {
     Get-Process -Name "vein_win_gate_native" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-$FullLog = Get-Content $S1Log -Raw
+$FullLog = Read-SharedUtf8 $S1Log
 Write-Host "=== Session 1 Gate Log ==="
 Write-Host $FullLog
 

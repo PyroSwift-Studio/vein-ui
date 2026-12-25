@@ -569,6 +569,7 @@ $NvdaLog = Join-Path $Out "nvda.log"
 $ShotProof = Join-Path $Out "win_ime_uia_proof.png"
 $ShotNvda = Join-Path $Out "win_nvda_live.png"
 $S1Script = Join-Path $Out "session1_run.ps1"
+$S1Done = Join-Path $Out "session1_ime_uia.done"
 $PyAttach = Join-Path $Out "attach_live_pair.py"
 
 $PyAttachBody = @'
@@ -593,6 +594,7 @@ print(f'NVDA_NATIVE_EXIT={nat.returncode}', flush=True)
 $S1ScriptBody = @"
 `$ErrorActionPreference = 'Continue'
 `$log = '$S1Log'
+`$doneFile = '$S1Done'
 `$nvdaLog = '$NvdaLog'
 `$nvdaExe = '$NvdaExe'
 `$smokeShell = '$SmokeShellExe'
@@ -600,9 +602,25 @@ $S1ScriptBody = @"
 `$nativeExe = '$NativeExe'
 `$shotProof = '$ShotProof'
 `$shotNvda = '$ShotNvda'
+`$utf8 = New-Object System.Text.UTF8Encoding `$false
 
-function Log([string]`$msg) { Add-Content -Path `$log -Value `$msg -Encoding utf8 }
-Set-Content -Path `$log -Value '=== SESSION1_IME_UIA_START ===' -Encoding utf8
+function Log([string]`$msg) {
+    for (`$try = 0; `$try -lt 10; `$try++) {
+        try {
+            `$fs = [System.IO.File]::Open(`$log, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            try {
+                `$sw = New-Object System.IO.StreamWriter(`$fs, `$utf8)
+                try { `$sw.WriteLine(`$msg) } finally { `$sw.Dispose() }
+            } finally { `$fs.Dispose() }
+            return
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds 20
+        }
+    }
+}
+if (Test-Path `$log) { Remove-Item -Force `$log -ErrorAction SilentlyContinue }
+if (Test-Path `$doneFile) { Remove-Item -Force `$doneFile -ErrorAction SilentlyContinue }
+Log '=== SESSION1_IME_UIA_START ==='
 
 try {
     Log '=== SMOKE_SHELL_WIN ==='
@@ -652,9 +670,19 @@ try {
     Get-Process -Name 'nvda*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Get-Process -Name 'vein_win_ime_uia_native' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Log '=== SESSION1_DONE ==='
+    [System.IO.File]::WriteAllText(`$doneFile, 'DONE', `$utf8)
 }
 "@
 [System.IO.File]::WriteAllText($S1Script, $S1ScriptBody, $Utf8NoBom)
+
+function Read-SharedUtf8([string]$Path) {
+    if (-not (Test-Path $Path)) { return "" }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $sr = New-Object System.IO.StreamReader($fs, $Utf8NoBom)
+        try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
+    } finally { $fs.Dispose() }
+}
 
 $TaskName = "VeinWinImeUia_$PID`_$([int][double]::Parse((Get-Date -UFormat '%s')))"
 $CreatedTask = $false
@@ -669,17 +697,14 @@ try {
     $Deadline = (Get-Date).AddSeconds(90)
     $Done = $false
     while ((Get-Date) -lt $Deadline) {
-        if (Test-Path $S1Log) {
-            $Txt = Get-Content $S1Log -Raw -ErrorAction SilentlyContinue
-            if ($Txt -and $Txt.Contains("=== SESSION1_DONE ===")) {
-                $Done = $true
-                break
-            }
+        if (Test-Path $S1Done) {
+            $Done = $true
+            break
         }
         Start-Sleep -Milliseconds 300
     }
     if (-not $Done) {
-        $Partial = if (Test-Path $S1Log) { Get-Content $S1Log -Raw } else { "<no log>" }
+        $Partial = if (Test-Path $S1Log) { Read-SharedUtf8 $S1Log } else { "<no log>" }
         throw "Session 1 task timed out after 90s. Partial log:`n$Partial"
     }
 } finally {
@@ -689,7 +714,7 @@ try {
     Get-Process -Name "nvda*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-$FullLog = Get-Content $S1Log -Raw
+$FullLog = Read-SharedUtf8 $S1Log
 Write-Host "=== Session 1 Log ==="
 Write-Host $FullLog
 
