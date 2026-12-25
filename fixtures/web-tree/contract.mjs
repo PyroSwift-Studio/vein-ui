@@ -107,3 +107,95 @@ assert.throws(()=>malformed.step(0),/Plane count changed/)
 assert.equal(malformed.dead,true)
 assert.equal(composed,0)
 console.log('PASS: actual Wasm malformed plane count retires loader before compositor callback')
+
+// Append one function of the original export's exact signature, redirect the
+// export to it, call the original function, preserve its count/status on the
+// stack, then corrupt one field in the actual returned bytes. No fake loader,
+// renderer or buffer; the real module writes every other byte.
+function corruptExport(bytes, name, argc, pointerArg, offset, value, opcode) {
+  const src = new Uint8Array(bytes)
+  const read = (arr,p) => { let v=0,s=0,b; do { b=arr[p++]; v+=(b&127)*2**s;s+=7 } while(b&128); return [v,p] }
+  const leb = v => { const a=[]; do { let b=v&127;v=Math.floor(v/128);if(v)b|=128;a.push(b) } while(v);return a }
+  const sleb = v => { const a=[]; do { let b=v&127;v>>=7;const done=(v===0 && !(b&64))||(v===-1&&(b&64));if(!done)b|=128;a.push(b);if(done)break } while(true); return a }
+  let at=8, original=-1, functionTypes=[], exp=[], sections=[]
+  while (at<src.length) {
+    const id=src[at++]; let len; [len,at]=read(src,at)
+    const payload=src.subarray(at,at+len); sections.push({id,payload}); at+=len
+    if(id===3) {
+      let count,p;[count,p]=read(payload,0)
+      for(let i=0;i<count;i++){let type;[type,p]=read(payload,p);functionTypes.push(type)}
+      assert.equal(p,payload.length)
+    }
+    if(id===7) {
+      let count,p;[count,p]=read(payload,0)
+      for(let i=0;i<count;i++){
+        let n;[n,p]=read(payload,p);const key=payload.subarray(p,p+n);p+=n
+        const kind=payload[p++]; let index;[index,p]=read(payload,p)
+        if(new TextDecoder().decode(key)===name && kind===0) original=index
+        exp.push({key,kind,index})
+      }
+      assert.equal(p,payload.length)
+    }
+  }
+  // This fixture proves zero imports above, so defined and export indices match.
+  assert.ok(original>=0 && original<functionTypes.length)
+  const wrapper=functionTypes.length
+  const body=[0,...Array.from({length:argc},(_,i)=>[0x20,...leb(i)]).flat(),0x10,...leb(original),0x20,...leb(pointerArg),0x41,...sleb(value),opcode,0,...leb(offset),0x0b]
+  const replacement=sections.map(({id,payload})=>{
+    if(id===3) payload=Buffer.from([...leb(wrapper+1),...functionTypes.flatMap(leb),...leb(functionTypes[original])])
+    if(id===7) payload=Buffer.from([...leb(exp.length),...exp.flatMap(({key,kind,index})=>[...leb(key.length),...key,kind,...leb(kind===0 && index===original && new TextDecoder().decode(key)===name?wrapper:index)])])
+    if(id===10) {
+      const [count,p]=read(payload,0);assert.equal(count,wrapper)
+      payload=Buffer.concat([Buffer.from(leb(count+1)),Buffer.from(payload.subarray(p)),Buffer.from(leb(body.length)),Buffer.from(body)])
+    }
+    return Buffer.concat([Buffer.from([id]),Buffer.from(leb(payload.length)),Buffer.from(payload)])
+  })
+  const result=Buffer.concat([Buffer.from(src.subarray(0,8)),...replacement])
+  assert.ok(WebAssembly.validate(result),'malformed-control wrapper must be real valid Wasm')
+  return result
+}
+const malformedCases=[
+  ['radius half-float NaN','read_surface_quads',4,2,40,0x7e00,0x3b,/Malformed\/unsupported raw quad/],
+  ['fill alpha half-float NaN','read_surface_quads',4,2,62,0x7e00,0x3b,/Malformed\/unsupported raw quad/],
+  ['second ink infinity','read_surface_quads',4,2,64,0x7c00,0x3b,/Malformed\/unsupported raw quad/],
+  ['shadow offset infinity','read_surface_quads',4,2,74,0xfc00,0x3b,/Malformed\/unsupported raw quad/],
+  ['unknown quad flag','read_surface_quads',4,2,36,2,0x36,/Malformed\/unsupported raw quad/],
+  ['unknown face enum','read_surface_runs',4,2,42,255,0x3a,/Malformed text run/],
+  ['invalid text alignment','read_surface_runs',4,2,43,3,0x3a,/Malformed text run/],
+  ['unknown control flag','read_surface_controls',4,2,57,64,0x3a,/Invalid control plane/],
+  ['unsupported control role','read_surface_controls',4,2,56,8,0x3a,/Invalid control plane/],
+  ['QUIT contradicts new route','step_surface',11,9,4,16,0x36,/Quit frame cannot submit/],
+]
+let failed=0
+for(const [label,name,argc,ptr,offset,value,opcode,pattern] of malformedCases){
+  let invoked=0
+  const ui=await openWindow(corruptExport(wasm,name,argc,ptr,offset,value,opcode),400,160,true,()=>{invoked++})
+  try {
+    assert.throws(()=>ui.step(0),pattern)
+    assert.equal(invoked,0)
+    assert.equal(ui.dead,true)
+    assert.throws(()=>ui.step(1),/must be reopened/)
+    console.log('REJECTED before compositor: '+label)
+  } catch(err){
+    failed++
+    console.error('BYPASS: '+label+' compositor callbacks='+invoked+' retired='+ui.dead+' '+err.message)
+  } finally {ui.close()}
+}
+assert.equal(failed,0,'malformed same-count content must not reach compositor')
+// The upstream banded text sentinel is an intentional bit representation,
+// not a float NaN. It must survive validation (the test deliberately aborts
+// before any composition receipt, rather than making a synthetic display claim).
+let sentinel=corruptExport(wasm,'read_surface_runs',4,2,16,-1,0x36)
+sentinel=corruptExport(sentinel,'read_surface_runs',4,2,20,1,0x36)
+sentinel=corruptExport(sentinel,'read_surface_runs',4,2,43,32|64|8,0x3a)
+let sentinelReached=0
+const sentinelUI=await openWindow(sentinel,400,160,true,frame=>{
+  assert.equal(frame.runs[0].band,1)
+  assert.equal(frame.runs[0].bounds.every(v=>v===0),true)
+  sentinelReached++
+  throw Error('Test compositor abort')
+})
+assert.throws(()=>sentinelUI.step(0),/Test compositor abort/)
+assert.equal(sentinelReached,1)
+assert.equal(sentinelUI.dead,true)
+console.log('ACCEPTED valid packed NO_CLIP banded run; test aborted before receipt')

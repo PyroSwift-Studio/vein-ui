@@ -22,6 +22,15 @@ All original IR digest, SHA-256 and negative checks passed.
   ABI contract passed; original independent Chrome browser replay
   passed again. No remote CI.
 
+Independent review found ten same-count payload bypasses, including NaN
+radius/alpha, infinity in ink/shadow, invalid flags/enum/control role,
+and contradictory QUIT plus submitted stamp. The actual pre-fix red run
+is preserved in `malformed-content-before.txt`. The frozen final artifacts
+reject all ten before attempting composition; a valid packed banded
+NO_CLIP run is admitted to a deliberately aborting callback, never given
+a display receipt. The Wasm binary hash did not change; the strict
+decoder and corresponding test/evidence changed.
+
 The initial direct raw ABI trap test caught a boundary: Blood may trap
 before entering the exported function, and a caller holding raw exports
 can recover. That failed test is retained, rather than concealed.

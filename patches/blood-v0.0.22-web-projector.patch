@@ -895,7 +895,7 @@
    ABI_VERSION, HEADER_WORDS, HEADER_BYTES, MAX_EDIT_BYTES,
    FLAG_RING, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL, SURFACE_VISIBLE, SURFACE_OVERLAY, CTRL_OVERLAY,
 -  HEADER, STRIDE, A11Y, SURFACE, decodeWakeup,
-+  HEADER, STRIDE, A11Y, SURFACE, RUN, QUAD, QUAD_CLIP_INDEX, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
++  HEADER, STRIDE, A11Y, A11Y_FLAG, ROLE, FACE, SURFACE, RUN, QUAD, QUAD_OVERLAY_BAND_MASK, QUAD_CLIP_INDEX, RUN_OVERLAY, RUN_CLIP_INDEX, RUN_BANDED, NO_CLIP, decodeWakeup,
  } from './abi.js'
  import { readRuns } from './render.js'
  import { formatTrap } from './trap.js'
@@ -967,7 +967,7 @@
        e.blood_free(headerPtr, HEADER_BYTES)
        for (const plane of Object.values(planes)) {
          if (plane.ptr) {
-@@ -224,15 +229,20 @@
+@@ -224,15 +229,21 @@
      // (or detached if Wasm linear memory grows) on the next `step()`, `edit()`, or `close()`.
      step(now, kind = 0, mods = 0, a = 0, b = 0) {
        const nowNs = msToNs(now)
@@ -987,10 +987,11 @@
 +        if (version !== 1 || state > 1 || (state === 1 && (window === 0n || rev === 0n)) ||
 +            (state === 0 && (window !== 0n || rev !== 0n))) throw Error('Invalid Vein frame receipt')
 +        if (flags & ~127) throw Error('Unknown frame flags')
++        if ((flags & FLAG_QUIT) && state === 1) throw Error('Quit frame cannot submit a new route')
          const wantQuads = hv.getUint32(HEADER.quads, true)
          const wantTris = hv.getUint32(HEADER.tris, true)
          const wantIcons = hv.getUint32(HEADER.icons, true)
-@@ -256,6 +266,13 @@
+@@ -256,6 +267,13 @@
          const focusValueAt = hasFocusValue ? hv.getUint32(HEADER.focusValueAt, true) : 0
          const focusValueLen = hasFocusValue ? hv.getUint32(HEADER.focusValueLen, true) : 0
  
@@ -1004,7 +1005,7 @@
          const nq = pull(planes.quads, wantQuads)
          const nt = pull(planes.tris, wantTris)
          const ni = pull(planes.icons, wantIcons)
-@@ -272,7 +289,42 @@
+@@ -272,7 +290,74 @@
          // Refresh memory.buffer after any blood_alloc that may have called memory.grow.
          const buffer = e.memory.buffer
          const clips = viewBytes(planes.clips, nc)
@@ -1012,8 +1013,12 @@
 +        decoder.decode(viewBytes(planes.names, nnames))
 +        const seen = new Set()
          const controls = readControls(buffer, nctrl, nnames)
-+        for (const c of controls) {
-+          if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0)
++        for (let i=0; i<controls.length; i++) {
++          const c=controls[i], d=new DataView(buffer,planes.controls.ptr+i*STRIDE.control,STRIDE.control)
++          if (!c.id || seen.has(c.id) || !c.rect.every(Number.isFinite) || c.rect[2] < 0 || c.rect[3] < 0 ||
++              c.role !== ROLE.button || (c.flags & ~A11Y_FLAG.disabled) ||
++              c.posInSet !== 0 || c.setSize !== 0 ||
++              d.getUint16(A11Y.reserved,true) !== 0 || d.getUint32(A11Y.pad,true) !== 0)
 +            throw Error('Invalid control plane')
 +          seen.add(c.id)
 +        }
@@ -1021,11 +1026,31 @@
 +          const v = Array.from({length:4},(_,i)=>d.getFloat32(offset+i*4,true))
 +          return v.every(Number.isFinite) && v[2] >= 0 && v[3] >= 0
 +        }
++        // Binary16 fields are packed, not f32. Reject NaN and +/-Inf without
++        // canonicalizing: transparent/clamped fallback would let an invalid
++        // frame gain input authority. Preserve valid signed zero and shadow dy.
++        const halfBits = (d,off) => d.getUint16(off,true)
++        const halfFinite = raw => (raw & 0x7c00) !== 0x7c00
++        const halfNonnegative = raw => halfFinite(raw) && (!(raw & 0x8000) || raw === 0x8000)
++        const halfZero = raw => (raw & 0x7fff) === 0
++        const halfUnit = raw => halfNonnegative(raw) && (raw & 0x7fff) <= 0x3c00
++        const validInk = (d,off) => {
++          const rgba=Array.from({length:4},(_,i)=>halfBits(d,off+i*2))
++          return rgba.every(halfUnit) && rgba.slice(0,3).every(raw=>(raw&0x7fff)<=(rgba[3]&0x7fff))
++        }
 +        for (let i=0;i<nq;i++) {
 +          const d=new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad)
 +          const flags=d.getUint32(QUAD.flags,true)
-+          if (!finiteRect(d,QUAD.rect) || d.getUint32(QUAD.kind,true)!==0 ||
-+              ((flags & QUAD_CLIP_INDEX) ? (flags>>>16)>=nc : !finiteRect(d,QUAD.clip)))
++          const indexed=!!(flags&QUAD_CLIP_INDEX)
++          const allowed=QUAD_CLIP_INDEX|QUAD_OVERLAY_BAND_MASK|(indexed?0xffff0000:0)
++          const allPacked=Array.from({length:20},(_,j)=>halfBits(d,QUAD.radii+j*2))
++          if (!finiteRect(d,QUAD.rect) || !finiteRect(d,QUAD.clip) || d.getUint32(QUAD.kind,true)!==0 ||
++              (flags&~allowed) || (indexed && (flags>>>16)>=nc) ||
++              !allPacked.every(halfFinite) || !allPacked.slice(0,5).every(halfNonnegative) ||
++              !allPacked.slice(5,8).every(halfZero) ||
++              !validInk(d,QUAD.fill) || !validInk(d,QUAD.secondInk) ||
++              !halfNonnegative(halfBits(d,QUAD.shadow)) ||
++              !halfZero(halfBits(d,QUAD.shadow+4)) || !halfUnit(halfBits(d,QUAD.shadow+6)))
 +            throw Error('Malformed/unsupported raw quad')
 +        }
 +        for (let i=0;i<nc;i++) {
@@ -1037,9 +1062,17 @@
 +          const d = new DataView(buffer, planes.runs.ptr + i*STRIDE.run, STRIDE.run)
 +          const at = d.getUint32(RUN.byteOff,true), len = d.getUint32(RUN.byteLen,true)
 +          const align=d.getUint8(RUN.align), slot=d.getUint32(RUN.clip,true)
-+          const indexed=!!(align&RUN_CLIP_INDEX)
-+          if (!finiteRect(d,RUN.rect) || (indexed ? !(slot<nc || (slot===NO_CLIP && !!(align&RUN_BANDED))) : !finiteRect(d,RUN.clip)) ||
-+              ![RUN.shift,RUN.shift+4,RUN.loose,RUN.fadeY].every(off=>Number.isFinite(d.getFloat32(off,true))))
++          const indexed=!!(align&RUN_CLIP_INDEX), banded=!!(align&RUN_BANDED)
++          const clipValid=indexed
++            ? (slot<nc || (slot===NO_CLIP && banded)) &&
++              (banded ? d.getUint32(RUN.clip+4,true)<=255 : d.getUint32(RUN.clip+4,true)===0) &&
++              d.getUint32(RUN.clip+8,true)===0 && d.getUint32(RUN.clip+12,true)===0
++            : !banded && finiteRect(d,RUN.clip)
++          const loose=d.getFloat32(RUN.loose,true), fade=d.getFloat32(RUN.fadeY,true)
++          if (!finiteRect(d,RUN.rect) || !clipValid || (align&3)===3 || (align&RUN_OVERLAY) ||
++              (align&48)===48 || d.getUint8(RUN.face)>FACE.tabularMono || d.getUint16(RUN.sizeMilli,true)===0 ||
++              ![RUN.shift,RUN.shift+4,RUN.loose,RUN.fadeY].every(off=>Number.isFinite(d.getFloat32(off,true))) ||
++              loose<0 || loose>1 || fade<0)
 +            throw Error('Malformed text run')
 +          if (at+len > ntext) throw Error('Invalid UTF8 run range')
 +          decoder.decode(new Uint8Array(buffer,planes.text.ptr+at,len))
@@ -1047,7 +1080,7 @@
          const surfaces = readSurfaces(buffer, nsurf)
          const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)
          let focusValue = null
-@@ -284,7 +336,7 @@
+@@ -284,7 +369,7 @@
          }
          lastFocus = focus
          lastFocusRev = focusRev
@@ -1056,7 +1089,7 @@
            abi,
            quit: !!(flags & FLAG_QUIT),
            selection: [anchor, caret],
-@@ -311,7 +363,26 @@
+@@ -311,7 +396,26 @@
            runBytes: viewBytes(planes.runs, nr),
            runs,
          }

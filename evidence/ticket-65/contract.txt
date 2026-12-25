@@ -1,3 +1,14 @@
 PASS: zero imports, exact header, pending/foreign/stale/drop/close refusal, memory.grow invalidates views, fresh receipt recovers
 PASS: real Wasm unreachable trap retires loader instance; no compositor callback
 PASS: actual Wasm malformed plane count retires loader before compositor callback
+REJECTED before compositor: radius half-float NaN
+REJECTED before compositor: fill alpha half-float NaN
+REJECTED before compositor: second ink infinity
+REJECTED before compositor: shadow offset infinity
+REJECTED before compositor: unknown quad flag
+REJECTED before compositor: unknown face enum
+REJECTED before compositor: invalid text alignment
+REJECTED before compositor: unknown control flag
+REJECTED before compositor: unsupported control role
+REJECTED before compositor: QUIT contradicts new route
+ACCEPTED valid packed NO_CLIP banded run; test aborted before receipt

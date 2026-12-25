@@ -53,8 +53,13 @@ handle cannot be reused.
 
 The existing JS loader retains raw exports and memory inside its closure.
 It validates the extension, complete exact plane counts, allocation bounds,
-UTF-8, range/clip/index and finite geometry, and refreshes its borrowed
-views after allocation / memory.grow. The fixture bounds item planes to
+UTF-8, range/clip/index, enums, flags, finite geometry and every packed binary16
+quad lane, and refreshes its borrowed
+views after allocation / memory.grow. The ordinary rect subset requires
+nonnegative radii and border width, bounded premultiplied inks and valid
+shadow parameters; a bit-packed banded text NO_CLIP is not interpreted
+as a float. Unknown role/face/flags, malformed plane payloads and a QUIT
+header claiming a new route all retire the loader before composition. The fixture bounds item planes to
 4,096 entries and strings to 1 MiB; it refuses unsupported non-empty
 planes instead of silently omitting them. The supported raw subset
 (ordinary rectangles, clips and text, plain-button DOM semantics) is
@@ -88,7 +93,11 @@ independent of browser validation. The raw protocol tests include
 short-header, wrong epoch/window/revision, pending and dropped frames,
 receipt replay, closed handle, and memory.grow. Disposable mutated copies
 of the actual Wasm module exercise a genuine trap and malformed plane:
-the production loader retires and does not call the compositor. The
+the production loader retires and does not call the compositor. Actual
+same-count malformed content mutations cover the full quad payload, text
+enums and flags, control role/flags and contradictory QUIT receipt; a
+valid packed NO_CLIP control reaches the callback but deliberately aborts
+before an acknowledgment. The
 unmodified module is tested in an isolated local Chrome instance with
 CDP pointer click, DOM semantic action, stable reordered button nodes,
 painted canvas and text, idle sleep and close.
