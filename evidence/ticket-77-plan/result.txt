@@ -10,6 +10,6 @@ pkg/ui/linux/wgpu_linux.c: OK
 pkg/ui/linux/x11_linux.c: OK
 pkg/ui/linux/shell_linux.h: OK
 pkg/ui/linux/wayland_buffer_plan.h: OK
-88a1260faf18fa4403e85f5cf81d4ef1f81d942acf50ac72638b23559cb05a8a  patches/blood-v0.0.22-linux-dpi-plan.patch
+2a4ca61afbe43736ea5362841a35dabfc05405cbd08a7d8ed0305cccfe243e36  patches/blood-v0.0.22-linux-dpi-plan.patch
 Apple clang version 21.0.0 (clang-2100.1.1.101)
 PASS 7 fractional scales, 3 missing-global combinations, configure/preference/detach, two surfaces, zoom counterexample, exact limits and refusal preservation

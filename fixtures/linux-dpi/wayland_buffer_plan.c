@@ -60,6 +60,7 @@ int main(void) {
     UiWlBufferPlan other = get(103, 105, true, true, true, 120, 1);
     assert(other.width_px == 103u && other.height_px == 105u && resized.width_px == 180u);
     assert(!ui_wl_buffer_matches(NULL, 103, 105));
+    assert(!ui_wl_buffer_matches(&(UiWlBufferPlan){0}, 0, 0));
 
     // Exact limits refuse, never advertise stretched or silently clamped backing. Preserve
     // the last usable plan on all refusals, including malformed observed scale values.
