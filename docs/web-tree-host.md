@@ -178,7 +178,7 @@ The host does not restore a saved DOM ID independently. A successful
 next frame only after accepting the receipt. The 32-word ABI header and
 64-byte native accessibility-node stride remain unchanged. Overlay-control
 flags are now admitted for plain buttons; editor/IME and richer semantic
-roles are separately scoped to #68 (single-line editor slice below; composite projection remains open).
+roles are separately scoped to #68 (single-line editor and composite slices below).
 
 Both actual Chrome Canvas2D and nonfallback Apple Metal-3 WebGPU lanes
 exercise captured pointer reorder/resize, key activation, touch tap/cancel
@@ -323,16 +323,59 @@ Wasm opcode/result witness observes actual accepted edits without replacing
 the application model. Chrome's accessibility tree exposes the textbox and
 value. The two editor lanes also capture actual field ink at 100% and 200%
 text scale and verify a native edit after enlarging. Physical OS IME, real user clipboard, screen-reader interoperability,
-multiline text, composite choice/tab/range roles, relations and extended
-actions remain **unqualified**; #68 remains open for composite projection and
-these separate qualifications.
+multiline text and physical AT remain **unqualified**. The composite
+choice/tab/range slice is described separately below.
+
+## Web 05 composite semantics (second #68 slice)
+
+The 600pt `semantics.html` fixture exercises the same retained Tree and its
+portable composite semantics from #53. A Web-only sidecar reads the current
+semantic role, state, parent, label/description/active/control relations and
+bounded integer range values. Its identities remain unsigned 64-bit values.
+The original 64-byte native control plane is unchanged. Only realized native
+control owners can introduce a semantic group or label; roles and relation
+targets outside this qualified slice fail closed. Group ownership is expressed
+with keyed, noninteractive DOM relation nodes and `aria-owns`. Actual controls
+keep their shared rendered geometry and original routes; no second app model.
+
+Listbox and tablist use a single tab stop with focus-owned arrow navigation,
+skipping disabled controls. Tab selection changes the shared panel's label
+relation; the same contained range remains live. Active option, selected
+state, label, description and numeric value are projected directly from the
+Tree. The Web-only semantic requests reuse `Tree.semantic_request` for
+increment, decrement, minimum and maximum (codes 4–7 on the Web adapter's
+existing exact semantic ingress). The retained action changes the value and
+clamps at the range endpoint. The browser never assigns its own range value.
+Unsupported roles (checkbox/radio/alert/text-entry composite extensions),
+absolute assistive set-value requests, non-keyboard range dragging, error
+relations and values beyond exact browser integer representation are outside
+this slice.
+
+Run `WEB_PREVIEW_SEMANTICS=1` for actual Chromium Canvas2D and WebGPU lanes.
+The accessible tree witnesses group ownership, selected/disabled choice,
+tab and tabpanel linkage, slider label/description and numeric value; the
+DOM separately witnesses the exact active option relation. It also witnesses
+and modal containment. Real CDP keyboard events traverse the choice/tab
+group, activate a tab and issue typed range requests; an actual Wasm ingress
+witness records the full target IDs and opcodes. Modal and retired owners
+lose their routes, actual hidden-tab actions are refused, and stale same-task
+fractional geometry or a broken DOM ownership relation cannot dispatch.
+Raw stale/pending/foreign/closed receipt checks and malformed Wasm sidecar
+records must fail without admitting an action or new composed frame.
+
+**Physical interoperability qualification:** Chrome on macOS with VoiceOver,
+Safari with VoiceOver, Chrome/Edge on Windows with NVDA or JAWS, and Linux
+Chromium with Orca are **BLOCKED / not exercised**. Chrome's actual accessible
+tree is a real browser witness, not an AT screen reader or physical device.
+The underlying OS IME and real clipboard remain independently unqualified.
 
 ## Full local browser gate
 
 Run `scripts/web-preview.sh /path/to/pinned-blood --vein-tree-full` before
 merging changes that touch the shared browser host or its pinned patch stack.
 This uses the same one-build path, raw contracts, legacy browser proof, parity,
-routing, environment, bounded assets/host deadline, and native editor lanes. It refuses build-only
+routing, environment, bounded assets/host deadline, native editor, and
+composite semantic lanes. It refuses build-only
 mode rather than silently omitting browser checks. For an isolated red/green
 iteration, use the existing `--vein-tree` and focused lane options. Evaluate
 only the exact integrated artifact and source manifests; independent isolated
