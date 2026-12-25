@@ -1,0 +1,228 @@
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -138,6 +138,8 @@
+     glyphs: makePlane(STRIDE.glyph, e.read_surface_glyphs),
+     strokes: makePlane(STRIDE.stroke, e.read_surface_strokes),
+     images: makePlane(STRIDE.image, e.read_surface_images),
++    assetInfo: makePlane(1, null),
++    assetPixels: makePlane(1, null),
+     clips: makePlane(STRIDE.clip, e.read_surface_clips),
+     text: makePlane(1, e.read_surface_text),
+     controls: makePlane(STRIDE.control, e.read_surface_controls),
+@@ -196,7 +198,26 @@
+     return out
+   }
+ 
++  let assetGen = 0
+   return {
++    assetRequest(generation, format, w, h, payload = new Uint8Array()) {
++      if (!Number.isInteger(generation) || generation <= assetGen || generation > 0xffffffff ||
++          !Number.isInteger(format) || format < 0 || format > 0xffffffff ||
++          !Number.isSafeInteger(w) || w < 0 || !Number.isSafeInteger(h) || h < 0 ||
++          !(payload instanceof Uint8Array)) return 0
++      // Oversized new requests retire the former generation without copying bytes.
++      if(payload.length>65536){payload=new Uint8Array();w=257;h=257}
++      return guard(() => {
++        ensurePlane(planes.input, Math.max(1,payload.length))
++        new Uint8Array(e.memory.buffer,planes.input.ptr,payload.length).set(payload)
++        const status=e.web_asset_request(handle,epoch,BigInt(generation),format,BigInt(w),BigInt(h),planes.input.ptr,payload.length)
++        if(status>=1 && status<=4) assetGen=generation
++        return status
++      })
++    },
++    assetPolicy(now, visible, reduced) {
++      return guard(() => !!e.web_asset_policy(handle,epoch,msToNs(now),visible?1:0,reduced?1:0))
++    },
+     get dead() { return dead },
+     edit(now, id, command, anchor, caret, data = '', basis = undefined) {
+       const payload = encoder.encode(data)
+@@ -284,8 +305,8 @@
+           if (n > 4096) throw Error('Plane count exceeds Vein web fixture budget')
+         }
+         if (wantText > 1048576 || wantNames > 1048576) throw Error('Text plane exceeds Vein web fixture budget')
+-        // This ticket qualifies only raw buttons/text/quads; unsupported planes fail closed.
+-        if (wantTris || wantIcons || wantGlyphs || wantStrokes || wantImages || wantSurf)
++        // One local base-layer raster; other image/texture planes remain unsupported.
++        if (wantTris || wantIcons || wantGlyphs || wantStrokes || wantImages > 1 || wantSurf || (wantImages && !assetGen))
+           throw Error('Unsupported Vein web fixture plane')
+         const nq = pull(planes.quads, wantQuads)
+         const nt = pull(planes.tris, wantTris)
+@@ -300,6 +321,24 @@
+         const nnames = pull(planes.names, wantNames)
+         const nsurf = pull(planes.surfaces, wantSurf)
+ 
++        let asset = null
++        let assetStatus = 0
++        if (assetGen) {
++          ensurePlane(planes.assetInfo, 16)
++          const ip = planes.assetInfo.ptr
++          if (e.web_asset_info(handle,epoch,ip,4)!==4) throw Error('Invalid asset info')
++          const meta = new DataView(e.memory.buffer,ip,16)
++          const status=meta.getUint32(0,true), w=meta.getUint32(4,true), h=meta.getUint32(8,true), gen=meta.getUint32(12,true)
++          if (status>4 || gen!==assetGen || (status===1)!==(nim===1)) throw Error('Invalid asset status/generation')
++          assetStatus=status
++          if (nim) {
++            if (!w || !h || w>256 || h>256) throw Error('Asset extent over budget')
++            const length=w*h*4
++            ensurePlane(planes.assetPixels,length)
++            if (e.web_asset_pixels(handle,epoch,gen,planes.assetPixels.ptr,length)!==length) throw Error('Asset pixel count changed')
++            asset={w,h,gen,length}
++          }
++        }
+         // Refresh memory.buffer after any blood_alloc that may have called memory.grow.
+         const buffer = e.memory.buffer
+         const clips = viewBytes(planes.clips, nc)
+@@ -371,6 +410,19 @@
+           if (at+len > ntext) throw Error('Invalid UTF8 run range')
+           decoder.decode(new Uint8Array(buffer,planes.text.ptr+at,len))
+         }
++        if (asset) {
++          const d=new DataView(buffer,planes.images.ptr,STRIDE.image)
++          const imageFlags=d.getUint32(60,true), indexed=!!(imageFlags&QUAD_CLIP_INDEX)
++          if (!finiteRect(d,0) || !finiteRect(d,16) || d.getUint32(56,true)!==1 ||
++              (imageFlags & ~(QUAD_CLIP_INDEX|(indexed?0xffff0000:0))) || (indexed && (imageFlags>>>16)>=nc) ||
++              ![0,0,1,1].every((v,i)=>d.getFloat32(32+4*i,true)===v) ||
++              !Array.from({length:4},(_,i)=>halfBits(d,48+2*i)).every(v=>v===0x3c00))
++            throw Error('Malformed/unsupported asset plane')
++          // This subset has only base band zero; reject modal/overlay or text ordering ambiguity.
++          if (nctrl || nr || (flags&FLAG_MODAL) || Array.from({length:nq},(_,i)=>new DataView(buffer,planes.quads.ptr+i*STRIDE.quad,STRIDE.quad).getUint32(QUAD.flags,true)).some(f=>f&(QUAD_OVERLAY|QUAD_OVERLAY_BAND_MASK)))
++            throw Error('Unsupported mixed asset layer')
++          asset={...asset,pixels:new Uint8Array(buffer,planes.assetPixels.ptr,asset.length)}
++        }
+         const surfaces = readSurfaces(buffer, nsurf)
+         const runs = readRuns(buffer, planes.runs.ptr, nr, planes.text.ptr, ntext, clips, nc)
+         let focusValue = null
+@@ -402,7 +454,7 @@
+           icons: viewBytes(planes.icons, ni), iconCount: ni,
+           glyphs: viewBytes(planes.glyphs, ng), glyphCount: ng,
+           strokes: viewBytes(planes.strokes, ns), strokeCount: ns,
+-          images: viewBytes(planes.images, nim), imageCount: nim,
++          images: viewBytes(planes.images, nim), imageCount: nim, asset, assetStatus,
+           clips, clipCount: nc,
+           text: viewBytes(planes.text, ntext), textBytes: ntext,
+           names: viewBytes(planes.names, nnames), nameBytes: nnames,
+--- a/pkg/ui/web/js/render.js
++++ b/pkg/ui/web/js/render.js
+@@ -513,6 +513,28 @@
+     order[slot] = off
+   })
+   return { order, baseFirst, ovFirst }
++}
++
++// One validated RGBA slot through the existing base layer. Use the same
++// nearest sampler as the portable asset tracer, including transparent texels.
++function drawAsset2d(ctx, frame, scale) {
++  if (!frame.asset) return
++  const {w,h,pixels}=frame.asset
++  const raster=new OffscreenCanvas(w,h)
++  const r=raster.getContext('2d')
++  r.putImageData(new ImageData(new Uint8ClampedArray(pixels),w,h),0,0)
++  const d=new DataView(frame.images.buffer,frame.images.byteOffset,64)
++  const rect=at=>Array.from({length:4},(_,i)=>d.getFloat32(at+i*4,true))
++  const flags=d.getUint32(60,true)
++  ctx.save()
++  try {
++    ctx.setTransform(scale,0,0,scale,0,0)
++    reset2dPaintState(ctx)
++    ctx.imageSmoothingEnabled=false
++    if(flags&QUAD_CLIP_INDEX){const c=readClipSlot(frame.clips,frame.clipCount,flags>>>16);clip(ctx,c.rect,c.radii)}
++    else clip(ctx,rect(16))
++    ctx.drawImage(raster,...rect(0))
++  } finally {ctx.restore();raster.width=0;raster.height=0}
+ }
+ 
+ export async function renderer(back, fail, overlay = null, preferGpu = true) {
+@@ -548,6 +570,14 @@
+         const showLabels = targets?.showLabels !== false
+         const prep = passApi.prepare(frame, w, h, scale)
+         const { part, baseFirst, ovFirst } = prep
++        if (frame.asset) {
++          passApi.submitPass(gpu.getCurrentTexture().createView({format:target}),0,part.baseCount,true)
++          if (overlayGpu && overlayDirty) passApi.submitPass(overlayGpu.getCurrentTexture().createView({format:target}),0,0)
++          overlayDirty=false
++          if(baseInk) labels(baseInk,[],w,h,scale,'base',true)
++          if(overlayInk) labels(overlayInk,[],w,h,scale,'overlay',true)
++          return false
++        }
+         // When a quad in a higher band sits above an earlier text run in the same layer, each
+         // active band is rendered to the layer's WebGPU canvas and composited onto the 2D labels
+         // canvas (drawImage) before that band's text runs, then the WebGPU canvas is cleared so it
+@@ -700,6 +730,16 @@
+     const fbClipCount = validCount(frame.clips, frame.clipCount, STRIDE.clip)
+     const [field, pointerFocus] = suppressionTargets(frame)
+     const part = scanQuads(frame.quads, count, fbClipCount, field, pointerFocus)
++    if (frame.asset) {
++      drawQuads2d(ctx,frame,w,h,scale,'base',true)
++      drawAsset2d(ctx,frame,scale)
++      baseDirty=true
++      if(ovCtx && overlayDirty){ovCtx.setTransform(scale,0,0,scale,0,0);ovCtx.clearRect(0,0,w,h)}
++      overlayDirty=false
++      if(baseInk) labels(baseInk,[],w,h,scale,'base',true)
++      if(overlayInk) labels(overlayInk,[],w,h,scale,'overlay',true)
++      return false
++    }
+     const data = count > 0 ? new DataView(frame.quads.buffer, frame.quads.byteOffset, count * STRIDE.quad) : null
+     let quadBuckets = null
+     const ensureQuadBuckets = () => {
+@@ -932,6 +972,24 @@
+     ],
+   })
+   let group = bind()
++  const imagePipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'image_vs'},fragment:{module,entryPoint:'image_fs',targets:[{format,blend:{color:over,alpha:over}}]}})
++  let imageStorage=null, imageTexture=null, imageGroup=null, imageBind=null, imageW=0, imageH=0
++  const sampler = device.createSampler({minFilter:'nearest',magFilter:'nearest'})
++  const dropImage=()=>{imageTexture?.destroy();imageTexture=null;imageBind=null;imageGroup=null;imageW=0;imageH=0}
++  const prepareImage = frame => {
++    if (!frame.asset) { dropImage(); return }
++    const {w,h,pixels}=frame.asset
++    if(!imageStorage) imageStorage=allocate(STRIDE.image,GPUBufferUsage.STORAGE)
++    if(!imageTexture || w!==imageW || h!==imageH) {
++      dropImage();imageW=w;imageH=h
++      imageTexture=device.createTexture({size:[w,h],format:'rgba8unorm-srgb',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
++      imageBind=device.createBindGroup({layout:imagePipeline.getBindGroupLayout(1),entries:[{binding:0,resource:imageTexture.createView()},{binding:1,resource:sampler}]})
++    }
++    // Clip buffer can be replaced by quad preparation: bind live buffer each frame.
++    imageGroup=device.createBindGroup({layout:imagePipeline.getBindGroupLayout(0),entries:[{binding:BINDING.uniforms,resource:{buffer:uniforms}},{binding:BINDING.clips,resource:{buffer:clips}},{binding:BINDING.images,resource:{buffer:imageStorage}}]})
++    device.queue.writeBuffer(imageStorage,0,frame.images.buffer,frame.images.byteOffset,STRIDE.image)
++    device.queue.writeTexture({texture:imageTexture},pixels,{bytesPerRow:w*4,rowsPerImage:h},[w,h])
++  }
+ 
+   const prepare = (frame, width, height, scale) => {
+     const quadCount = validCount(frame.quads, frame.count, STRIDE.quad)
+@@ -984,10 +1042,11 @@
+     if (fbClipCount > 0) {
+       device.queue.writeBuffer(clips, 0, frame.clips.buffer, frame.clips.byteOffset, fbClipCount * STRIDE.clip)
+     }
++    prepareImage(frame)
+     return { part, baseFirst, ovFirst }
+   }
+ 
+-  const encodePass = (command, view, first, count) => {
++  const encodePass = (command, view, first, count, drawImage=false) => {
+     const pass = command.beginRenderPass({ colorAttachments: [{
+       view, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store',
+     }] })
+@@ -996,16 +1055,21 @@
+       pass.setBindGroup(0, group)
+       pass.draw(6, count, 0, first)
+     }
++    if(drawImage && imageTexture) {
++      pass.setPipeline(imagePipeline);pass.setBindGroup(0,imageGroup);pass.setBindGroup(1,imageBind);pass.draw(6,1,0,0)
++    }
+     pass.end()
+   }
+ 
+-  const submitPass = (view, first, count) => {
++  const submitPass = (view, first, count, drawImage=false) => {
+     const command = device.createCommandEncoder()
+-    encodePass(command, view, first, count)
++    encodePass(command, view, first, count, drawImage)
+     device.queue.submit([command.finish()])
+   }
+ 
+   const destroy = () => {
++    dropImage()
++    imageStorage?.destroy()
+     try { uniforms.destroy?.() } catch {}
+     try { storage.destroy?.() } catch {}
+     try { clips.destroy?.() } catch {}

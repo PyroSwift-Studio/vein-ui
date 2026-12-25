@@ -1,0 +1,8 @@
+PASS: real asset ABI foreign/generation/extent/pending/close refusals, memory.grow invalidates view, dropped exact receipt cannot promote route, fresh retained asset recovers
+PASS: actual transfer at 256x256 ceiling, all 65,536 literal RGBA texels
+PASS: out-of-order asset policy refused without changing hidden state; exact timestamp resumes
+PASS: replacement preserves monotonic policy stamp, new elapsed zero, stale event refused and no early wakeup
+PASS: actual same-count corrupt image plane rejected before composition, 56
+PASS: actual same-count corrupt image plane rejected before composition, 60
+PASS: actual same-count corrupt image plane rejected before composition, 0
+PASS: actual same-count corrupt image plane rejected before composition, 48

@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Vein retained asset host</title>
+<style>
+  body { padding: 20px; background: #111; color: #eee; }
+  #surface { width:380px;height:160px;background:#1b1b1d;overflow:hidden;position:relative }
+</style>
+<strong id="status">Opening…</strong> <span id="counter"></span>
+<div id="pending-surface" data-height="160" role="group" aria-label="Vein asset host">
+  <canvas id="back"></canvas><canvas id="labels"></canvas><div id="access"></div>
+</div>
+<p id="error" hidden></p><p id="stats"></p>
+<script type="module">
+  const {start} = await import('./host.js')
+  document.getElementById('pending-surface').id = 'surface'
+  const response = await fetch('fixture.gif')
+  if (!response.ok) throw Error('Fixture unavailable')
+  const payload = new Uint8Array(await response.arrayBuffer())
+  await start({preferGpu:new URLSearchParams(location.search).get('backend')==='gpu',
+    asset:{generation:1,format:3,w:3,h:1,payload}})
+</script>

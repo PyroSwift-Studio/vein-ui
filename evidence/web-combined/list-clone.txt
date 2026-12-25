@@ -1,0 +1,8 @@
+query-v2 test scope=reaching
+vein_keyed_collection.list binding duplicate cannot replay deferred action (depth 0, Direct) unprepared
+refused vein_keyed_collection.list binding duplicate cannot replay deferred action: [access] rejected not_copyable: `.clone()` on a type parameter needs `std.Clone` in its bounds (`<T: std.Clone>`); `.copy()` needs a bitwise-copyable value: use `.clone()` for an owner, `.to_owned()` for a view, or mark the type `@derive(Copy)` when every field copies (vein_keyed_collection:vein_keyed_collection.list binding duplicate cannot replay deferred action) at fixtures/keyed-collection/collection_tests.blood:26:21 (expr 37)
+  --> fixtures/keyed-collection/collection_tests.blood:26:21
+   |
+26 |     let duplicate = l.clone()
+listed=0 picked=1 executed=0 passed=0 failed=0 skipped=0 refused=1
+exit=2

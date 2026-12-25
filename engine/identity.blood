@@ -63,6 +63,8 @@ pub enum NodeKind {
     Grid { plan: ui.GridPlan }
     Text { label: str }
     Rect
+    /// A logical raster slot resolved by the host; no texture handle leaves its owner.
+    Raster { slot: u32 }
     Button { label: str, action: u64, enabled: bool = true }
     Field { label: str, value: str }
 }
@@ -304,6 +306,12 @@ priv fn draw_node_nav(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, en
         }
         .Portal { .. } => () // root-only; lowered by draw_model
         .Rect => { v.rect(n.key, box); v.decorative() }
+        .Raster { slot } => {
+            let .Fixed { pt: w } = box.w else { assert false; return }
+            let .Fixed { pt: h } = box.h else { assert false; return }
+            v.image_styled(n.key, ui.Size { w, h }, ui.ImageId { raw: slot }, style)
+            v.decorative()
+        }
         .Text { label } => v.text_box(n.key, label, box.w, box.h, style)
         .Button { label, action, enabled } => {
             let id = v.scope_id().child(n.key)
@@ -602,6 +610,9 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
             || box.justify != .Start || box.snap || n.paint.clip_children { fail KeyError.Invalid }
     }
     match n.kind {
+        .Raster { slot } => {
+            if slot == 0u32 || slot >= 0x80000000u32 || !(box.w is .Fixed) || !(box.h is .Fixed) || n.flow is .Some(_) || n.paint.animate || n.paint.clip_children || box.pad.specified { fail KeyError.Invalid }
+        }
         .Text { label } => decl_bytes(mut budget, label)?
         .Button { label, .. } => decl_bytes(mut budget, label)?
         .Field { label, value } => {
@@ -663,7 +674,7 @@ priv fn index_relations(nodes: Vec<Node>, parent: ui.Id, mut index: std.Map<u64,
         let p = parent_for(n, parent)
         let id = p.child(n.key)
         let cp = child_parent(n, id)
-        if !(n.kind is .Rect) {
+        if !(n.kind is .Rect | .Raster { .. }) {
             let enabled = if n.kind is .Button { enabled, .. } { enabled } else { true }
             let role: Option<ui.CompositeRole> = if n.semantics is .Some(sem) { .Some(sem.role) } else { .None }
             index.insert(cp.bits, RelationTarget { parent: p, role, enabled })

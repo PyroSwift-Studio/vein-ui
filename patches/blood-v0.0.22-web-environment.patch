@@ -1,0 +1,333 @@
+--- a/pkg/ui/web/js/host.js
++++ b/pkg/ui/web/js/host.js
+@@ -301,7 +301,7 @@
+   const rect=surface.getBoundingClientRect()
+   const width=Math.round(posFinite(rect.width)*16)/16
+   const height=Math.round(posFinite(rect.height)*16)/16
+-  const scale=Math.min(posFinite(typeof devicePixelRatio==='number'?devicePixelRatio:0)||1,3)
++  const scale=devicePixelRatio
+   return {rect,width,height,scale}
+ }
+ 
+@@ -859,7 +859,7 @@
+       startupLoss ??= err
+       return
+     }
+-    failRuntime(err, true)
++    if (!tornDown) failRuntime(err, true)
+   }
+   const [wasmRes, renRes] = await Promise.allSettled([
+     load('surface.wasm').then(r => r.arrayBuffer()),
+@@ -872,8 +872,10 @@
+   const bytes = wasmRes.value
+   const [kind, draw] = renRes.value
+   let width = 0, height = 0
++  let envKey = null, visible = !pageHidden(), dprMedia = null, observed = null, parkedInert = null, frozen = false
++  let pendingAsset = opts.asset ?? null
+   let scale = 1, serial = 0, sendSeq = 0, raf = 0, timer = 0, pointer = null, pointerCaptured = false
+-  let touch = null, observer = null, sync = null, tornDown = false
++  let touch = null, observer = null, deviceObserver = null, sync = null, tornDown = false
+   let lastInputWasPointer = false, lastFrame = null, composing = false
+   let showShapes = el('back-toggle')?.checked !== false, showLabels = el('labels-toggle')?.checked !== false, lastInterleaved = false
+   function applyShapesVis() {
+@@ -901,7 +903,8 @@
+   let ui
+   try {
+     const initial=measureViewport(surface)
+-    ui = await openWindow(bytes, initial.width, initial.height, matchMedia('(prefers-reduced-motion: reduce)').matches, (frame, type) => {
++    // A bounded placeholder opens an unmeasurable owner without a route.
++    ui = await openWindow(bytes, initial.width || 1, initial.height || fixedHeight || 1, matchMedia('(prefers-reduced-motion: reduce)').matches, (frame, type) => {
+       if (frame.quit) return
+       composing = true
+       try {
+@@ -936,6 +939,8 @@
+   }
+   runtimeReady = true
+ 
++  function pageHidden() { return document.hidden || document.visibilityState === 'hidden' }
++
+   function clearSchedule() {
+     if (raf) { cancelAnimationFrame(raf); raf = 0 }
+     if (timer) { clearTimeout(timer); timer = 0 }
+@@ -967,10 +972,14 @@
+     lastInterleaved = false
+     releasePointer()
+     observer?.disconnect()
++    deviceObserver?.disconnect()
++    dprMedia?.removeEventListener('change', onDprChange)
+     clearSchedule()
++    if (parkedInert) { ;[access.inert, accessOverlay.inert] = parkedInert; parkedInert = null }
+     sync?.destroy()
+     while (cleanups.length) cleanups.pop()()
+     destroyRenderer()
++    for (const c of surface.querySelectorAll('canvas')) { c.width = 0; c.height = 0 }
+     while (access.firstChild) access.firstChild.remove()
+     while (accessOverlay.firstChild) accessOverlay.firstChild.remove()
+     removeCreatedOverlays()
+@@ -981,22 +990,24 @@
+     lastFrame = null
+     lastInterleaved = false
+     teardown()
+-    fail(err)
++    fail(err, opts)
+   }
+ 
+   function geometryCurrent(requireFrame=true) {
+     const m=measureViewport(surface)
+-    return (!requireFrame || !!lastFrame) && width>0 && height>0 &&
++    return visible && !pageHidden() && !frozen && (!requireFrame || !!lastFrame) && width>0 && height>0 &&
+       m.width===width && m.height===height && m.scale===scale
+   }
+ 
+   function send(type = 0, mods = 0, a = 0, b = 0, now = performance.now()) {
+-    if (tornDown || ui.dead || composing) return null
+-    // Cancellation/resize must always service their lifecycle. All other
+-    // ingress (including semantic focus/press, key and scroll) shares the
+-    // exact same currently composed route geometry.
+-    if (type!==ev.cancel && type!==ev.resize &&
+-        (document.visibilityState==='hidden' || !geometryCurrent(type!==0))) return null
++    if (tornDown || ui.dead || composing || !visible || pageHidden() || frozen) return null
++    // Cancel/resize service their lifecycle; other ingress requires exact
++    // geometry and a composed route (except demand ticks). If CSS/DPR changed
++    // first, synchronize resize but never re-dispatch the stale event.
++    if (type !== ev.cancel && type !== ev.resize && !geometryCurrent(type!==0)) {
++      if (!geometryCurrent(false)) { observed = null; resize() }
++      return null
++    }
+     const mySeq = ++sendSeq
+     let frame
+     lastFrame = null
+@@ -1030,7 +1041,7 @@
+   }
+ 
+   function repaintIfInterleaved() {
+-    if (!lastInterleaved || !lastFrame || tornDown || ui.dead || !(width > 0 && height > 0)) return
++    if (!visible || pageHidden() || !lastInterleaved || !lastFrame || tornDown || ui.dead || !(width > 0 && height > 0)) return
+     try {
+       paint(lastFrame)
+     } catch (err) {
+@@ -1051,20 +1062,85 @@
+     return captureScroll || after.modal || (before !== null && frameDigest(after) !== before)
+   }
+ 
+-  function resize() {
++  const motionMedia = matchMedia('(prefers-reduced-motion: reduce)')
++  const lightMedia = matchMedia('(prefers-color-scheme: light)')
++  const contrastMedia = matchMedia('(prefers-contrast: more)')
++  const forcedMedia = matchMedia('(forced-colors: active)')
++  function onDprChange() {
++    observed = null // old monitor's device-pixel box cannot size the new one
++    watchDpr()
++    resize()
++  }
++  function watchDpr() {
++    dprMedia?.removeEventListener('change', onDprChange)
++    dprMedia = matchMedia(`(resolution: ${devicePixelRatio}dppx)`)
++    dprMedia.addEventListener('change', onDprChange)
++  }
++  const wirePt = v => Math.round(posFinite(v) * 16) / 16
++  function resize(entries) {
+     if (tornDown || ui.dead) return
+-    const {width:nextW,height:nextH,scale:nextS}=measureViewport(surface)
+-    if (!nextW || !nextH || (nextW === width && nextH === height && nextS === scale)) return
+-    // Resize changes the composed hit basis. Never release against a remapped owner.
+-    if (pointer !== null) { releasePointer(); send(ev.cancel) }
+-    width = nextW
+-    height = nextH
+-    scale = nextS
+-    for (const canvas of surface.querySelectorAll('canvas')) {
+-      canvas.width = Math.round(width * scale)
+-      canvas.height = Math.round(height * scale)
+-    }
+-    send(ev.resize, 0, Math.round(width * 16), Math.round(height * 16))
++    if (Array.isArray(entries)) observed = entries.find(e => e.target === surface) ?? null
++    try {
++      const {width:nextW,height:nextH,scale:nextS}=measureViewport(surface)
++      const box = observed?.contentBoxSize?.[0]
++      // Media/visibility or same-task layout events can precede observers.
++      if (box && (wirePt(box.inlineSize) !== nextW || wirePt(box.blockSize) !== nextH)) observed = null
++      const nextVisible = !pageHidden() && !frozen && nextW > 0 && nextH > 0
++      const font = opts.fontScale ?? 1
++      const flags = (nextVisible ? 1 : 0) | (motionMedia.matches ? 2 : 0) |
++        (lightMedia.matches ? 4 : 0) | (contrastMedia.matches || forcedMedia.matches ? 8 : 0)
++      const nextEnv = `${Math.fround(nextS)}:${Math.fround(font)}:${flags}`
++      const envChanged = nextEnv !== envKey
++      const now = performance.now()
++      if (envChanged) {
++        clearSchedule()
++        releasePointer()
++        ui.setEnvironment(nextS, font, flags, now)
++        envKey = nextEnv
++      }
++      if (pendingAsset) {
++        const {generation,format,w,h,payload}=pendingAsset
++        pendingAsset = null
++        if (ui.assetRequest(generation,format,w,h,payload) !== 1) throw Error('Vein refused initial asset')
++      }
++      visible = nextVisible
++      if (!visible) {
++        // Preserve keyed nodes and any pre-existing modal inert state.
++        if (!parkedInert) parkedInert = [access.inert, accessOverlay.inert]
++        access.inert = accessOverlay.inert = true
++        clearSchedule()
++        lastFrame = null
++        setText('counter', `${serial} · suspended`)
++        return
++      }
++      if (parkedInert) {
++        ;[access.inert, accessOverlay.inert] = parkedInert
++        parkedInert = null
++      }
++      const device = observed?.devicePixelContentBoxSize?.[0]
++      // A stale observer box may lag DPR changes; allow only rounding error.
++      const exact = device && Math.abs(device.inlineSize-nextW*nextS)<=1 &&
++        Math.abs(device.blockSize-nextH*nextS)<=1
++      const pxW = exact ? device.inlineSize : Math.round(nextW*nextS)
++      const pxH = exact ? device.blockSize : Math.round(nextH*nextS)
++      if (!(nextW <= 4096 && nextH <= 4096 && pxW > 0 && pxH > 0 &&
++          pxW <= 16384 && pxH <= 16384 && pxW*pxH <= 16777216))
++        throw RangeError('Unsupported Vein backing extent')
++      // Canvas2D initialization can replace the original canvas. Inspect the
++      // live owned planes, not a stale pre-renderer DOM reference.
++      const canvases = [...surface.querySelectorAll('canvas')]
++      const changed = nextW !== width || nextH !== height || nextS !== scale ||
++        canvases.some(c => c.width !== pxW || c.height !== pxH)
++      if (!changed && !envChanged) return
++      // EV_RESIZE cancels the retained capture before preparing new geometry.
++      releasePointer()
++      width = nextW; height = nextH; scale = nextS
++      for (const canvas of canvases) {
++        if (canvas.width !== pxW) canvas.width = pxW
++        if (canvas.height !== pxH) canvas.height = pxH
++      }
++      send(ev.resize, 0, Math.round(width * 16), Math.round(height * 16), now)
++    } catch (err) { failRuntime(err) }
+   }
+ 
+   function readPoint(e) {
+@@ -1111,7 +1187,7 @@
+       }
+     }
+     sync = semantics(access, accessOverlay, send, (id, op, anchor, caret, text, basis) => {
+-      if (tornDown || ui.dead || !geometryCurrent()) return false
++      if (tornDown || ui.dead || !visible || pageHidden() || frozen || !geometryCurrent()) return false
+       lastFrame = null
+       lastInterleaved = false
+       try {
+@@ -1140,7 +1216,7 @@
+     surface.style.touchAction='none'
+     cleanups.push(()=>{surface.style.touchAction=previousTouchAction})
+     listen(surface, 'pointerdown', e => {
+-      if (tornDown || document.visibilityState === 'hidden' || !geometryCurrent() || pointer !== null || e.button !== 0 || !e.isPrimary) return
++      if (tornDown || pageHidden() || !geometryCurrent() || pointer !== null || e.button !== 0 || !e.isPrimary) return
+       lastInputWasPointer = true
+       access.classList.add('pointer-focus')
+       accessOverlay.classList.add('pointer-focus')
+@@ -1206,7 +1282,7 @@
+       if (dispatchScroll(readPoint(e), sx, sy)) e.preventDefault()
+     }, { passive: false })
+     listen(surface, 'keydown', e => {
+-      if (tornDown || ui.dead || document.visibilityState==='hidden') return
++      if (tornDown || ui.dead || pageHidden()) return
+       if (!geometryCurrent()) {
+         if (lastFrame?.modal && e.key==='Tab') e.preventDefault()
+         return
+@@ -1258,16 +1334,24 @@
+       }
+     })
+     listen(window, 'blur', () => { releasePointer(); send(ev.cancel) })
+-    listen(document, 'visibilitychange', () => {
+-      if (document.visibilityState === 'hidden') { releasePointer(); send(ev.cancel) }
+-    })
++    // Observe CSS geometry independently: a subpixel size change can preserve
++    // the same rounded physical extent but still affect responsive layout.
+     observer = new ResizeObserver(resize)
+     observer.observe(surface)
+-    listen(window, 'resize', resize)
+-    listen(window, 'pagehide', e => {
+-      if (e.persisted) return
+-      teardown()
+-    })
++    deviceObserver = new ResizeObserver(resize)
++    try { deviceObserver.observe(surface, {box: 'device-pixel-content-box'}) }
++    catch { deviceObserver.disconnect(); deviceObserver = null }
++    watchDpr()
++    for (const m of [motionMedia, lightMedia, contrastMedia, forcedMedia]) listen(m, 'change', resize)
++    listen(document, 'visibilitychange', resize)
++    listen(window, 'resize', () => { observed = null; resize() })
++    for (const c of surface.querySelectorAll('canvas')) listen(c, 'contextlost', () => failRuntime(Error('Canvas context lost. Reopen to reconnect.')))
++    const freeze = () => { frozen = true; resize() }
++    const resume = () => { frozen = false; observed = null; resize() }
++    listen(document, 'freeze', freeze)
++    listen(document, 'resume', resume)
++    listen(window, 'pagehide', e => { if (e.persisted) freeze(); else teardown() })
++    listen(window, 'pageshow', e => { if (e.persisted) resume() })
+     listen(el('back-toggle'), 'change', e => {
+       showShapes = !!e.target.checked
+       applyShapesVis()
+@@ -1295,15 +1379,28 @@
+   }
+ }
+ 
+-function fail(err) {
++function fail(err, opts) {
+   setText('status', 'Preview unavailable')
+   const errEl = el('error')
+-  if (errEl) {
+-    errEl.hidden = false
+-    errEl.textContent = err?.message ?? String(err)
+-  }
++  if (!errEl) return
++  errEl.hidden = false
++  errEl.textContent = err?.message ?? String(err)
++  const retry = document.createElement('button')
++  retry.type = 'button'
++  retry.textContent = 'Reopen preview'
++  errEl.append(' ', retry)
++  retry.addEventListener('click', () => {
++    if (!retry.isConnected) return
++    retry.remove()
++    // New graphics context, Wasm instance and epoch; old authority stays dead.
++    for (const c of el('surface').querySelectorAll('canvas')) c.replaceWith(c.cloneNode(false))
++    errEl.hidden = true
++    start(opts).catch(e => fail(e, opts))
++  }, { once: true })
+ }
+ 
+ if (typeof document !== 'undefined' && document.getElementById('surface')) {
+-  start({ preferGpu: new URLSearchParams(location.search).get('backend') === 'gpu' }).catch(fail)
++  const query = new URLSearchParams(location.search)
++  const opts = {preferGpu: query.get('backend') === 'gpu', fontScale: Number(query.get('fontScale') ?? 1)}
++  start(opts).catch(e => fail(e, opts))
+ }
+--- a/pkg/ui/web/js/window.js
++++ b/pkg/ui/web/js/window.js
+@@ -47,7 +47,7 @@
+   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected imports')
+   let dead = false
+   let lastFocus = 0n
+-  let lastFocusRev = 0n
++  let lastFocusRev = 0n, environmentKey = null
+ 
+   // Only a genuine Wasm trap (`WebAssembly.RuntimeError`) poisons the instance as dead;
+   // JS-side validation or allocation errors leave the surface usable.
+@@ -225,6 +225,19 @@
+         }
+       }
+     },
++    setEnvironment(scale, font, flags, now = performance.now()) {
++      return guard(() => {
++        if (!Number.isFinite(scale) || scale < .25 || scale > 8 ||
++            !Number.isFinite(font) || font < .5 || font > 4 ||
++            !Number.isInteger(flags) || flags < 0 || flags > 15 || !Number.isFinite(now) || now < 0)
++          throw RangeError('Invalid Vein web environment')
++        if (!e.web_set_environment(handle, epoch, scale, font, flags, msToNs(now)))
++          throw Error('Vein rejected environment')
++        const key = `${Math.fround(scale)}:${Math.fround(font)}:${flags}`
++        if (key !== environmentKey) composedWindow = composedRev = 0n
++        environmentKey = key
++      })
++    },
+     // Returns the stepped frame snapshot. Borrowed `Uint8Array` plane views are invalidated
+     // (or detached if Wasm linear memory grows) on the next `step()`, `edit()`, or `close()`.
+     step(now, kind = 0, mods = 0, a = 0, b = 0) {

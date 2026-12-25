@@ -1,0 +1,10 @@
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  /tmp/vein-web67/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  /tmp/vein-web67/patches/blood-v0.0.22-wheel-residual.patch

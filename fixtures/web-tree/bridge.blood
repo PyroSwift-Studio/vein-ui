@@ -11,9 +11,16 @@ priv linear struct WebState {
     composed: Option<ui.authority.Stamp> = .None
     serial: u64 = 0u64
     parity: bool = false
+    routing: bool = false
+    portal: bool = false
+    modal: u32 = 0u32
+    retired: bool = false
+    pointer_x: f32 = -1.0
+    pointer_y: f32 = -1.0
     flipped: bool = false
     actions: u64 = 0u64
     poisoned: bool = false
+    asset: WebAsset = WebAsset {}
 }
 
 priv fn WebState.close(move s: WebState) {
@@ -27,7 +34,7 @@ priv fn demo_nodes(flipped: bool, actions: u64, parity: bool) -> Vec<Node> {
     let children: Vec<Node> = []
     if flipped { children.push(move b); children.push(move a) }
     else { children.push(move a); children.push(move b) }
-    children.push(Node { key: "text", kind: .Text { label: if actions == 0u64 { "Actions: 0" } else if actions == 1u64 { "Actions: 1" } else { "Actions: 2+" } } })
+    children.push(Node { key: "text", kind: .Text { label: if actions == 0u64 { "Actions: 0" } else if actions == 1u64 { "Actions: 1" } else { "Actions: 2+" } }, paint: NodePaint { fill_role: .Some(.Surface), ink_role: .Some(.Text) } })
     if parity {
         children.push(Node { key: "clip", kind: .Stack, layout: ui.Box.fixed(160.0, 64.0), paint: NodePaint { radius: 16.0, clip_children: true }, children: [
             Node { key: "blue", kind: .Rect, layout: ui.Box.fixed(160.0, 64.0), paint: NodePaint { bg: .Some(ui.Color.from_rgb(0x0044ffu32, 1.0)) } },
@@ -42,10 +49,69 @@ priv fn demo_nodes(flipped: bool, actions: u64, parity: bool) -> Vec<Node> {
     [Node { key: "demo", kind: .Column, layout: ui.Box.fill(), children: move children }]
 }
 
+priv fn route_button(key: str, label: str, action: u64, w: f32, h: f32) -> Node {
+    Node { key: key.clone(), kind: .Button { label: label.clone(), action }, layout: ui.Box.fixed(w, h) }
+}
+
+priv fn routing_nodes(s: WebState) -> Vec<Node> {
+    let buttons: Vec<Node> = []
+    let a = route_button("alpha", "Alpha — reorder", 11u64, 240.0, 32.0)
+    let b = route_button("beta", "Beta — count", 22u64, 240.0, 32.0)
+    if s.flipped { buttons.push(move b); buttons.push(move a) }
+    else { buttons.push(move a); buttons.push(move b) }
+    if !s.retired { buttons.push(route_button("open", "Open modal", 51u64, 240.0, 32.0)) }
+    buttons.push(route_button("count", "Count ${s.actions}", 0u64, 240.0, 32.0))
+    let roots: Vec<Node> = [
+        Node { key: "demo", kind: .Column, children: move buttons },
+        Node { key: "outer", kind: .Scroll, layout: ui.Box.fixed(250.0, 160.0), children: [
+            Node { key: "body", kind: .Column, children: [
+                Node { key: "inner", kind: .Scroll, layout: ui.Box.fixed(128.0, 80.0), children: [
+                    Node { key: "rows", kind: .Column, children: [
+                        route_button("first", "Inner first", 22u64, 128.0, 30.0),
+                        route_button("peek", "Peek", 44u64, 128.0, 30.0),
+                        route_button("tail", "Inner tail", 22u64, 128.0, 80.0)
+                    ] }
+                ] },
+                route_button("marker", "Outer marker", 22u64, 240.0, 36.0),
+                Node { key: "pad", kind: .Rect, layout: ui.Box.fixed(240.0, 100.0) }
+            ] }
+        ] }
+    ]
+    if s.portal {
+        roots.push(Node { key: "peek_panel", kind: .Portal { spec: OverlaySpec {
+            anchor: group_id("outer").child("body").child("inner").child("rows").child("peek"),
+            placement: .RightStart, dismiss_action: 46u64, dismiss_on_outside: false
+        } }, layout: ui.Box.fixed(112.0, 36.0), children: [route_button("action", "Portal action", 45u64, 112.0, 36.0)] })
+    }
+    if s.modal != 0u32 {
+        roots.push(Node { key: "dialog", kind: .Portal { spec: OverlaySpec {
+            anchor: node_id("demo", "open"), modal: true, dismiss_action: 50u64
+        } }, layout: ui.Box.fixed(160.0, 102.0), children: [
+            route_button("nested", "Nested modal", 52u64, 160.0, 34.0),
+            route_button("close", "Close modal", 50u64, 160.0, 34.0),
+            route_button("retire", "Retire opener", 54u64, 160.0, 34.0)
+        ] })
+    }
+    if s.modal == 2u32 {
+        roots.push(Node { key: "inner_dialog", kind: .Portal { spec: OverlaySpec {
+            anchor: overlay_id("dialog").child("nested"), modal: true, placement: .RightStart, dismiss_action: 53u64
+        } }, layout: ui.Box.fixed(100.0, 34.0), children: [route_button("close", "Close inner", 53u64, 100.0, 34.0)] })
+    }
+    move roots
+}
+
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
-        s.tree.commit_nodes(rev, demo_nodes(s.flipped, s.actions, s.parity), mut s.projector.shell, ui.OutlineText {})?
+        let nodes: Vec<Node> = if s.asset.gen == 0u64 {
+            if s.routing { routing_nodes(s) } else { demo_nodes(s.flipped, s.actions, s.parity) }
+        } else if s.asset.current is .Some(_) {
+            [Node { key: "asset", kind: .Raster { slot: 1u32 }, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0) }]
+        } else {
+            [Node { key: "asset", kind: .Rect, layout: ui.Box.fixed(s.asset.w.to_f32() * 16.0, s.asset.h.to_f32() * 16.0),
+                paint: NodePaint { bg: .Some(ui.Color.from_rgb(if s.asset.error != 0u32 { 0xff00ffu32 } else { 0x000000u32 }, if s.asset.error != 0u32 { 1.0 } else { 0.0 })) } }]
+        }
+        s.tree.commit_nodes(rev, move nodes, mut s.projector.shell, ui.OutlineText {})?
         true
     } catch { _ => false }
 }
@@ -53,7 +119,8 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let state = WebState { tree: Tree.open(16u64, width, height), projector: ui.web.Projector.open(16u64), epoch, parity: height >= 240.0 }
+    let state = WebState { tree: Tree.open(64u64, width, height), projector: ui.web.Projector.open(64u64), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 }
+    state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
     match std.hot.try_box_new<WebState>(move state) {
         .Ok(handle) => handle,
@@ -71,22 +138,53 @@ pub fn close_surface(handle: u64, epoch: u64) -> bool {
     true
 }
 
+// The Tree and the bounded asset clock accept one host monotonic environment
+// transition. Refuse stale time before either can change; hidden owners step
+// neither frame nor animation. Raw asset-only controls remain test interfaces.
+@export("web_set_environment")
+pub fn web_set_environment(handle: u64, epoch: u64, scale: f32, font: f32, flags: u32, now: u64) -> bool {
+    if flags > 15u32 { return false }
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) ||
+        now < s.tree.scene.now_ns || now < s.asset.clock.now_ns() { return false }
+    let reduced = (flags & 2u32) != 0u32
+    let env = Environment { backing_scale: scale, font_scale: font,
+        visible: (flags & 1u32) != 0u32,
+        motion: if reduced { .Reduced } else { .Full },
+        theme: if (flags & 4u32) != 0u32 { .Light } else { .Dark },
+        contrast: if (flags & 8u32) != 0u32 { .High } else { .Normal } }
+    if !env.valid() { return false }
+    let old = s.tree.environment()
+    s.poisoned = true
+    if !apply_asset_policy(mut s.asset, now, env.visible, reduced) { s.poisoned = false; return false }
+    if env != old {
+        if !s.tree.set_environment(env) { return false }
+        s.composed = .None
+        s.pointer_x = -1.0
+        s.pointer_y = -1.0
+        s.tree.input(.Cancel)
+    }
+    s.poisoned = false
+    true
+}
+
 /// The host calls this only after the exact frame's canvas draw and DOM sync.
 /// Displayed is Blood's routing term, not physical monitor scanout.
 @export("web_receipt")
-pub fn web_receipt(handle: u64, epoch: u64, window: u64, rev: u64, drawn: bool) -> bool {
-    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+pub fn web_receipt(handle: u64, epoch: u64, window: u64, rev: u64, drawn: bool) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    if s.poisoned || s.epoch != epoch { return false }
-    let .Some(rec) = s.pending else { return false }
-    let stamp = ui.authority.Stamp { window, rev }; if rec.stamp != stamp { return false }
+    if s.poisoned || s.epoch != epoch { return 0u32 }
+    let .Some(rec) = s.pending else { return 0u32 }
+    let stamp = ui.authority.Stamp { window, rev }; if rec.stamp != stamp { return 0u32 }
     s.poisoned = true
-    if !s.tree.confirm_present(rec, if drawn { .Displayed } else { .Dropped }) { return false }
+    if !s.tree.confirm_present(rec, if drawn { .Displayed } else { .Dropped }) { return 0u32 }
     s.pending = .None
     if drawn { s.composed = .Some(rec.stamp) }
-    else { s.composed = .None; s.tree.scene.invalidate(); s.tree.input(.Cancel) }
+    else { s.composed = .None; s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.scene.invalidate(); s.tree.input(.Cancel) }
     s.poisoned = false
-    true
+    if drawn && s.tree.wants_frame_now() { 2u32 } else { 1u32 }
 }
 
 @export("step_surface")
@@ -94,30 +192,63 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     if header.len() != ui.web.HEADER_WORDS { return 0u32 }
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
     defer { std.hot.box_put<WebState>(handle, move s) }
-    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) { return 0u32 }
+    if s.poisoned || s.epoch != epoch || s.pending is .Some(_) || !s.tree.environment().visible { return 0u32 }
     if kind != 0u32 && kind != ui.engine.EV_TICK && kind != ui.engine.EV_RESIZE && kind != ui.engine.EV_BLUR {
         if s.composed != .Some(ui.authority.Stamp { window: basis_window, rev: basis_rev }) { return 0u32 }
     }
     if kind == ui.engine.EV_RESIZE && !(a > 0 && a <= 65536 && b > 0 && b <= 65536) { return 0u32 }
-    if kind > 17u32 { return 0u32 }
+    if !(kind == 0u32 || kind == ui.engine.EV_TICK || kind == ui.engine.EV_RESIZE ||
+        kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP ||
+        kind == ui.engine.EV_SCROLL || kind == ui.engine.EV_KEY || kind == ui.engine.EV_BLUR ||
+        kind == ui.engine.EV_A11Y_ACTION) { return 0u32 }
     s.poisoned = true
-    // Scope B supports raw button action and normal pointer events only.
-    let now = std.num.max<u64>(now_ns, s.tree.scene.now_ns)
+    // Raw events use the one retained Tree and exact composed receipt.
+    let now = std.num.max<u64>(now_ns, std.num.max<u64>(s.tree.scene.now_ns, s.asset.clock.now_ns()))
     s.tree.input(.Tick { now_ns: now })
-    if kind == ui.engine.EV_A11Y_ACTION && mods == ui.engine.A11Y_ACT_PRESS {
+    if kind == ui.engine.EV_A11Y_ACTION {
         let id = ui.engine.a11y_event_id(ui.engine.HostEvent { kind, mods, a, b, t_ns: now })
-        if s.tree.control(id) is .Some(pick) && s.composed == .Some(pick.stamp) { s.tree.dispatch(pick) }
-    } else if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR {
+        if id.is_none() && mods == ui.engine.A11Y_ACT_FOCUS {
+            s.tree.input(.Focus { id })
+        } else if s.tree.control(id) is .Some(pick) && s.composed == .Some(pick.stamp) {
+            if mods == ui.engine.A11Y_ACT_PRESS { s.tree.dispatch(pick) }
+            else if mods == ui.engine.A11Y_ACT_FOCUS { s.tree.input(.Focus { id }) }
+        }
+    } else if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN ||
+        kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_KEY || kind == ui.engine.EV_SCROLL {
+        if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_BLUR { s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.input(.Cancel) }
+        if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP {
+            s.pointer_x = a.to_f32() / 16.0
+            s.pointer_y = b.to_f32() / 16.0
+        }
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
-        if ev.input(0.0, 0.0) is .Some(input) { s.tree.input(input) }
+        if ev.input(s.pointer_x, s.pointer_y) is .Some(input) { s.tree.input(input) }
     }
     if s.tree.take_action() is .Some(action) {
+        let changed = true
         if action == 11u64 { s.flipped = !s.flipped }
-        if action == 11u64 || action == 22u64 {
+        if action == 11u64 || action == 22u64 || action == 45u64 {
             if s.actions == std.u64.MAX { s.poisoned = true; return 0u32 }
             s.actions += 1u64
-            if !s.rebuild() { s.poisoned = true; return 0u32 }
-        }
+            if action == 45u64 { s.portal = false }
+        } else if s.routing {
+            match action {
+                44u64 => { s.portal = !s.portal },
+                46u64 => { s.portal = false },
+                51u64 => { s.modal = 1u32; s.portal = false },
+                52u64 => { s.modal = 2u32 },
+                53u64 => { s.modal = 1u32 },
+                50u64 => { s.modal = 0u32 },
+                54u64 => { s.modal = 0u32; s.retired = true },
+                _ => { changed = false }
+            }
+        } else { changed = false }
+        if changed && !s.rebuild() { s.poisoned = true; return 0u32 }
+    }
+    accept_asset(mut s.asset, epoch)
+    prepare_asset(mut s.asset, epoch, now)
+    if s.asset.dirty {
+        s.asset.dirty = false
+        if !s.rebuild() { return 0u32 }
     }
     let _ = s.tree.step_frame(mut s.projector.shell, ui.OutlineText {})
     let h = s.projector.project(s.tree.scene, false)
@@ -128,6 +259,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     }
     let ok = ui.web.write_header(h, mut header)
     if ok != 1u32 { return 0u32 }
+    if asset_deadline(mut s.asset, now) is .Some(due) {
+        let prior = header[16u64].to_u64() | (header[17u64].to_u64() << 32u64)
+        if (header[1u64] & 4u32) == 0u32 && ((header[1u64] & 8u32) == 0u32 || due < prior) {
+            header[1u64] = header[1u64] | 9u32
+            header[16u64] = due.to_u32()
+            header[17u64] = (due >> 32u64).to_u32()
+        }
+    }
     header[26u64] = WEB_VERSION
     if s.tree.prepared_stamp() is .Some(stamp) {
         if s.serial == std.u64.MAX { s.poisoned = true; return 0u32 }

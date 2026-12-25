@@ -1,0 +1,16 @@
+release=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 compiler=ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4 store=a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+BLOOD_STD_STORE=0 (upstream preview uses pinned source std)
+std 4848c5dfe41d9df81bfd51fbdae33e4b420adf08
+pkg/verify 1b819405d81b4793aa7631f0d85ccca28b58be47
+pkg/abi 936932bc414b1df56ae16ff852b768c3153bac68
+pkg/ui 7111e3714d6d4dee768ee731dde412490493e1c9
+tools/ui-preview 9e9d20c4360aa2140af6a5187f7b01e447680125
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a5579eb649d3634a9c30ac873300cc2944fa070)
+v22.23.2
+Google Chrome 159.0.8154.113 
+clang_sha256=179301dcb41ea78accc3fa0048a7e6f6710d891945a751a34addd622020c1818 linker_sha256=ee71ee849251934ddb5e6fca1532d5c7522802ab42a6381d75aaa1bf9b1c6043

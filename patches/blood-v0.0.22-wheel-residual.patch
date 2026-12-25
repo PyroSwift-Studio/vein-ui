@@ -1,0 +1,23 @@
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -4121,11 +4121,18 @@
+     if !std.f32.is_finite(dy) || dy == 0.0 { return .Idle }
+     let cursor = w.pointer_routes_len()
+     let moved = false
++    let remaining = dy
+     loop {
++        if remaining == 0.0 { break () }
+         let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break () }
+-        if s.most > 0.0 && w.eph.scroll_by(ui.Id { bits: s.key }, dy, s.most, w.now_ns) {
++        let id = ui.Id { bits: s.key }
++        let before = w.eph.scroll_at(id, w.now_ns).x
++        if s.most > 0.0 && w.eph.scroll_by(id, remaining, s.most, w.now_ns) {
+             moved = true
+-            break ()
++            let consumed = w.eph.scroll_at(id, w.now_ns).x - before
++            // Only residual in the original direction can advance an enclosing scroll.
++            remaining = if remaining > 0.0 { std.num.max<f32>(0.0, remaining - std.num.max<f32>(0.0, consumed)) }
++                else { std.num.min<f32>(0.0, remaining - std.num.min<f32>(0.0, consumed)) }
+         }
+         cursor = idx
+     }
