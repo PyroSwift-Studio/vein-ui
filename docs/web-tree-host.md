@@ -288,3 +288,16 @@ motion owner begins under the correct policy. The explicit local
 asset-host fixture runs the ordinary host's bounded timer/RAF, actual
 hidden/visible events and reduced-motion poster; it does not manually step
 frames or introduce a separate scheduler.
+
+
+## Full local browser gate
+
+Run `scripts/web-preview.sh /path/to/pinned-blood --vein-tree-full` before
+merging changes that touch the shared browser host or its pinned patch stack.
+This uses the same one-build path, raw contracts, legacy browser proof, parity,
+routing, environment and bounded assets/host deadline lanes. It refuses build-only
+mode rather than silently omitting browser checks. For an isolated red/green
+iteration, use the existing `--vein-tree` and focused lane options. Evaluate
+only the exact integrated artifact and source manifests; independent isolated
+lanes do not qualify a combined patch stack. A blocked hardware or browser lane
+is a blocked result, not a pass.
