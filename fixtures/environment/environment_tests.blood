@@ -377,3 +377,41 @@ test "reduced motion terminates geometry work and hidden scheduling stops a runn
     confirm(mut t, 4u64)
     assert !t.wants_frame_now() && t.rect_of(a) == .Some(start)
 }
+
+test "seeded fractional row edges remain contiguous at 1x 1.25x 2x" {
+    let t = vein_ui_engine.Tree.open(32, 200.0, 35.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let seed: u64 = 173u64
+    let fence: u64 = 1u64
+    let id = vein_ui_engine.group_id("row")
+    for iteration in 0u64..24u64 {
+        seed = (seed * 109u64 + 89u64) % 1009u64
+        let w = 10.0 + (seed % 250u64).to_f32() / 10.0
+        seed = (seed * 109u64 + 89u64) % 1009u64
+        let h = 10.0 + (seed % 250u64).to_f32() / 10.0
+        seed = (seed * 109u64 + 89u64) % 1009u64
+        let k = 10.0 + (seed % 250u64).to_f32() / 10.0
+        let total = w + h + k
+        let dir = if iteration % 2u64 == 0u64 { vein_ui_engine.Direction.Ltr } else { vein_ui_engine.Direction.Rtl }
+        let scale = [1.0f32, 1.25f32, 2.0f32][iteration % 3u64]
+        assert t.set_environment(vein_ui_engine.Environment { direction: dir, backing_scale: scale })
+        t.commit_nodes(t.revision(), [vein_ui_engine.Node { key: "row", kind: .Row,
+            layout: ui.Box.fixed(total, 20.0), children: [
+                vein_ui_engine.Node { key: "a", kind: .Rect, layout: ui.Box.fixed(w, 20.0) },
+                vein_ui_engine.Node { key: "b", kind: .Rect, layout: ui.Box.fixed(h, 20.0) },
+                vein_ui_engine.Node { key: "c", kind: .Rect, layout: ui.Box.fixed(k, 20.0) }
+            ] }], mut shell, ui.OutlineText {})?
+        confirm(mut t, fence)
+        fence += 1u64
+        let .Some(a) = t.pixel_rect(id.child("a")) else { assert false; return }
+        let .Some(b) = t.pixel_rect(id.child("b")) else { assert false; return }
+        let .Some(c) = t.pixel_rect(id.child("c")) else { assert false; return }
+        let .Some(r) = t.pixel_rect(id) else { assert false; return }
+        if dir == vein_ui_engine.Direction.Ltr {
+            assert a.left == r.left && a.right == b.left && b.right == c.left && c.right == r.right
+        } else {
+            assert c.left == r.left && c.right == b.left && b.right == a.left && a.right == r.right
+        }
+    }
+}
