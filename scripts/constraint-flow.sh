@@ -35,6 +35,7 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 "$repo/scripts/stage-overlay-anchors.sh" "$out/ws" | tee "$out/overlay-anchors-patch.txt"
 "$repo/scripts/stage-planned-grid.sh" "$out/ws" | tee "$out/planned-grid-patch.txt"
 "$repo/scripts/stage-composite-semantics.sh" "$out/ws" | tee "$out/composite-semantics-patch.txt"
+"$repo/scripts/stage-environment.sh" "$out/ws" | tee "$out/environment-patch.txt"
 mkdir "$out/ws/fixtures"
 cp -R "$repo/fixtures/identity" "$repo/fixtures/constraint-flow" "$out/ws/fixtures/"
 cp -R "$repo/engine" "$out/ws/engine"
@@ -46,5 +47,5 @@ for file in fixtures/constraint-flow/flow_tests.blood fixtures/identity/identity
     echo "TEST $file" | tee -a "$out/tests.txt"
     "$blood" --db "$out/db" test "$file" | tee -a "$out/tests.txt"
 done
-(cd "$repo" && shasum -a 256 engine/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* scripts/stage-constraint-flow.sh scripts/constraint-flow.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh) | tee "$out/sources.sha256"
+(cd "$repo" && shasum -a 256 engine/*.blood fixtures/constraint-flow/*.blood patches/blood-v0.0.22-flow* scripts/stage-constraint-flow.sh scripts/constraint-flow.sh patches/blood-v0.0.22-composite* scripts/stage-composite-semantics.sh patches/blood-v0.0.22-environment* scripts/stage-environment.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

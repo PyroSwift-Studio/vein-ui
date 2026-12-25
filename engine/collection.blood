@@ -1,0 +1,350 @@
+namespace vein_ui_engine
+
+pub const MAX_LIST_RECORDS: u64 = 100000u64
+priv const MIN_ROW: f32 = 8.0
+priv const MAX_ROW: f32 = 4096.0
+priv const MAX_LIST_BYTES: u64 = 8388608u64
+
+pub struct ListRecord {
+    key: u64
+    label: str
+    detail: str
+    estimate: f32
+    header: bool = false
+}
+
+pub struct KeyedList {
+    priv records: Vec<ListRecord>
+    priv index: std.Map<u64, u64>
+    priv list: ui.VList
+    priv width: f32
+    priv view: f32
+    priv over: f32
+    priv layout_epoch: u64 = 0u64
+    priv selected: Option<u64> = .None
+    priv pending: Option<ListPending> = .None
+    priv bound_revision: Option<u64> = .None
+    priv bound_window: u64 = 0u64
+    priv bound_list: ui.Id = ui.Id.none()
+}
+
+priv fn finite_between(v: f32, lo: f32, hi: f32) -> bool {
+    std.f32.is_finite(v) && v >= lo && v <= hi
+}
+
+priv fn list_index(rows: Vec<ListRecord>) -> std.Map<u64, u64> fails { KeyError } {
+    if rows.len() > MAX_LIST_RECORDS { fail KeyError.Invalid }
+    let ix = std.Map.new<u64, u64>()
+    let bytes: u64 = 0u64
+    for i in 0u64..rows.len() {
+        let r = rows[i]
+        if r.key == 0u64 || !finite_between(r.estimate, MIN_ROW, MAX_ROW)
+            || r.label.len > 512u64 || r.detail.len > 512u64 { fail KeyError.Invalid }
+        if r.label.len > MAX_LIST_BYTES - bytes { fail KeyError.Invalid }
+        bytes += r.label.len
+        if r.detail.len > MAX_LIST_BYTES - bytes { fail KeyError.Invalid }
+        bytes += r.detail.len
+        if ix.get_cloned(r.key) is .Some(_) { fail KeyError.Duplicate }
+        ix.insert(r.key, i)
+    }
+    move ix
+}
+
+priv fn estimated_list(rows: Vec<ListRecord>, view: f32, over: f32) -> ui.VList {
+    ui.VList.from(rows.len(), 0u64,
+        [ui.engine.height_units(r.estimate) for r in rows],
+        [r.header for r in rows], view, over)
+}
+
+pub fn KeyedList.open(move rows: Vec<ListRecord>, width: f32, view: f32, over: f32) -> KeyedList fails { KeyError } {
+    if !finite_between(width, 32.0, 4096.0) || !finite_between(view, MIN_ROW, 4096.0)
+        || !finite_between(over, 0.0, 256.0) { fail KeyError.Invalid }
+    let index = list_index(rows)?
+    let list = estimated_list(rows, view, over)
+    KeyedList { records: move rows, index: move index, list: move list, width, view, over }
+}
+
+pub fn KeyedList.count(l: KeyedList) -> u64 { l.records.len() }
+pub fn KeyedList.realized_count(l: KeyedList) -> u64 {
+    let at = l.list.shown()
+    at.end - at.first + if at.sticky is .Some(_) { 1u64 } else { 0u64 }
+}
+pub fn KeyedList.offset(l: KeyedList) -> i64 { l.list.offset() }
+pub fn KeyedList.scroll_delta(mut l: KeyedList, dy: f32) -> f32 {
+    if !std.f32.is_finite(dy) { return 0.0 }
+    let before = l.list.offset()
+    if dy != 0.0 { l.pending = .None }
+    if l.list.scroll_by(dy) { l.bound_revision = .None }
+    let remaining = dy - ui.engine.points(l.list.offset() - before)
+    if dy >= 0.0 { std.num.max<f32>(0.0, remaining) } else { std.num.min<f32>(0.0, remaining) }
+}
+
+pub fn KeyedList.anchor(l: KeyedList) -> Option<(u64, i64)> {
+    if l.count() == 0u64 { return .None }
+    .Some((l.records[l.list.anchor.row].key, l.list.anchor.within))
+}
+
+pub fn KeyedList.selection(l: KeyedList) -> Option<u64> { l.selected }
+pub fn KeyedList.select(mut l: KeyedList, key: u64) -> bool {
+    if l.index.get_cloned(key) is .Some(i) && !l.records[i].header {
+        l.selected = .Some(key)
+        l.bound_revision = .None
+        true
+    } else { false }
+}
+
+priv fn seat(mut list: ui.VList, row: u64, within: i64) {
+    if list.len() == 0u64 { return }
+    let h = list.rows.height(row)
+    let clipped = std.num.min<i64>(within, std.num.max<i64>(0, h - 1))
+    let _ = list.scroll_to(list.rows.top(row) + clipped)
+}
+
+pub fn KeyedList.replace(mut l: KeyedList, move rows: Vec<ListRecord>) fails { KeyError } {
+    let index = list_index(rows)?
+    let old_anchor = l.anchor()
+    let old_row = l.list.anchor.row
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    for r in rows {
+        let height = ui.engine.height_units(r.estimate)
+        if l.index.get_cloned(r.key) is .Some(old) {
+            let previous = l.records[old]
+            if previous.label == r.label && previous.detail == r.detail && previous.header == r.header
+                && previous.estimate == r.estimate {
+                height = l.list.rows.height(old)
+            }
+        }
+        heights.push(height)
+        heads.push(r.header)
+    }
+    let list = ui.VList.from(rows.len(), 0u64, heights, heads, l.view, l.over)
+    if rows.len() > 0u64 {
+        // A removed anchor chooses the same ordinal in the replacement, or
+        // the last surviving row if the old ordinal is beyond the new end.
+        let at = std.num.min<u64>(old_row, rows.len() - 1u64)
+        let within: i64 = 0
+        if old_anchor is .Some((key, off)) {
+            if index.get_cloned(key) is .Some(i) { at = i; within = off }
+        }
+        seat(mut list, at, within)
+    }
+    if l.selected is .Some(key) {
+        if !(index.get_cloned(key) is .Some(i) && !rows[i].header) { l.selected = .None }
+    }
+    l.pending = .None
+    l.bound_revision = .None
+    l.records = move rows
+    l.index = move index
+    l.list = move list
+}
+
+pub fn KeyedList.change_layout(mut l: KeyedList, width: f32, view: f32, font_epoch: u64) fails { KeyError } {
+    if !finite_between(width, 32.0, 4096.0) || !finite_between(view, MIN_ROW, 4096.0) { fail KeyError.Invalid }
+    if width == l.width && view == l.view && font_epoch == l.layout_epoch { return }
+    let old_row = l.list.anchor.row
+    let old_within = l.list.anchor.within
+    if width != l.width || font_epoch != l.layout_epoch {
+        l.list = estimated_list(l.records, view, l.over)
+    } else { l.list.view = ui.engine.height_units(view) }
+    seat(mut l.list, old_row, old_within)
+    l.width = width
+    l.view = view
+    l.layout_epoch = font_epoch
+    l.bound_revision = .None
+    l.pending = .None
+}
+
+priv const LIST_KEY: str = "keyed-list"
+priv fn row_key(key: u64) -> str { "row_${key}" }
+priv fn sticky_key(key: u64) -> str { "pin_${key}" }
+pub fn list_row_id(key: u64) -> ui.Id { group_id(LIST_KEY).child(row_key(key)) }
+pub fn list_sticky_id(key: u64) -> ui.Id { group_id(LIST_KEY).child(sticky_key(key)) }
+pub fn list_action_id(key: u64) -> ui.Id { list_row_id(key).child("label") }
+
+priv fn list_row(l: KeyedList, r: ListRecord, sticky: bool) -> Node {
+    let col = l.width * 0.625
+    let first = if r.header {
+        Node { key: "label", kind: .Text { label: r.label.clone() }, layout: ui.Box { w: .Fixed(col), h: .Hug } }
+    } else {
+        Node { key: "label", kind: .Button { label: r.label.clone(), action: r.key },
+            layout: ui.Box { w: .Fixed(col), h: .Hug },
+            semantics: .Some(ui.CompositeSem { role: .Option, selected: l.selected == .Some(r.key) }) }
+    }
+    Node {
+        key: if sticky { sticky_key(r.key) } else { row_key(r.key) },
+        kind: .Row, layout: ui.Box { w: .Fixed(l.width), h: .Hug, min_h: MIN_ROW, max_h: MAX_ROW },
+        children: [move first, Node { key: "detail", kind: .Text { label: r.detail.clone() },
+            layout: ui.Box { w: .Fixed(l.width - col), h: .Hug } }]
+    }
+}
+
+pub fn KeyedList.node(l: KeyedList) -> Node {
+    let at = l.list.shown()
+    let rows: Vec<Node> = []
+    for i in at.first..at.end { rows.push(list_row(l, l.records[i], false)) }
+    if at.sticky is .Some(s) { rows.push(list_row(l, l.records[s.row], true)) }
+    Node { key: LIST_KEY, kind: .VirtualList { at },
+        layout: ui.Box.fixed(l.width, l.view), children: move rows }
+}
+
+/// Convenience for an exact consumer-owned collection scene. Only this
+/// commit binds deferred requests; node() alone exports no routing authority.
+pub fn KeyedList.commit<S: ui.engine.Backend,T: ui.engine.TextSystem>(
+    mut l: KeyedList, mut t: Tree, mut shell: S, text: T
+) fails { KeyError } {
+    l.commit_with(mut t, [], [], mut shell, text)?
+}
+
+/// Compose the collection with ordinary root-level content and portals in
+/// the same retained Tree. The engine constructs the actual list node, so the
+/// deferred request can bind only to the exact declaration it committed.
+pub fn KeyedList.commit_with<S: ui.engine.Backend,T: ui.engine.TextSystem>(
+    mut l: KeyedList, mut t: Tree, move before: Vec<Node>, move after: Vec<Node>,
+    mut shell: S, text: T
+) fails { KeyError } {
+    before.push(l.node())
+    for n in move after { before.push(move n) }
+    t.commit_nodes(t.revision(), move before, mut shell, text)?
+    bind_list(mut l, t, group_id(LIST_KEY))
+}
+
+priv fn mount_collection(l: KeyedList, mut nodes: Vec<Node>, path: Vec<str>, depth: u64, parent: ui.Id) -> Option<ui.Id> {
+    for n in mut nodes {
+        if n.key != path[depth] { continue }
+        // A conditional/portal ancestor needs a different mounting policy.
+        // Never bind to a node in an unselected alternative or portal.
+        if !(n.kind is .Row | .Column | .Stack | .Scroll) { return .None }
+        let id = if depth == 0u64 { group_id(n.key) } else { parent.child(n.key) }
+        if depth + 1u64 == path.len() {
+            n.children.push(l.node())
+            return .Some(id.child(LIST_KEY))
+        }
+        return mount_collection(l, mut n.children, path, depth + 1u64, id)
+    }
+    .None
+}
+
+/// Embed within an ordinary declared parent path. The exact collection is
+/// inserted by the engine, not by a caller-supplied id or raw receipt. Only
+/// ordinary Row/Column/Stack/Scroll ancestors are admitted by this seam.
+pub fn KeyedList.commit_under<S: ui.engine.Backend,T: ui.engine.TextSystem>(
+    mut l: KeyedList, mut t: Tree, move roots: Vec<Node>, path: Vec<str>,
+    mut shell: S, text: T
+) fails { KeyError } {
+    if path.len() == 0u64 || path.len() > 32u64 { fail KeyError.Invalid }
+    let .Some(id) = mount_collection(l, mut roots, path, 0u64, ui.Id.none()) else { fail KeyError.Invalid }
+    t.commit_nodes(t.revision(), move roots, mut shell, text)?
+    bind_list(mut l, t, id)
+}
+
+priv fn bind_list(mut l: KeyedList, t: Tree, id: ui.Id) {
+    l.bound_list = id
+    l.bound_window = 0u64
+    l.bound_revision = .None
+    if t.prepared_stamp() is .Some(stamp) {
+        l.bound_window = stamp.window
+        l.bound_revision = .Some(t.revision())
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ListRequest { Focus, Activate }
+@derive(Copy)
+priv struct ListPending { key: u64, mode: ListRequest }
+
+/// Realize a requested stable record; no action occurs until a commit and
+/// the identical scene's current route is confirmed by its host.
+pub fn KeyedList.request(mut l: KeyedList, key: u64, mode: ListRequest) -> bool {
+    l.pending = .None
+    let .Some(i) = l.index.get_cloned(key) else { return false }
+    if l.records[i].header { return false }
+    let _ = l.list.scroll_to(l.list.rows.top(i) - l.list.view / 2)
+    l.bound_revision = .None
+    l.pending = .Some(ListPending { key, mode })
+    true
+}
+
+pub fn KeyedList.cancel_request(mut l: KeyedList) { l.pending = .None }
+
+pub fn KeyedList.complete_request(mut l: KeyedList, mut t: Tree) -> bool {
+    let .Some(pending) = l.pending else { return false }
+    if !t.collection_current(l.bound_window, l.bound_revision) { return false }
+    let id = l.bound_list.child(row_key(pending.key)).child("label")
+    let .Some(pick) = t.control(id) else { return false }
+    let .Some(box) = t.rect_of(l.bound_list) else { return false }
+    let .Some(row) = t.rect_of(id) else { return false }
+    let top = box.y
+    if l.list.sticky() is .Some(st) {
+        if t.rect_of(l.bound_list.child(sticky_key(l.records[st.row].key))) is .Some(h) {
+            top = std.num.max<f32>(top, h.y + h.h)
+        }
+    }
+    if row.y + row.h <= top || row.y >= box.y + box.h { return false }
+    let handled = if pending.mode == .Focus {
+        t.restore_focus(pick)
+    } else { t.semantic_request(pick, .Activate) }
+    if handled {
+        l.pending = .None
+        if pending.mode == .Activate {
+            l.selected = .Some(pending.key)
+            l.bound_revision = .None
+        }
+    }
+    handled
+}
+
+/// Accept actual realized row heights from this collection's confirmed
+/// scene only. Updating one height uses VList's O(log N) anchor-preserving
+/// update; reconciling an epoch invalidates estimates, not logical keys.
+pub fn KeyedList.measure(mut l: KeyedList, t: Tree) -> u64 {
+    if !t.collection_current(l.bound_window, l.bound_revision) { return 0u64 }
+    let at = l.list.shown()
+    let old_within = l.list.anchor.within
+    let n: u64 = 0u64
+    let changed = false
+    for i in at.first..at.end {
+        if t.rect_of(l.bound_list.child(row_key(l.records[i].key))) is .Some(r) && finite_between(r.h, MIN_ROW, MAX_ROW) {
+            n += 1u64
+            if l.list.resize(i, r.h) { changed = true }
+        }
+    }
+    if at.sticky is .Some(st) && (st.row < at.first || st.row >= at.end) {
+        if t.rect_of(l.bound_list.child(sticky_key(l.records[st.row].key))) is .Some(r) && finite_between(r.h, MIN_ROW, MAX_ROW) {
+            n += 1u64
+            if l.list.resize(st.row, r.h) { changed = true }
+        }
+    }
+    if changed {
+        seat(mut l.list, at.anchor, old_within)
+        l.bound_revision = .None
+    }
+    n
+}
+
+/// A keyboard consumer advances by record identity, even when the next
+/// option is not mounted. Headers are not interactive, and edges don't wrap.
+pub fn KeyedList.request_step(mut l: KeyedList, from: u64, forward: bool) -> bool {
+    l.pending = .None
+    let .Some(i) = l.index.get_cloned(from) else { return false }
+    loop (j: u64 = i) {
+        if forward {
+            if j + 1u64 >= l.count() { break false }
+            j += 1u64
+        } else {
+            if j == 0u64 { break false }
+            j -= 1u64
+        }
+        if !l.records[j].header { break l.request(l.records[j].key, .Focus) }
+        continue(j)
+    }
+}
+
+pub fn KeyedList.needs_commit(l: KeyedList) -> bool { l.bound_revision is .None }
+
+/// Logical path of the last committed collection. These ids are not action
+/// authority; requests still require the exact current confirmed Pick.
+pub fn KeyedList.mounted_id(l: KeyedList) -> ui.Id { l.bound_list }
+pub fn KeyedList.mounted_action(l: KeyedList, key: u64) -> ui.Id {
+    if l.bound_list.is_none() { ui.Id.none() } else { l.bound_list.child(row_key(key)).child("label") }
+}

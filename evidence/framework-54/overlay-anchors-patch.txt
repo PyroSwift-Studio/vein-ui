@@ -1,0 +1,15 @@
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  /tmp/vein-framework54/patches/blood-v0.0.22-anchors.patch

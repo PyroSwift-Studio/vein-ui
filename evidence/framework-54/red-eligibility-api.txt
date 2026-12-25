@@ -1,0 +1,12 @@
+query-v2 test scope=reaching
+vein_environment.hidden scope stops frame scheduling and old input, then restores live owner on display (depth 0, Direct) unprepared
+vein_environment.plain button eligibility change is paint-only and never resurrects an old pick (depth 0, Direct) unprepared
+refused vein_environment.hidden scope stops frame scheduling and old input, then restores live owner on display: [check] rejected dot_call: next_deadline_ns (vein_environment.hidden scope stops frame scheduling and old input, then restores live owner on display) at fixtures/environment/environment_tests.blood:172:36 (expr 57)
+   --> fixtures/environment/environment_tests.blood:172:36
+    |
+172 |     assert !t.wants_frame_now() && t.next_deadline_ns() is .None
+refused vein_environment.plain button eligibility change is paint-only and never resurrects an old pick: [check] rejected dot_call: set_plain_enabled (vein_environment.plain button eligibility change is paint-only and never resurrects an old pick) at fixtures/environment/environment_tests.blood:143:12 (expr 56)
+   --> fixtures/environment/environment_tests.blood:143:12
+    |
+143 |     assert t.set_plain_enabled(t.revision(), id, false)
+listed=0 picked=5 executed=3 passed=3 failed=0 skipped=0 refused=2

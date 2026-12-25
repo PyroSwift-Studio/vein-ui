@@ -1,0 +1,5 @@
+Package {
+    name: "vein_keyed_collection"
+    version: "0.1.0"
+    deps: [Dep { name: "vein_ui_engine" }, Dep { name: "ui", allow_ffi: true }]
+}

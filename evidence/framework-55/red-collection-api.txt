@@ -1,0 +1,11 @@
+query-v2 test scope=workspace
+refused request: [load] rejected unbound_name: vein_ui_engine.ListRecord (fixtures/keyed-collection/collection_tests.blood) at fixtures/keyed-collection/collection_tests.blood:3:27
+ --> fixtures/keyed-collection/collection_tests.blood:3:27
+  |
+3 | fn records(n: u64) -> Vec<vein_ui_engine.ListRecord> {
+[load] rejected unbound_name: vein_ui_engine.KeyedList (fixtures/keyed-collection/collection_tests.blood) at fixtures/keyed-collection/collection_tests.blood:12:13
+  --> fixtures/keyed-collection/collection_tests.blood:12:13
+   |
+12 |     let l = vein_ui_engine.KeyedList.open(records(100000u64), 200.0, 300.0, 100.0)?
+
+listed=0 picked=0 executed=0 passed=0 failed=0 skipped=0 refused=1
