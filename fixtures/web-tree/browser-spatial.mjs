@@ -50,7 +50,7 @@ export async function checkSpatial({ cdp, evaluate, until, url, lane, oraclePath
             const reqDev = adapter.requestDevice.bind(adapter)
             adapter.requestDevice = async (...b) => {
               const dev = await reqDev(...b)
-              window.testDevice = dev
+              window.testDevice ??= dev
               return dev
             }
           }
@@ -260,6 +260,110 @@ export async function checkSpatial({ cdp, evaluate, until, url, lane, oraclePath
   await delay(250)
   assert.equal((await snap()).steps, settled.steps, 'settled viewport must emit zero idle redraws')
 
+  // 5b. Direct (sorted) multi-band tris + strokes regression through actual Canvas 2D / WebGPU renderer().
+  await evaluate(`(async () => {
+    const { renderer } = await import('./render.js')
+    const {
+      STRIDE, QUAD, STROKE, TRI, STROKE_KIND,
+      STROKE_BAND_SHIFT, TRI_BAND_SHIFT, TRI_SHARP_AB, TRI_SHARP_BC, TRI_SHARP_CA, NO_CLIP,
+    } = await import('./abi.js')
+    const c = document.createElement('canvas')
+    c.id = 'direct-multiband-test'
+    c.width = 128
+    c.height = 64
+    c.style.cssText = 'position:fixed;left:0;top:0;width:128px;height:64px;z-index:9999;pointer-events:none'
+    document.body.appendChild(c)
+    const [kind, draw, destroy] = await renderer(c, err => { window.__mbErr = err }, null, ${gpu})
+    const q = new Uint8Array(STRIDE.quad)
+    const qv = new DataView(q.buffer)
+    qv.setFloat32(QUAD.rect, 0, true); qv.setFloat32(QUAD.rect + 4, 0, true)
+    qv.setFloat32(QUAD.rect + 8, 128, true); qv.setFloat32(QUAD.rect + 12, 64, true)
+    qv.setFloat32(QUAD.clip, 0, true); qv.setFloat32(QUAD.clip + 4, 0, true)
+    qv.setFloat32(QUAD.clip + 8, 128, true); qv.setFloat32(QUAD.clip + 12, 64, true)
+    qv.setUint16(QUAD.fill + 6, 0x3c00, true)
+
+    const tris = new Uint8Array(2 * STRIDE.tri)
+    const tv = new DataView(tris.buffer)
+    const setHalf4 = (dv, off, a, b, c0, d0) => {
+      dv.setUint16(off, a, true); dv.setUint16(off + 2, b, true)
+      dv.setUint16(off + 4, c0, true); dv.setUint16(off + 6, d0, true)
+    }
+    const sharp = TRI_SHARP_AB | TRI_SHARP_BC | TRI_SHARP_CA
+    // Tri 0 (band 0): green (4,4)-(28,4)-(16,56)
+    tv.setFloat32(TRI.a, 4, true); tv.setFloat32(TRI.a + 4, 4, true)
+    tv.setFloat32(TRI.b, 28, true); tv.setFloat32(TRI.b + 4, 4, true)
+    tv.setFloat32(TRI.c, 16, true); tv.setFloat32(TRI.c + 4, 56, true)
+    setHalf4(tv, TRI.inkA, 0, 0x3c00, 0, 0x3c00)
+    setHalf4(tv, TRI.inkB, 0, 0x3c00, 0, 0x3c00)
+    setHalf4(tv, TRI.inkC, 0, 0x3c00, 0, 0x3c00)
+    tv.setUint32(TRI.meta, NO_CLIP, true); tv.setUint32(TRI.meta + 4, sharp, true)
+    // Tri 1 (band 1): red (32,6)-(64,6)-(48,58)
+    const t1 = STRIDE.tri
+    tv.setFloat32(t1 + TRI.a, 32, true); tv.setFloat32(t1 + TRI.a + 4, 6, true)
+    tv.setFloat32(t1 + TRI.b, 64, true); tv.setFloat32(t1 + TRI.b + 4, 6, true)
+    tv.setFloat32(t1 + TRI.c, 48, true); tv.setFloat32(t1 + TRI.c + 4, 58, true)
+    setHalf4(tv, t1 + TRI.inkA, 0x3c00, 0, 0, 0x3c00)
+    setHalf4(tv, t1 + TRI.inkB, 0x3c00, 0, 0, 0x3c00)
+    setHalf4(tv, t1 + TRI.inkC, 0x3c00, 0, 0, 0x3c00)
+    tv.setUint32(t1 + TRI.meta, NO_CLIP, true); tv.setUint32(t1 + TRI.meta + 4, sharp | (1 << TRI_BAND_SHIFT), true)
+
+    const strokes = new Uint8Array(3 * STRIDE.stroke)
+    const sv = new DataView(strokes.buffer)
+    const putLine = (idx, x0, y0, x1, y1, hw, len, r, g, b, band) => {
+      const o = idx * STRIDE.stroke
+      sv.setFloat32(o + STROKE.ctrl, x0, true); sv.setFloat32(o + STROKE.ctrl + 4, y0, true)
+      sv.setFloat32(o + STROKE.ctrl + 8, (x0 + x1) * 0.5, true); sv.setFloat32(o + STROKE.ctrl + 12, (y0 + y1) * 0.5, true)
+      sv.setFloat32(o + STROKE.endW, x1, true); sv.setFloat32(o + STROKE.endW + 4, y1, true)
+      sv.setFloat32(o + STROKE.endW + 8, hw, true); sv.setFloat32(o + STROKE.endW + 12, len, true)
+      setHalf4(sv, o + STROKE.arc, 0, 0x3c00, 0, 0)
+      setHalf4(sv, o + STROKE.ink, r, g, b, 0x3c00)
+      sv.setUint32(o + STROKE.meta, NO_CLIP, true)
+      sv.setUint32(o + STROKE.meta + 8, band << STROKE_BAND_SHIFT, true)
+      sv.setUint32(o + STROKE.meta + 12, STROKE_KIND.line, true)
+    }
+    putLine(0, 34, 20, 116, 20, 4, 82, 0, 0, 0x3c00, 0)      // Stroke 0 (band 0): blue
+    putLine(1, 72, 44, 116, 44, 4, 44, 0, 0x3c00, 0x3c00, 1) // Stroke 1 (band 1): cyan
+    putLine(2, 6, 32, 26, 32, 4, 20, 0x3c00, 0, 0x3c00, 1)   // Stroke 2 (band 1): magenta over Tri 0
+
+    draw({
+      quads: q, count: 1, tris, triCount: 2, strokes, strokeCount: 3,
+      clips: new Uint8Array(0), clipCount: 0, runs: [], controls: [],
+      bg: [0, 0, 0, 1],
+    }, 128, 64, 1)
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    window.__mbDestroy = () => { destroy(); c.remove() }
+    window.__mbKind = kind
+  })()`)
+  assert.equal(await evaluate('window.__mbErr ?? null'), null, 'direct multi-band renderer error')
+  const mbShot = await cdp('Page.captureScreenshot', { format: 'png', fromSurface: true })
+  const directMultiBand = await evaluate(`(async () => {
+    const img = await createImageBitmap(await (await fetch('data:image/png;base64,${mbShot.data}')).blob())
+    const oc = new OffscreenCanvas(img.width, img.height)
+    const ctx = oc.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    const raw = ctx.getImageData(0, 0, 128, 64)
+    const px = (x, y) => {
+      const o = (y * raw.width + x) * 4
+      return [raw.data[o], raw.data[o + 1], raw.data[o + 2], raw.data[o + 3]]
+    }
+    const res = {
+      triB0: px(16, 16),
+      triB1: px(48, 40),
+      strokeB0: px(94, 20),
+      strokeB1: px(94, 44),
+      tri1OverStroke0: px(48, 20),
+      stroke2OverTri0: px(16, 32),
+    }
+    window.__mbDestroy()
+    return res
+  })()`)
+  assert.ok(directMultiBand.triB0[1] >= 245 && directMultiBand.triB0[0] <= 10 && directMultiBand.triB0[2] <= 10, `triB0 not green: ${JSON.stringify(directMultiBand.triB0)}`)
+  assert.ok(directMultiBand.triB1[0] >= 245 && directMultiBand.triB1[1] <= 10 && directMultiBand.triB1[2] <= 10, `triB1 not red: ${JSON.stringify(directMultiBand.triB1)}`)
+  assert.ok(directMultiBand.strokeB0[2] >= 245 && directMultiBand.strokeB0[0] <= 10 && directMultiBand.strokeB0[1] <= 10, `strokeB0 not blue: ${JSON.stringify(directMultiBand.strokeB0)}`)
+  assert.ok(directMultiBand.strokeB1[1] >= 245 && directMultiBand.strokeB1[2] >= 245 && directMultiBand.strokeB1[0] <= 10, `strokeB1 not cyan: ${JSON.stringify(directMultiBand.strokeB1)}`)
+  assert.ok(directMultiBand.tri1OverStroke0[0] >= 245 && directMultiBand.tri1OverStroke0[1] <= 10 && directMultiBand.tri1OverStroke0[2] <= 10, `tri1OverStroke0 not red: ${JSON.stringify(directMultiBand.tri1OverStroke0)}`)
+  assert.ok(directMultiBand.stroke2OverTri0[0] >= 245 && directMultiBand.stroke2OverTri0[2] >= 245 && directMultiBand.stroke2OverTri0[1] <= 10, `stroke2OverTri0 not magenta: ${JSON.stringify(directMultiBand.stroke2OverTri0)}`)
+
   // 6. Real device loss (WebGPU) / pagehide cancellation (Canvas 2D).
   if (gpu) {
     await evaluate('window.testDevice.destroy()')
@@ -273,6 +377,7 @@ export async function checkSpatial({ cdp, evaluate, until, url, lane, oraclePath
     lane,
     adapter: settled.adapter,
     samplesByDpr,
+    directMultiBand,
     gestureTimesMs,
     p95Ms,
     initialMemoryBytes: initialSnap.bytes,

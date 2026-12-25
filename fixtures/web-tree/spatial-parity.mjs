@@ -35,10 +35,22 @@ for (const dpr of ['1', '1.25', '2']) {
   }
 }
 
+let maxDirectBandDiff = 0
+assert.ok(canvas.directMultiBand && gpu.directMultiBand, 'missing direct multi-band samples')
+for (const k of ['triB0', 'triB1', 'strokeB0', 'strokeB1', 'tri1OverStroke0', 'stroke2OverTri0']) {
+  const cv = canvas.directMultiBand[k]
+  const gv = gpu.directMultiBand[k]
+  assert.ok(cv && gv, `missing directMultiBand.${k}`)
+  const diff = Math.max(Math.abs(cv[0] - gv[0]), Math.abs(cv[1] - gv[1]), Math.abs(cv[2] - gv[2]))
+  assert.ok(diff <= 2, `directMultiBand ${k} Canvas2D vs WebGPU mismatch: c=${JSON.stringify(cv)} g=${JSON.stringify(gv)} diff=${diff}`)
+  maxDirectBandDiff = Math.max(maxDirectBandDiff, diff)
+}
+
 console.log(JSON.stringify({
   qualified: ['1', '1.25', '2'],
   adapter: gpu.adapter,
   maxCrossDiff,
+  maxDirectBandDiff,
   maxMetalDiff,
   canvasP95Ms: canvas.p95Ms,
   gpuP95Ms: gpu.p95Ms,

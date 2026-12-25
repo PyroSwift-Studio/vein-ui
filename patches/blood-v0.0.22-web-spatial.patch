@@ -805,11 +805,11 @@
 -      const drawOne = data ? createQuadPainter(inkCtx, frame, data, fbClipCount, field, pointerFocus, scale) : null
 -      const order = quadBuckets?.order
 +    const ensureTriBuckets = () => {
-+      if (!triBuckets && triData && !triPart.direct) triBuckets = buildTriBuckets(triData, triCount, fbClipCount, triPart)
++      if (!triBuckets && triData) triBuckets = buildTriBuckets(triData, triCount, fbClipCount, triPart)
 +      return triBuckets
 +    }
 +    const ensureStrokeBuckets = () => {
-+      if (!strokeBuckets && strokeData && !strokePart.direct) strokeBuckets = buildStrokeBuckets(strokeData, strokeCount, fbClipCount, strokePart)
++      if (!strokeBuckets && strokeData) strokeBuckets = buildStrokeBuckets(strokeData, strokeCount, fbClipCount, strokePart)
 +      return strokeBuckets
 +    }
 +    const draw2dLayer = (targetCtx, clearTarget, wantOverlay, maxShapeBand, runsInfo, runBuckets) => {
