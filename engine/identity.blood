@@ -1,5 +1,14 @@
 namespace vein_ui_engine
 
+priv const ROOT_KEY: str = "vein-root"
+priv const CONTENT_KEY: str = "content"
+
+/// Canonical logical group identity. The engine owns the single layout root.
+pub fn group_id(key: str) -> ui.Id { ui.key(ROOT_KEY).child(CONTENT_KEY).child(key) }
+
+/// Canonical row or field identity, keyed under its group.
+pub fn node_id(group: str, key: str) -> ui.Id { group_id(group).child(key) }
+
 @derive(Copy, Eq)
 pub enum KeyError { Invalid, Duplicate, Stale }
 
@@ -39,16 +48,20 @@ pub fn Tree.close(move t: Tree) {
 }
 
 priv fn draw_model(m: Model, mut v: ui.View<Message>) {
-    for group in m.groups {
-        v.col(group.key, ui.Box { gap: 4.0 }) { mut v =>
-            for row in group.rows {
-                let style = if row.animate { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
-                v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), style, Message.Action { action: row.action })
-                if !row.enabled { v.describe(ui.DISABLED, "") }
-            }
-            for field in group.fields {
-                let id = v.scope_id().child(field.key)
-                v.field(field.key, field.label, field.value, ui.FieldSpec {}, |move value| .Text { id, value: move value })
+    v.stack(ROOT_KEY, ui.Box.fill()) { mut v =>
+        v.col(CONTENT_KEY, ui.Box.fill()) { mut v =>
+            for group in m.groups {
+                v.col(group.key, ui.Box { gap: 4.0 }) { mut v =>
+                    for row in group.rows {
+                        let style = if row.animate { v.style(ui.Style { animate: true }) } else { ui.StyleId.none() }
+                        v.button_box(row.key, row.label, .Fixed(100.0), .Fixed(30.0), style, Message.Action { action: row.action })
+                        if !row.enabled { v.describe(ui.DISABLED, "") }
+                    }
+                    for field in group.fields {
+                        let id = v.scope_id().child(field.key)
+                        v.field(field.key, field.label, field.value, ui.FieldSpec {}, |move value| .Text { id, value: move value })
+                    }
+                }
             }
         }
     }
@@ -59,7 +72,7 @@ priv fn deliver(mut m: Model, move msg: Message, move cmds: ui.Cmds<Message>) ->
         .Action { action } => m.delivered = .Some(action)
         .Text { id, value } => {
             for group in mut m.groups {
-                let parent = ui.key(group.key)
+                let parent = group_id(group.key)
                 for field in mut group.fields {
                     if parent.child(field.key) == id && field.value != value && m.rev != std.u64.MAX {
                         field.value = move value
@@ -83,9 +96,11 @@ pub fn Permit.cancel(move p: Permit) {
 pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Permit fails { KeyError } {
     if expected_rev != t.model.rev || t.model.rev == 18446744073709551615u64 { fail KeyError.Stale }
     let seen = std.Set.new<u64>()
+    record_id(ui.key(ROOT_KEY), mut seen)?
+    record_id(ui.key(ROOT_KEY).child(CONTENT_KEY), mut seen)?
     for group in groups {
         validate_name(group.key)?
-        let parent = ui.key(group.key)
+        let parent = group_id(group.key)
         record_id(parent, mut seen)?
         for row in group.rows {
             validate_name(row.key)?
@@ -156,7 +171,7 @@ pub fn Tree.restore_focus(mut t: Tree, saved: ui.authority.Pick) -> bool {
 }
 pub fn Tree.value_of(t: Tree, id: ui.Id) -> Option<str> {
     for group in t.model.groups {
-        let parent = ui.key(group.key)
+        let parent = group_id(group.key)
         for field in group.fields {
             if parent.child(field.key) == id { return .Some(field.value.clone()) }
         }

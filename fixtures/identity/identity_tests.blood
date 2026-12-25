@@ -9,7 +9,7 @@ test "typed submission rejects hover-dependent duplicate without touching prepar
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
     scene.commit(0u64, move one("Original"), mut shell, ui.OutlineText {})?
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     let .Some(rect) = scene.rect_of(a) else { assert false; return }
     let .Some(stamp) = scene.prepared_stamp() else { assert false; return }
     let receipt = ui.authority.Submission { stamp, device_gen: 1u64, fence: 1u64 }
@@ -65,10 +65,10 @@ test "typed keyed edit, reorder, insert and remove retain owner until successful
     let shell = ui.FakeShell {}
     scene.commit(0u64, rows(0u64), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
-    let b = ui.key("content").child("b")
-    let c = ui.key("content").child("c")
-    let other = ui.key("other").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
+    let c = vein_ui_engine.node_id("content", "c")
+    let other = vein_ui_engine.node_id("other", "a")
     let .Some(pa) = scene.control(a) else { assert false; return }
     let .Some(pb) = scene.control(b) else { assert false; return }
     let .Some(po) = scene.control(other) else { assert false; return }
@@ -112,7 +112,7 @@ test "prepared edits do not replace displayed route until an exact receipt" {
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
     scene.commit(0u64, one("Original"), mut shell, ui.OutlineText {})?
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     let .Some(stamp1) = scene.prepared_stamp() else { assert false; return }
     let rec1 = ui.authority.Submission { stamp: stamp1, device_gen: 1u64, fence: 1u64 }
     assert scene.control(a) is .None
@@ -168,7 +168,7 @@ test "invalid, stale and fallible desired plans never modify the committed snaps
     } catch { _ => false }
     if !committed { vein_ui_engine.Permit.cancel(move stale); assert false; return }
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     let before = scene.prepared_stamp()
     let geom = scene.rect_of(a)
     let pick = scene.control(a)
@@ -226,7 +226,7 @@ test "invalid, stale and fallible desired plans never modify the committed snaps
     assert no_partial
     assert scene.revision() == 1u64 && scene.prepared_stamp() == before
     assert scene.rect_of(a) == geom && scene.control(a) == pick
-    assert scene.label(a) == "Original, button" && scene.label(ui.key("content").child("new")) == ""
+    assert scene.label(a) == "Original, button" && scene.label(vein_ui_engine.node_id("content", "new")) == ""
     assert shell.presented == 1u64 && shell.runs == 1u64 && shell.hits == 1u64
     assert shell.a11y_updates == 1u64 && shell.a11y_removed == 0u64
     scene.commit(1u64, one("Recovery"), mut shell, ui.OutlineText {})?
@@ -259,7 +259,7 @@ test "closed Tree lifetime cannot authorize a reopened Tree and unused permits c
     assert scene.revision() == 0u64 && shell.presented == 0u64
     scene.commit(0u64, one("Fresh"), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     assert scene.revision() == 1u64 && scene.label(a) == "Fresh, button"
     assert scene.control(a) is .Some(_) && shell.presented == 1u64
 }
@@ -271,7 +271,7 @@ test "input-driven frames are serviced without a new declaration and idle ticks 
     assert scene.wants_frame_now()
     scene.commit(0u64, one("Original"), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     let .Some(rect) = scene.rect_of(a) else { assert false; return }
     let initial = scene.control(a)
     assert !scene.wants_frame_now() && shell.presented == 1u64
@@ -325,8 +325,8 @@ test "opt-in keyed reorder advances an independent fixed-clock pose and settles 
     scene.input(.Tick { now_ns: 1000000000u64 })
     scene.commit(0u64, motion_rows(false), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
-    let b = ui.key("content").child("b")
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
     let .Some(start) = scene.rect_of(a) else { assert false; return }
     let .Some(target) = scene.rect_of(b) else { assert false; return }
     let .Some(old_pick) = scene.control(a) else { assert false; return }
@@ -358,8 +358,8 @@ test "switching to reduced motion mid-reorder settles position without a declara
     scene.input(.Tick { now_ns: 1000000000u64 })
     scene.commit(0u64, motion_rows(false), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
-    let a = ui.key("content").child("a")
-    let b = ui.key("content").child("b")
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
     let .Some(start) = scene.rect_of(a) else { assert false; return }
     let .Some(target) = scene.rect_of(b) else { assert false; return }
     let pick = scene.control(a)
@@ -378,8 +378,8 @@ test "switching to reduced motion mid-reorder settles position without a declara
 }
 
 test "instant default and non-opted-in rows retain the existing snap behavior" {
-    let a = ui.key("content").child("a")
-    let b = ui.key("content").child("b")
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
     let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
@@ -417,9 +417,9 @@ test "keyboard traversal skips disabled controls and live admission rejects newl
     let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
-    let a = ui.key("content").child("a")
-    let b = ui.key("content").child("b")
-    let c = ui.key("content").child("c")
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
+    let c = vein_ui_engine.node_id("content", "c")
     scene.commit(0u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
     assert scene.control(c) is .None && scene.rect_of(c) is .Some(_)
@@ -458,7 +458,7 @@ test "focus restoration requires the same live owner in the current confirmed ro
     let other = vein_ui_engine.Tree.open(16, 320.0, 200.0)
     defer vein_ui_engine.Tree.close(move other)
     let other_shell = ui.FakeShell {}
-    let b = ui.key("content").child("b")
+    let b = vein_ui_engine.node_id("content", "b")
     scene.commit(0u64, focus_rows(0u64), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
     let .Some(saved) = scene.control(b) else { assert false; return }
@@ -476,7 +476,7 @@ test "focus restoration requires the same live owner in the current confirmed ro
     confirm(mut scene, 5u64)
     let .Some(replacement) = scene.control(b) else { assert false; return }
     assert replacement.target.owner.gen != saved.target.owner.gen
-    let a = ui.key("content").child("a")
+    let a = vein_ui_engine.node_id("content", "a")
     scene.input(.Focus { id: a })
     assert !scene.restore_focus(saved) && scene.focused() == a
     assert scene.restore_focus(replacement) && scene.focused() == b
@@ -496,7 +496,7 @@ test "single-line text selection and paste update the owned value and retire sta
     let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
-    let name = ui.key("content").child("name")
+    let name = vein_ui_engine.node_id("content", "name")
     scene.commit(0u64, text_groups("cat"), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
     let .Some(pick) = scene.control(name) else { assert false; return }
@@ -543,7 +543,7 @@ test "typed field declarations reject cross-kind duplicates and stale owners wit
     let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
     defer vein_ui_engine.Tree.close(move scene)
     let shell = ui.FakeShell {}
-    let name = ui.key("content").child("name")
+    let name = vein_ui_engine.node_id("content", "name")
     scene.commit(0u64, text_groups("Original"), mut shell, ui.OutlineText {})?
     confirm(mut scene, 1u64)
     scene.input(.Focus { id: name })
@@ -571,4 +571,45 @@ test "typed field declarations reject cross-kind duplicates and stale owners wit
     assert replacement.target.owner.gen != old_pick.target.owner.gen
     assert !scene.edit_field(old_pick, ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: "stale", basis: .Some(old_route.text_rev) })
     assert scene.value_of(name) == .Some("Replacement") && scene.revision() == 3u64
+}
+
+test "multiple groups lay out separately and retain keyed pointer routes when reordered" {
+    let scene = vein_ui_engine.Tree.open(16, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move scene)
+    let shell = ui.FakeShell {}
+    scene.commit(0u64, rows(0u64), mut shell, ui.OutlineText {})?
+    confirm(mut scene, 1u64)
+    let a = vein_ui_engine.node_id("content", "a")
+    let b = vein_ui_engine.node_id("content", "b")
+    let other = vein_ui_engine.node_id("other", "a")
+    let .Some(ra) = scene.rect_of(a) else { assert false; return }
+    let .Some(rb) = scene.rect_of(b) else { assert false; return }
+    let .Some(ro) = scene.rect_of(other) else { assert false; return }
+    let .Some(old_a) = scene.control(a) else { assert false; return }
+    let .Some(old_other) = scene.control(other) else { assert false; return }
+    assert ra.y < rb.y && ro.w > 0.0 && ro.h > 0.0
+    assert ro.y >= rb.y + rb.h
+    assert scene.rect_of(vein_ui_engine.group_id("other")) is .Some(_)
+    assert scene.control(ui.key("content").child("a")) is .None
+    let x = ro.x + ro.w * 0.5
+    let y = ro.y + ro.h * 0.5
+    scene.input(.Down { x, y })
+    scene.input(.Up { x, y })
+    assert scene.take_action() == .Some(44u64)
+    let desired = rows(0u64)
+    desired.reverse()
+    scene.commit(1u64, move desired, mut shell, ui.OutlineText {})?
+    let .Some(new_other) = scene.rect_of(other) else { assert false; return }
+    let .Some(new_a) = scene.rect_of(a) else { assert false; return }
+    assert new_other.y + new_other.h <= new_a.y
+    assert scene.control(a) == .Some(old_a) && scene.control(other) == .Some(old_other)
+    confirm(mut scene, 2u64)
+    let .Some(new_pa) = scene.control(a) else { assert false; return }
+    let .Some(new_po) = scene.control(other) else { assert false; return }
+    assert new_pa.target.owner == old_a.target.owner && new_po.target.owner == old_other.target.owner
+    let new_x = new_other.x + new_other.w * 0.5
+    let new_y = new_other.y + new_other.h * 0.5
+    scene.input(.Down { x: new_x, y: new_y })
+    scene.input(.Up { x: new_x, y: new_y })
+    assert scene.take_action() == .Some(44u64)
 }
