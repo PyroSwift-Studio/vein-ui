@@ -1,0 +1,20 @@
+Package {
+    name: "vein_native_assets"
+    version: "0.1.0"
+    entry: "vein_native_assets.main"
+    caps: [.Stdio, .Clock, .Scheduler]
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.render_plan" },
+        Dep { name: "ui.tokens" },
+        Dep { name: "image" },
+        Dep { name: "svg" },
+        Dep { name: "xml" },
+        Dep { name: "vein_ui_engine" },
+        Dep { name: "vein_assets" },
+        Dep { name: "vein_host_mac", allow_ffi: true },
+    ]
+    ffi: Ffi { symbols: ["blood_mac_receipt_test_inject"] }
+    test_deps: [Dep { name: "verify" }]
+}

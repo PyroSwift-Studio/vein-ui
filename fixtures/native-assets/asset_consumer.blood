@@ -1,0 +1,460 @@
+namespace vein_native_assets
+
+// Portable retained asset consumer covering all six `#34`–`#39` adapters (`#43`).
+// Zero host/Mac-specific imports here: identical bytes, policies, hashes, tolerances,
+// and `Tree` node declarations drive CPU oracle, Metal offscreen, and Metal NSWindow lanes.
+
+pub const VIEWPORT_W: f32 = 320.0
+pub const VIEWPORT_H: f32 = 240.0
+pub const DPR_1X: u64 = 1u64
+pub const DPR_2X: u64 = 2u64
+
+pub const PIN_CLOCK_BASE_NS: u64 = 1_000_000_000u64
+pub const PIN_FRAME_STEP_NS: u64 = 16_666_667u64
+
+pub const TOLERANCE_EXACT_LSB: u8 = 0u8
+pub const TOLERANCE_OFFSCREEN_LSB: u8 = 2u8
+pub const TOLERANCE_WEBP_MIXED_LSB: u8 = 4u8
+
+pub const CACHE_MAX_BYTES: u64 = 524_288u64
+pub const POOL_MAX_TEXTURES: u64 = 16u64
+pub const POOL_MAX_FLIGHTS: u64 = 4u64
+pub const POOL_MAX_USES: u64 = 16u64
+pub const MAX_RSS_BYTES: u64 = 268_435_456u64
+pub const MAX_PREP_P95_NS: u64 = 50_000_000u64
+pub const MAX_WARM_ALLOC_DELTA: u64 = 0u64
+
+pub const HASH_STATIC_PNG: str = "1cbb602ed487cec5d237cdc577a98edd7da905105c5abbb4f8d02af21fec3ccc"
+pub const HASH_STATIC_SVG: str = "86ddd8b87ead35778fc8bfb7ceecf2b76f095cbf13c3408b48db1284c7581e2d"
+pub const HASH_ASYNC_SVG: str = "214b7bfc7174cd3874a6a77891820d45f8506c3d8f868ef00ccfa0d1744d5b63"
+pub const HASH_GIF: str = "cf90231772bb148111193fec033efb5c280ef9d938a21abfaff11c396cb25a74"
+pub const HASH_APNG: str = "400092911ad17c2869a9cf1d61ff2fb3685165b802f99b12e75d68f14269896b"
+pub const HASH_WEBP_MIXED: str = "2c7220e59920da58745f4ec58ccf880cb7185b3b17b56cc61d19bb70291e7c59"
+pub const HASH_MOTION_SVG: str = "c10cd56430942f3be5e937f29ea31892d988c1c802b76ca2a636b038bbbe696f"
+
+@derive(Copy, Eq, Show)
+pub enum HostLane {
+    MacArm64Metal
+    WindowsD3D12
+    LinuxWaylandVulkan
+    LinuxX11Vulkan
+}
+
+@derive(Copy, Eq, Show)
+pub enum LaneQualification {
+    Supported
+    Blocked
+}
+
+pub fn host_lane_status(lane: HostLane) -> LaneQualification {
+    match lane {
+        .MacArm64Metal => .Supported
+        .WindowsD3D12 | .LinuxWaylandVulkan | .LinuxX11Vulkan => .Blocked
+    }
+}
+
+pub fn host_lane_blocker(lane: HostLane) -> str {
+    match lane {
+        .MacArm64Metal => "qualified: arm64 macOS Metal + #27 MTLDrawable + #17 ResourcePool"
+        .WindowsD3D12 => "BLOCKED: #3 physical Windows x64 D3D12 host unavailable"
+        .LinuxWaylandVulkan => "BLOCKED: #4 physical Linux Wayland Vulkan host unavailable"
+        .LinuxX11Vulkan => "BLOCKED: #4 physical Linux X11 Vulkan host unavailable"
+    }
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+// --- Pinned #34-#39 fixture sources ---
+
+/// 2x2 RGBA8 PNG matching `fixtures/static-assets/fixture.png` (red/green/blue/transparent).
+pub fn static_png_bytes() -> Vec<u8> {
+    [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+        0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 6u8, 0u8, 0u8, 0u8, 114u8, 182u8, 13u8, 36u8,
+        0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8,
+        8u8, 27u8, 24u8, 128u8, 52u8, 144u8, 205u8, 192u8, 0u8, 0u8, 58u8, 220u8, 5u8, 124u8, 127u8, 215u8, 35u8, 28u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ]
+}
+
+/// 2x2 simple SVG matching `fixtures/static-assets/consumer.blood` (left #ff0000, right-bottom #0000ff).
+pub fn static_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='1' width='1' height='1' fill='#0000ff'/></svg>"
+}
+
+/// Alternate static SVG for #17/#43 live source-replacement verification (solid #00ff00).
+pub fn replacement_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#00ff00'/></svg>"
+}
+
+/// 256x256 16-bar SVG matching `fixtures/async-assets/main.blood`.
+pub fn async_svg_source() -> str {
+    let doc = "<svg width='256' height='256'>"
+    for i in 0u64..16u64 {
+        let x = i * 16u64
+        doc = "$doc<rect x='$x' y='0' width='16' height='256' fill='#ff0000'/>"
+    }
+    "$doc</svg>"
+}
+
+/// 3x1 4-frame NETSCAPE2.0 GIF matching `fixtures/gif-assets/fixture.blood`.
+pub fn gif_bytes() -> Vec<u8> {
+    [
+        71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 3u8, 0u8, 1u8, 0u8, 129u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8,
+        33u8, 255u8, 11u8, 78u8, 69u8, 84u8, 83u8, 67u8, 65u8, 80u8, 69u8, 50u8, 46u8, 48u8, 3u8, 1u8, 1u8, 0u8, 0u8,
+        33u8, 249u8, 4u8, 5u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 1u8, 0u8, 0u8, 2u8, 3u8, 12u8, 67u8, 20u8, 0u8,
+        33u8, 249u8, 4u8, 13u8, 1u8, 0u8, 0u8, 0u8, 44u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 20u8, 87u8, 0u8,
+        33u8, 249u8, 4u8, 9u8, 3u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 4u8, 85u8, 0u8,
+        33u8, 249u8, 4u8, 5u8, 4u8, 0u8, 0u8, 0u8, 44u8, 2u8, 0u8, 0u8, 0u8, 2u8, 0u8, 1u8, 0u8, 0u8, 2u8, 2u8, 28u8, 85u8, 0u8, 59u8,
+    ]
+}
+
+/// 3x1 4-frame APNG matching `fixtures/apng-assets/fixture.blood`.
+pub fn apng_bytes() -> Vec<u8> {
+    [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 8u8, 6u8, 0u8, 0u8, 0u8, 27u8, 224u8, 20u8, 180u8,
+        0u8, 0u8, 0u8, 8u8, 97u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 4u8, 0u8, 0u8, 0u8, 2u8, 146u8, 195u8, 7u8, 252u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 0u8, 0u8, 33u8, 26u8, 13u8, 174u8,
+        0u8, 0u8, 0u8, 17u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8, 132u8, 25u8, 128u8, 0u8, 0u8, 33u8, 235u8, 3u8, 253u8, 87u8, 248u8, 141u8, 206u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 2u8, 1u8, 235u8, 114u8, 84u8, 175u8,
+        0u8, 0u8, 0u8, 21u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 2u8, 120u8, 156u8, 99u8, 96u8, 96u8, 248u8, 223u8, 192u8, 240u8, 159u8, 225u8, 63u8, 0u8, 12u8, 127u8, 3u8, 126u8, 205u8, 128u8, 220u8, 216u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 1u8, 0u8, 153u8, 6u8, 133u8, 138u8,
+        0u8, 0u8, 0u8, 18u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 4u8, 120u8, 156u8, 99u8, 96u8, 248u8, 15u8, 132u8, 64u8, 0u8, 0u8, 11u8, 253u8, 1u8, 255u8, 205u8, 189u8, 233u8, 43u8,
+        0u8, 0u8, 0u8, 26u8, 102u8, 99u8, 84u8, 76u8, 0u8, 0u8, 0u8, 5u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 3u8, 0u8, 0u8, 15u8, 15u8, 159u8, 216u8,
+        0u8, 0u8, 0u8, 17u8, 102u8, 100u8, 65u8, 84u8, 0u8, 0u8, 0u8, 6u8, 120u8, 156u8, 99u8, 96u8, 248u8, 207u8, 240u8, 31u8, 0u8, 4u8, 1u8, 1u8, 255u8, 123u8, 75u8, 102u8, 135u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ]
+}
+
+/// 4x2 mixed lossless+lossy animated WebP matching `fixtures/webp-assets/fixture.blood`.
+pub fn webp_mixed_bytes() -> Vec<u8> {
+    [
+        82u8, 73u8, 70u8, 70u8, 24u8, 1u8, 0u8, 0u8, 87u8, 69u8, 66u8, 80u8, 86u8, 80u8, 56u8, 88u8,
+        10u8, 0u8, 0u8, 0u8, 18u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 1u8, 0u8, 0u8,
+        65u8, 78u8, 73u8, 77u8, 6u8, 0u8, 0u8, 0u8, 100u8, 100u8, 100u8, 255u8, 2u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 40u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 15u8, 0u8, 0u8, 0u8, 47u8, 3u8, 64u8, 0u8, 0u8, 7u8, 16u8, 253u8, 143u8, 254u8, 7u8, 34u8, 162u8, 255u8, 1u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 94u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 30u8, 0u8, 0u8, 1u8, 65u8, 76u8, 80u8, 72u8, 5u8, 0u8, 0u8, 0u8, 0u8, 128u8, 128u8, 128u8, 128u8, 0u8, 86u8, 80u8, 56u8, 32u8, 56u8, 0u8, 0u8, 0u8, 80u8, 2u8, 0u8, 157u8, 1u8, 42u8, 2u8, 0u8, 2u8, 0u8, 0u8, 0u8, 0u8, 37u8, 160u8, 2u8, 116u8, 186u8, 1u8, 248u8, 1u8, 250u8, 1u8, 252u8, 0u8, 7u8, 144u8, 0u8, 254u8, 251u8, 15u8, 139u8, 255u8, 238u8, 148u8, 37u8, 201u8, 154u8, 110u8, 127u8, 251u8, 165u8, 15u8, 255u8, 233u8, 234u8, 147u8, 103u8, 201u8, 49u8, 151u8, 255u8, 167u8, 113u8, 0u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 40u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 40u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 15u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 0u8, 7u8, 16u8, 209u8, 255u8, 254u8, 7u8, 34u8, 162u8, 255u8, 1u8, 0u8,
+        65u8, 78u8, 77u8, 70u8, 38u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, 50u8, 0u8, 0u8, 2u8, 86u8, 80u8, 56u8, 76u8, 13u8, 0u8, 0u8, 0u8, 47u8, 1u8, 64u8, 0u8, 16u8, 7u8, 16u8, 17u8, 17u8, 136u8, 136u8, 254u8, 7u8, 0u8,
+    ]
+}
+
+/// Scriptless SVG motion base source matching `fixtures/svg-motion/fixture.blood`.
+pub fn motion_svg_source() -> [u8] {
+    b"<svg width='8' height='8'><rect id='1' x='1' y='1' width='2' height='2' fill='#ff0000'/></svg>"
+}
+
+priv fn motion_track(
+    property: vein_assets.MotionProperty,
+    start: i64,
+    end: i64,
+) -> vein_assets.MotionTrack {
+    vein_assets.MotionTrack {
+        target: 1u64
+        property
+        interpolation: .Linear
+        keys: [
+            vein_assets.MotionKeyframe { at_ns: 0u64, value: start },
+            vein_assets.MotionKeyframe { at_ns: 100_000_000u64, value: end },
+        ]
+    }
+}
+
+/// Opaque RGB-animated motion icon (used for GPU/native/CPU parity readback).
+pub fn motion_icon_opaque() -> vein_assets.MotionIcon fails { vein_assets.Failure } {
+    vein_assets.normalize_motion(
+        motion_svg_source(),
+        [
+            motion_track(.TranslateX, 0i64, 4000i64),
+            motion_track(.Red, 255000i64, 0i64),
+            motion_track(.Blue, 0i64, 255000i64),
+        ],
+        100_000_000u64,
+        2u64,
+        .Freeze,
+    )?
+}
+
+/// Alpha+color-animated motion icon (used for CPU half-opacity blend verification).
+pub fn motion_icon_alpha() -> vein_assets.MotionIcon fails { vein_assets.Failure } {
+    vein_assets.normalize_motion(
+        motion_svg_source(),
+        [
+            motion_track(.TranslateX, 0i64, 4000i64),
+            motion_track(.Opacity, 1000i64, 0i64),
+            motion_track(.Red, 255000i64, 0i64),
+            motion_track(.Blue, 0i64, 255000i64),
+        ],
+        100_000_000u64,
+        2u64,
+        .Freeze,
+    )?
+}
+
+pub fn verify_pinned_source_hashes() -> bool {
+    let png = static_png_bytes()
+    let svg = static_svg_source()
+    let asvg = async_svg_source()
+    let gif = gif_bytes()
+    let apng = apng_bytes()
+    let webp = webp_mixed_bytes()
+    sha256_hex(png.view_of()) == HASH_STATIC_PNG
+        && sha256_hex(std.bytes.of_str(svg).view_of()) == HASH_STATIC_SVG
+        && sha256_hex(std.bytes.of_str(asvg).view_of()) == HASH_ASYNC_SVG
+        && sha256_hex(gif.view_of()) == HASH_GIF
+        && sha256_hex(apng.view_of()) == HASH_APNG
+        && sha256_hex(webp.view_of()) == HASH_WEBP_MIXED
+        && sha256_hex(motion_svg_source()) == HASH_MOTION_SVG
+}
+
+// --- Shared worker & retained consumer declarations ---
+
+@derive(Copy)
+pub struct AssetSlots {
+    static_png: u32
+    static_svg: u32
+    async_svg: u32
+    gif: u32
+    apng: u32
+    webp: u32
+    motion: u32
+}
+
+pub fn asset_node_id(row_key: str, item_key: str) -> ui.Id {
+    vein_ui_engine.node_id("panel", row_key).child(item_key)
+}
+
+pub fn panel_node_id(item_key: str) -> ui.Id {
+    vein_ui_engine.node_id("panel", item_key)
+}
+
+/// Builds the identical retained UI declaration covering all six portable asset adapters.
+pub fn consumer_nodes(slots: AssetSlots, title: str, status_val: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fixed { pt: VIEWPORT_W }, h: .Fixed { pt: VIEWPORT_H }, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box.fixed(320.0, 20.0)
+                },
+                vein_ui_engine.Node {
+                    key: "row_primary"
+                    kind: .Row
+                    layout: ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "static_png"
+                            kind: .Raster { slot: slots.static_png }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "static_svg"
+                            kind: .Raster { slot: slots.static_svg }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "async_svg"
+                            kind: .Raster { slot: slots.async_svg }
+                            layout: ui.Box.fixed(32.0, 32.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "row_timed"
+                    kind: .Row
+                    layout: ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 32.0 }, gap: 8.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "gif_asset"
+                            kind: .Raster { slot: slots.gif }
+                            layout: ui.Box.fixed(48.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "apng_asset"
+                            kind: .Raster { slot: slots.apng }
+                            layout: ui.Box.fixed(48.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "webp_asset"
+                            kind: .Raster { slot: slots.webp }
+                            layout: ui.Box.fixed(64.0, 32.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "motion_svg"
+                            kind: .Raster { slot: slots.motion }
+                            layout: ui.Box.fixed(32.0, 32.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "status_field"
+                    kind: .Field { label: "Status", value: status_val.clone() }
+                    layout: ui.Box.fixed(280.0, 28.0)
+                },
+                vein_ui_engine.Node {
+                    key: "apply_btn"
+                    kind: .Button { label: "Qualify", action: 4301u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 28.0)
+                },
+            ]
+        }
+    ]
+}
+
+// --- Shared CPU worker dispatch over `vein_assets.Handoff` ---
+
+pub struct WorkerOutcome {
+    thread: u64
+    prep_ns: u64
+    completion: vein_assets.Completion
+}
+
+pub struct PreparedAdapterFrames {
+    static_png: image.Image
+    static_svg: image.Image
+    async_svg: image.Image
+    gif: vein_assets.FrameSample
+    apng: vein_assets.FrameSample
+    webp: vein_assets.FrameSample
+    motion: vein_assets.FrameSample
+    prep_ns_samples: Vec<u64>
+    cache_used_bytes: u64
+}
+
+priv fn asset_worker(
+    inbox: std.sync.Channel<vein_assets.Job>,
+    outbox: std.sync.Channel<WorkerOutcome>,
+) -> bool needs { std.sys.Clock } {
+    let job = match move inbox.recv_timeout(5_000_000_000u64) {
+        .Ok(j) => j
+        .Err(_) => return false
+    }
+    let t0 = std.sys.Clock.now()
+    let completion = vein_assets.prepare_job(move job)
+    let prep_ns = std.sys.Clock.now().saturating_sub(t0)
+    outbox.try_send(WorkerOutcome {
+        thread: std.perf.thread_id()
+        prep_ns
+        completion: move completion
+    }) is .Ok(_)
+}
+
+pub fn run_handoff_on_worker(
+    mut h: vein_assets.Handoff,
+    expected: vein_assets.Stamp,
+) -> Option<(vein_assets.FrameSample, u64)> needs { std.tasks.Tasks, std.sys.Clock } {
+    let .Some(job) = h.take() else { return .None }
+    let inbox = std.sync.Channel.new<vein_assets.Job>(1u64)
+    let outbox = std.sync.Channel.new<WorkerOutcome>(1u64)
+    let host_tid = std.perf.thread_id()
+    let out: Option<(vein_assets.FrameSample, u64)> = scope {
+        let f = fork { asset_worker(inbox, outbox) }
+        let sent = inbox.try_send(move job) is .Ok(_)
+        let r = outbox.recv_timeout(5_000_000_000u64)
+        let done = std.tasks.Task.join<bool, std.tasks.NoError>(move f).ok() ?? false
+        match move r {
+            .Ok(got) => {
+                let WorkerOutcome { thread, prep_ns, completion } = move got
+                let sample = h.finish_sample(expected, move completion)
+                if sent && done && thread != host_tid {
+                    match move sample {
+                        .Some(s) => .Some((move s, prep_ns))
+                        .None => .None
+                    }
+                } else {
+                    .None
+                }
+            }
+            .Err(_) => .None
+        }
+    }
+    inbox.close_drain(|move _: vein_assets.Job| {})
+    outbox.close_drain(|move _: WorkerOutcome| {})
+    move out
+}
+
+priv fn clone_image(v: view image.Image) -> image.Image {
+    let px = Vec.with_capacity_u8(v.pixels.len())
+    for b in v.pixels { px.push(b) }
+    image.Image { w: v.w, h: v.h, pixels: move px }
+}
+
+/// Prepares all six asset adapters at `dpr` (`1` or `2`) and logical elapsed time `elapsed_ns`.
+/// Uses `vein_assets.Cache` for static PNG/SVG and real background worker `Handoff` for
+/// async SVG, GIF, APNG, WebP, and scriptless SVG motion.
+pub fn prepare_all_adapters(
+    dpr: u64,
+    source_gen: u64,
+    device_gen: u64,
+    elapsed_ns: u64,
+    use_replacement_svg: bool,
+) -> PreparedAdapterFrames needs { std.tasks.Tasks, std.sys.Clock } fails { vein_assets.Failure } {
+    if dpr == 0u64 || dpr > 4u64 { fail vein_assets.Failure.Budget }
+    let cache = vein_assets.Cache.new()
+    let png_bytes = static_png_bytes()
+    let svg_str = if use_replacement_svg { replacement_svg_source() } else { static_svg_source() }
+    let st_png = vein_assets.Stamp { owner: 1u64, source_gen, device_gen, w: 16u64 * dpr, h: 16u64 * dpr }
+    let st_svg = vein_assets.Stamp { owner: 2u64, source_gen, device_gen, w: 16u64 * dpr, h: 16u64 * dpr }
+    let pk = cache.prepare(st_png, .Png, png_bytes.view_of())?
+    let sk = cache.prepare(st_svg, .Svg, svg_str)?
+    let .Some(png_view) = cache.current(st_png, pk) else { fail vein_assets.Failure.Malformed }
+    let .Some(svg_view) = cache.current(st_svg, sk) else { fail vein_assets.Failure.Malformed }
+    let static_png = clone_image(png_view)
+    let static_svg = clone_image(svg_view)
+    let cache_used_bytes = cache.used_bytes()
+    if cache_used_bytes > CACHE_MAX_BYTES { fail vein_assets.Failure.Budget }
+
+    let h = vein_assets.Handoff.new()
+    let prep_ns_samples: Vec<u64> = []
+
+    let st_async = vein_assets.Stamp { owner: 3u64, source_gen, device_gen, w: 32u64 * dpr, h: 32u64 * dpr }
+    h.request(st_async, .Svg, async_svg_source())?
+    let .Some((async_sample, async_ns)) = run_handoff_on_worker(mut h, st_async) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(async_ns)
+
+    let st_gif = vein_assets.Stamp { owner: 4u64, source_gen, device_gen, w: 48u64 * dpr, h: 16u64 * dpr }
+    let gif_data = gif_bytes()
+    h.request_gif(st_gif, gif_data.view_of(), elapsed_ns)?
+    let .Some((gif, gif_ns)) = run_handoff_on_worker(mut h, st_gif) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(gif_ns)
+
+    let st_apng = vein_assets.Stamp { owner: 5u64, source_gen, device_gen, w: 48u64 * dpr, h: 16u64 * dpr }
+    let apng_data = apng_bytes()
+    h.request_apng(st_apng, apng_data.view_of(), elapsed_ns)?
+    let .Some((apng, apng_ns)) = run_handoff_on_worker(mut h, st_apng) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(apng_ns)
+
+    let st_webp = vein_assets.Stamp { owner: 6u64, source_gen, device_gen, w: 64u64 * dpr, h: 32u64 * dpr }
+    let webp_data = webp_mixed_bytes()
+    h.request_webp(st_webp, webp_data.view_of(), elapsed_ns)?
+    let .Some((webp, webp_ns)) = run_handoff_on_worker(mut h, st_webp) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(webp_ns)
+
+    let st_motion = vein_assets.Stamp { owner: 7u64, source_gen, device_gen, w: 32u64 * dpr, h: 32u64 * dpr }
+    let icon = motion_icon_opaque()?
+    let moment = icon.sample(elapsed_ns)
+    if !h.request_motion(st_motion, moment)? { fail vein_assets.Failure.Malformed }
+    let .Some((motion, motion_ns)) = run_handoff_on_worker(mut h, st_motion) else { fail vein_assets.Failure.Malformed }
+    prep_ns_samples.push(motion_ns)
+
+    PreparedAdapterFrames {
+        static_png: move static_png
+        static_svg: move static_svg
+        async_svg: move async_sample.pixels
+        gif: move gif
+        apng: move apng
+        webp: move webp
+        motion: move motion
+        prep_ns_samples: move prep_ns_samples
+        cache_used_bytes
+    }
+}
