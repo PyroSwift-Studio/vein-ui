@@ -355,6 +355,11 @@ pub linear struct Tree {
     priv pending_backing: Option<BackingRequest> = .None
     priv backing_generation: u64 = 0u64
     priv snapshots: SnapshotLatch = SnapshotLatch.empty(0u64)
+    priv input_caps: InputCapabilities = InputCapabilities.portable()
+    priv capture: Option<CaptureOwner> = .None
+    priv revoked_capture: Option<CaptureOwner> = .None
+    priv last_route_px: f32 = -1.0
+    priv last_route_py: f32 = -1.0
 }
 /// Opaque observation request, valid once for the issuing Tree and resize.
 @derive(Copy, Eq)
@@ -761,6 +766,7 @@ pub fn Tree.accept<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mo
     t.scene.invalidate()
     let _ = t.step_frame(mut shell, text)
     t.model.rev = t.model.rev + 1u64
+    t.sync_capture_liveness()
 }
 
 /// The host's current motion preference. The default is .Instant; row motion is opt-in.
@@ -823,6 +829,7 @@ priv fn Tree.apply_environment(mut t: Tree, env: Environment, force: bool) -> bo
         }
         t.scene.repaint_palette(colors)
     }
+    t.sync_capture_liveness()
     true
 }
 
@@ -857,7 +864,7 @@ pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree
     if t.env_pending && !(kind is .Idle) { t.env_stamp = t.scene.prepared_stamp() }
     if !(kind is .Idle) {
         if t.scene.prepared_stamp() is .Some(stamp) {
-            t.snapshots.stage_prepared(capture_snapshot(t.scene, stamp))
+            t.snapshots.stage_prepared(capture_snapshot(t.scene, t.model.environment, stamp))
         }
     }
     kind
@@ -903,6 +910,7 @@ pub fn Tree.set_plain_enabled(mut t: Tree, expected_rev: u64, id: ui.Id, enabled
     if !t.scene.set_plain_enabled(id, enabled) { return false }
     assert change_plain_enabled(mut t.model.nodes, root, id, enabled)
     t.model.rev += 1u64
+    t.sync_capture_liveness()
     true
 }
 
@@ -914,6 +922,9 @@ pub fn Tree.collection_current(t: Tree, window: u64, revision: Option<u64>) -> b
 }
 pub fn Tree.scroll_offset(t: Tree, id: ui.Id) -> f32 { t.scene.scroll_of(id) }
 
+/// Prepared logical projection of `id` in the active `Scene` (kept for backward
+/// compatibility with pre-receipt logical tests; for receipt-confirmed geometry,
+/// use `Tree.presented_geometry(id)`).
 pub fn Tree.rect_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { if t.model.environment.visible { t.scene.rect_of(id) } else { .None } }
 pub fn Tree.label(t: Tree, id: ui.Id) -> str { t.scene.a11y.speak(id) }
 /// Logical semantic relation in the generated frame, not a host screen-reader receipt.
@@ -981,7 +992,7 @@ pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> boo
     if !t.model.environment.visible || (t.pending_backing is .Some(_)) || (t.env_pending && t.env_stamp != .Some(receipt.stamp)) { return false }
     if !t.scene.submit_present(receipt) { return false }
     if !t.snapshots.stage_submitted(receipt.stamp) {
-        t.snapshots.force_submitted(capture_snapshot(t.scene, receipt.stamp))
+        t.snapshots.force_submitted(capture_snapshot(t.scene, t.model.environment, receipt.stamp))
     }
     true
 }
@@ -998,6 +1009,7 @@ pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, resul
         return true
     }
     let _ = t.snapshots.promote_submitted(receipt.stamp)
+    t.sync_capture_liveness()
     if !t.model.environment.visible { return ok }
     if t.env_pending {
         if t.env_stamp != .Some(receipt.stamp) { return ok }
@@ -1114,6 +1126,7 @@ pub fn Tree.input(mut t: Tree, ev: ui.Input) {
     if !destination.is_none() && t.scene.control(destination) is .Some(_) {
         t.scene.input_with(mut t.model, .Focus { id: destination }, draw_model, deliver)
     }
+    t.sync_capture_liveness()
 }
 pub fn Tree.dispatch(mut t: Tree, p: ui.authority.Pick) { if environment_ready(t) { t.scene.dispatch_pick_with(mut t.model, p, draw_model, deliver) } }
 pub fn Tree.take_action(mut t: Tree) -> Option<u64> { std.mem.replace(mut t.model.delivered, .None) }

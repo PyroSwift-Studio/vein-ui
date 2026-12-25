@@ -91,6 +91,12 @@ pub struct PresentedNode {
     enter_dy: f32
     state: u8
     overlay: bool
+    blocks_input: bool = false
+    disabled: bool = false
+    owner: Option<ui.authority.Owner> = .None
+    own_scroll_y: f32 = 0.0
+    ancestor_scroll_y: f32 = 0.0
+    node_end: u32 = 0u32
     has_sem: bool
     sem_parent: ui.Id
     composite: Option<ui.CompositeSem>
@@ -100,6 +106,11 @@ pub struct PresentedSnapshot {
     stamp: ui.authority.Stamp
     receipt: Option<FrameReceipt> = .None
     focus: ui.Id = ui.Id.none()
+    backing_scale: f32 = 1.0
+    backing: Option<BackingGeometry> = .None
+    viewport: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    visible: bool = true
+    direction: Direction = .Ltr
     nodes: Vec<PresentedNode> = []
     labels: Vec<str> = []
     scroll_keys: Vec<u64> = []
@@ -151,17 +162,32 @@ pub fn PresentedSnapshot.scroll_offset(s: PresentedSnapshot, id: ui.Id) -> Optio
     .None
 }
 
-fn capture_snapshot<Msg>(scene: ui.Scene<Msg>, stamp: ui.authority.Stamp) -> PresentedSnapshot {
+fn capture_snapshot<Msg>(scene: ui.Scene<Msg>, env: Environment, stamp: ui.authority.Stamp) -> PresentedSnapshot {
+    let decl = scene.slab.v.decl
     let shown = scene.slab.shown
     let live_n = std.num.min<u64>(shown.exiting_from.to_u64(), shown.id.len())
     let nodes = Vec.with_capacity<PresentedNode>(live_n)
     let labels = Vec.with_capacity<str>(live_n)
+    let cum_scroll_y = Vec.with_capacity<f32>(live_n)
     let scroll_keys: Vec<u64> = []
     let scroll_offsets: Vec<f32> = []
     let index = std.Map.new<u64, u64>()
+    let disabled_until: u64 = 0u64
+    let mark_ix: u64 = 0u64
+    let decl_aligned = decl.len() >= live_n
     for i in 0u64..live_n {
         let id = shown.id[i]
         let kind = shown.kind[i]
+        let aligned_i = decl_aligned && i < decl.id.len() && decl.id[i] == id
+        if aligned_i {
+            while mark_ix < decl.marks.len() && decl.marks[mark_ix].node.to_u64() <= i {
+                if decl.marks[mark_ix].node.to_u64() == i && i >= disabled_until
+                    && (decl.marks[mark_ix].flags & ui.DISABLED) != 0u8 && i < decl.end.len() {
+                    disabled_until = decl.end[i].to_u64()
+                }
+                mark_ix += 1u64
+            }
+        }
         let laid = if i < shown.laid.len() { shown.laid[i] } else { ui.Rect.zero() }
         let rect = if i < shown.presented.len() { shown.presented[i] } else { ui.Rect.zero() }
         let clip = if i < shown.clip.len() { shown.clip[i] } else { ui.Rect.zero() }
@@ -170,25 +196,48 @@ fn capture_snapshot<Msg>(scene: ui.Scene<Msg>, stamp: ui.authority.Stamp) -> Pre
         let state = if i < shown.state.len() { shown.state[i] } else { 0u8 }
         let enter_dy = if i < shown.style.len() { shown.style[i].enter_dy } else { 0.0 }
         let overlay = if i < shown.style.len() { shown.style[i].overlay } else { false }
+        let blocks_input = if i < shown.style.len() { shown.style[i].blocks_input } else { false }
         let sem = scene.a11y.node(id)
         let has_sem = sem is .Some(_)
         let sem_parent = if sem is .Some(s) { s.parent } else { ui.Id.none() }
+        let sem_disabled = if sem is .Some(s) { (s.flags & ui.DISABLED) != 0u8 } else { false }
         let composite: Option<ui.CompositeSem> = if sem is .Some(s) { s.composite } else { .None }
+        let right = scene.authority.right(id.bits)
+        let owner: Option<ui.authority.Owner> = if right is .Some(r) { .Some(r.target.owner) } else { .None }
+        let auth_disabled = if right is .Some(r) { !r.enabled } else { false }
+        let disabled = (aligned_i && i < disabled_until) || sem_disabled || auth_disabled
+        let own_scroll_y: f32 = if kind is ui.engine.Kind.Scroll { scene.scroll_of(id) } else { 0.0 }
+        let ancestor_scroll_y: f32 = 0.0
+        if aligned_i && i < decl.parent.len() && decl.parent[i] != ui.NO_NODE {
+            let p = decl.parent[i].to_u64()
+            if p < i && p < cum_scroll_y.len() {
+                ancestor_scroll_y = cum_scroll_y[p] + nodes[p].own_scroll_y
+            }
+        }
+        cum_scroll_y.push(ancestor_scroll_y)
+        let node_end: u32 = if aligned_i && i < decl.end.len() { decl.end[i] } else { (i + 1u64).to_u32() }
         let at = nodes.len()
         nodes.push(PresentedNode {
-            id, kind, laid, rect, clip, clip_radii, alpha, enter_dy, state, overlay, has_sem, sem_parent, composite
+            id, kind, laid, rect, clip, clip_radii, alpha, enter_dy, state, overlay,
+            blocks_input, disabled, owner, own_scroll_y, ancestor_scroll_y, node_end,
+            has_sem, sem_parent, composite
         })
         labels.push(scene.a11y.speak(id))
         index.insert(id.bits, at)
         if kind is ui.engine.Kind.Scroll {
             scroll_keys.push(id.bits)
-            scroll_offsets.push(scene.scroll_of(id))
+            scroll_offsets.push(own_scroll_y)
         }
     }
     PresentedSnapshot {
         stamp
         receipt: .None
         focus: scene.focused()
+        backing_scale: env.backing_scale
+        backing: env.backing
+        viewport: scene.vp()
+        visible: env.visible
+        direction: env.direction
         nodes: move nodes
         labels: move labels
         scroll_keys: move scroll_keys
@@ -202,6 +251,7 @@ struct SnapshotLatch {
     priv submitted: Option<PresentedSnapshot> = .None
     priv confirmed: PresentedSnapshot
     priv confirmed_receipt: Option<FrameReceipt> = .None
+    priv retired_ids: std.Set<u64> = std.Set.new<u64>()
 }
 
 fn SnapshotLatch.empty(window: u64) -> SnapshotLatch {
@@ -238,6 +288,16 @@ fn SnapshotLatch.promote_submitted(mut l: SnapshotLatch, stamp: ui.authority.Sta
     match move taken {
         .Some(snap) => {
             if snap.stamp == stamp {
+                if l.confirmed.is_confirmed() {
+                    if l.retired_ids.len() + l.confirmed.nodes.len() > 16384u64 {
+                        l.retired_ids = std.Set.new<u64>()
+                    }
+                    for old in l.confirmed.nodes {
+                        if snap.index.get_cloned(old.id.bits) is .None {
+                            let _ = l.retired_ids.insert(old.id.bits)
+                        }
+                    }
+                }
                 l.confirmed = move snap
                 return true
             }
@@ -245,6 +305,23 @@ fn SnapshotLatch.promote_submitted(mut l: SnapshotLatch, stamp: ui.authority.Sta
         }
         .None => false
     }
+}
+
+fn SnapshotLatch.has_pending_node(l: SnapshotLatch, id: ui.Id) -> bool {
+    if l.prepared is .Some(p) && p.node(id) is .Some(_) { return true }
+    if l.submitted is .Some(s) && s.node(id) is .Some(_) { return true }
+    false
+}
+
+fn SnapshotLatch.is_unconfirmed_stamp(l: SnapshotLatch, stamp: ui.authority.Stamp) -> bool {
+    if stamp.rev == 0u64 || stamp == l.confirmed.stamp { return false }
+    if l.prepared is .Some(p) && p.stamp == stamp { return true }
+    if l.submitted is .Some(s) && s.stamp == stamp { return true }
+    false
+}
+
+fn SnapshotLatch.was_retired(l: SnapshotLatch, id: ui.Id) -> bool {
+    l.retired_ids.contains(id.bits)
 }
 
 pub fn Tree.window_id(t: Tree) -> u64 { t.window }
