@@ -1,0 +1,715 @@
+namespace vein_ui_engine
+
+/// Explicit typed resource and surface recovery errors (`#17`).
+/// Never conflate adapter absence, device loss, blocked resize, or failed presents with success.
+@derive(Copy, Eq, Show)
+pub enum RecoveryError {
+    NoAdapter
+    DeviceLost
+    SurfaceUnavailable
+    PresentFailed
+    BlockedOnResize
+    CapacityExhausted
+    StaleHandle
+    InvalidHandle
+    InFlightBusy
+    WrongWindow
+    NotSubmitted
+}
+
+/// Logical category of a leased GPU/surface resource (`#17`).
+/// No raw GPU pointers or backend objects cross the portable engine boundary.
+@derive(Copy, Eq, Show)
+pub enum ResourceKind {
+    Image
+    ExternalTexture
+    CanvasSurface
+}
+
+/// Generation-checked, epoch-bound resource lease wrapping `ui.render_plan.Texture`.
+@derive(Copy, Eq)
+pub struct ResourceLease {
+    pool_id: u64
+    slot: u32
+    kind: ResourceKind
+    texture: ui.render_plan.Texture
+    surface_epoch: u64
+    width: u32
+    height: u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceLease.invalid() -> ResourceLease {
+    ResourceLease {
+        pool_id: 0u64
+        slot: 0u32
+        kind: .Image
+        texture: ui.render_plan.Texture { slot: 0u32, epoch: 0u64, gen: 0u64, device_gen: 0u64 }
+        surface_epoch: 0u64
+        width: 0u32
+        height: 0u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceLease.is_valid_shape(r: ResourceLease) -> bool {
+    r.pool_id != 0u64
+        && r.slot != 0u32
+        && r.texture.slot == r.slot
+        && r.texture.epoch != 0u64
+        && r.texture.gen != 0u64
+        && r.texture.device_gen != 0u64
+        && r.surface_epoch != 0u64
+        && r.width > 0u32
+        && r.height > 0u32
+        && r.width <= 16384u32
+        && r.height <= 16384u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceLease.generation(r: ResourceLease) -> u64 { r.texture.gen }
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceLease.device_gen(r: ResourceLease) -> u64 { r.texture.device_gen }
+
+@budget(max_heap_allocs: 0)
+pub fn ResourceLease.byte_size(r: ResourceLease) -> u64 {
+    r.width.to_u64() * r.height.to_u64() * 4u64
+}
+
+/// In-flight submission binding a `ui.render_plan.Fence` strictly to a `#27` presentation stamp/serial.
+@derive(Copy, Eq)
+pub struct ResourceFlight {
+    fence: ui.render_plan.Fence
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+    device_gen: u64
+    layer_gen: u64
+}
+
+/// Bounded allocation, retirement, and flight telemetry for `ResourcePool`.
+@derive(Copy, Eq, Show)
+pub struct ResourceStats {
+    max_textures: u64
+    max_flights: u64
+    max_uses: u64
+    allocated_total: u64 = 0u64
+    active_count: u64 = 0u64
+    retired_pending_count: u64 = 0u64
+    reclaimed_total: u64 = 0u64
+    in_flight_count: u64 = 0u64
+    completed_flights: u64 = 0u64
+    dropped_flights: u64 = 0u64
+    rejected_stale: u64 = 0u64
+    rejected_invalid: u64 = 0u64
+    live_bytes_estimate: u64 = 0u64
+}
+
+/// Bounded resource lease pool wrapping `ui.render_plan.Leases`.
+/// Retires replaced or discarded resources strictly after all referencing `#27` flights settle.
+pub struct ResourcePool {
+    priv pool_id: u64
+    priv leases: ui.render_plan.Leases
+    priv active: Vec<ResourceLease>
+    priv retired_pending: Vec<ResourceLease>
+    priv flights: Vec<ResourceFlight>
+    priv pass_scratch: Vec<ui.render_plan.Pass>
+    priv device_gen: u64
+    priv layer_gen: u64
+    priv surface_epoch: u64 = 1u64
+    priv bound_window_id: u64 = 0u64
+    priv stats: ResourceStats
+}
+
+pub fn ResourcePool.new(
+    max_textures: u64,
+    max_flights: u64,
+    max_uses: u64,
+    device_gen: u64,
+    layer_gen: u64,
+) -> ResourcePool {
+    let raw_id = std.sync.next_unique_id()
+    let pool_id = if raw_id == 0u64 { std.sync.next_unique_id() } else { raw_id }
+    let pass_cap = max_textures * 2u64 + 4u64
+    ResourcePool {
+        pool_id
+        leases: ui.render_plan.Leases.new(max_textures, max_flights, max_uses)
+        active: Vec.with_capacity<ResourceLease>(max_textures)
+        retired_pending: Vec.with_capacity<ResourceLease>(max_textures)
+        flights: Vec.with_capacity<ResourceFlight>(max_flights)
+        pass_scratch: Vec.with_capacity<ui.render_plan.Pass>(pass_cap)
+        device_gen
+        layer_gen
+        stats: ResourceStats {
+            max_textures
+            max_flights
+            max_uses
+        }
+    }
+}
+
+pub fn ResourcePool.pool_id(p: ResourcePool) -> u64 { p.pool_id }
+pub fn ResourcePool.device_gen(p: ResourcePool) -> u64 { p.device_gen }
+pub fn ResourcePool.layer_gen(p: ResourcePool) -> u64 { p.layer_gen }
+pub fn ResourcePool.surface_epoch(p: ResourcePool) -> u64 { p.surface_epoch }
+pub fn ResourcePool.stats(p: ResourcePool) -> ResourceStats { p.stats }
+
+priv fn find_active_ix(active: Vec<ResourceLease>, lease: ResourceLease) -> Option<u64> {
+    for i in 0u64..active.len() {
+        if active[i] == lease { return .Some(i) }
+    }
+    .None
+}
+
+priv fn slot_is_active(active: Vec<ResourceLease>, slot: u32) -> bool {
+    for a in active {
+        if a.slot == slot { return true }
+    }
+    false
+}
+
+priv fn recompute_counts(mut p: ResourcePool) {
+    p.stats.active_count = p.active.len()
+    p.stats.retired_pending_count = p.retired_pending.len()
+    p.stats.in_flight_count = p.flights.len()
+    let bytes: u64 = 0u64
+    for a in p.active { bytes += a.byte_size() }
+    for r in p.retired_pending { bytes += r.byte_size() }
+    p.stats.live_bytes_estimate = bytes
+}
+
+pub fn ResourcePool.acquire(
+    mut p: ResourcePool,
+    slot: u32,
+    kind: ResourceKind,
+    width: u32,
+    height: u32,
+) -> Result<ResourceLease, RecoveryError> {
+    if p.device_gen == 0u64 { return .Err(.NoAdapter) }
+    if p.layer_gen == 0u64 { return .Err(.SurfaceUnavailable) }
+    if slot == 0u32 || width == 0u32 || height == 0u32 || width > 16384u32 || height > 16384u32 {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    if slot_is_active(p.active, slot) {
+        return .Err(.CapacityExhausted)
+    }
+    let .Some(texture) = p.leases.bind(slot, p.device_gen) else {
+        return .Err(.CapacityExhausted)
+    }
+    let lease = ResourceLease {
+        pool_id: p.pool_id
+        slot
+        kind
+        texture
+        surface_epoch: p.surface_epoch
+        width
+        height
+    }
+    p.active.push(lease)
+    p.stats.allocated_total += 1u64
+    recompute_counts(mut p)
+    .Ok(lease)
+}
+
+pub fn ResourcePool.validate_lease(mut p: ResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
+    if !lease.is_valid_shape() {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    if p.device_gen == 0u64 {
+        p.stats.rejected_stale += 1u64
+        return .Err(.DeviceLost)
+    }
+    if lease.pool_id != p.pool_id
+        || lease.texture.device_gen != p.device_gen
+        || lease.surface_epoch != p.surface_epoch
+        || (find_active_ix(p.active, lease) is .None) {
+        p.stats.rejected_stale += 1u64
+        return .Err(.StaleHandle)
+    }
+    .Ok(())
+}
+
+pub fn ResourcePool.retire(mut p: ResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
+    if !lease.is_valid_shape() {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    let .Some(ix) = find_active_ix(p.active, lease) else {
+        p.stats.rejected_stale += 1u64
+        return .Err(.StaleHandle)
+    }
+    if !p.leases.retire(lease.texture) {
+        p.stats.rejected_stale += 1u64
+        return .Err(.StaleHandle)
+    }
+    let _ = try { p.active.remove(ix)? } catch { _ => return .Err(.StaleHandle) }
+    p.retired_pending.push(lease)
+    recompute_counts(mut p)
+    .Ok(())
+}
+
+/// Atomically retires `old_lease` and binds a fresh generation on `old_lease.slot`.
+/// `old_lease` remains held in `retired_pending` until all in-flight frames referencing it complete.
+pub fn ResourcePool.replace(
+    mut p: ResourcePool,
+    old_lease: ResourceLease,
+    width: u32,
+    height: u32,
+) -> Result<ResourceLease, RecoveryError> {
+    if width == 0u32 || height == 0u32 || width > 16384u32 || height > 16384u32 {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    match p.validate_lease(old_lease) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    if p.active.len() + p.retired_pending.len() >= p.stats.max_textures {
+        return .Err(.CapacityExhausted)
+    }
+    match p.retire(old_lease) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    p.acquire(old_lease.slot, old_lease.kind, width, height)
+}
+
+pub fn ResourcePool.submit_frame(
+    mut p: ResourcePool,
+    stamp: ui.authority.Stamp,
+    submit_serial: u64,
+    used_leases: [ResourceLease],
+) -> Result<ResourceFlight, RecoveryError> {
+    if p.device_gen == 0u64 { return .Err(.NoAdapter) }
+    if p.layer_gen == 0u64 { return .Err(.SurfaceUnavailable) }
+    if stamp.window == 0u64 || stamp.rev == 0u64 || submit_serial == 0u64 {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    for i in 0u64..used_leases.len {
+        match p.validate_lease(used_leases[i]) {
+            .Ok(()) => ()
+            .Err(e) => return .Err(e)
+        }
+    }
+    if p.flights.len() >= p.stats.max_flights {
+        return .Err(.CapacityExhausted)
+    }
+    p.pass_scratch.clear()
+    p.pass_scratch.push(.Color)
+    let color_idx: u32 = 0u32
+    for i in 0u64..used_leases.len {
+        let next_idx = p.pass_scratch.len().to_u32()
+        p.pass_scratch.push(.External {
+            color: ui.render_plan.PassId { index: color_idx }
+            texture: used_leases[i].texture
+        })
+        color_idx = next_idx
+    }
+    p.pass_scratch.push(.Present { color: ui.render_plan.PassId { index: color_idx } })
+
+    let passes_view = p.pass_scratch.view_of()
+    let val_res = try {
+        ui.render_plan.validate_passes(passes_view, p.device_gen, p.leases)?
+        true
+    } catch {
+        ui.render_plan.PlanError.StaleTexture => { return .Err(.StaleHandle) }
+        ui.render_plan.PlanError.Capacity => { return .Err(.CapacityExhausted) }
+        _ => { return .Err(.CapacityExhausted) }
+    }
+    let _ = val_res
+    let fence = try {
+        ui.render_plan.record_submission(mut p.leases, passes_view, p.device_gen)?
+    } catch {
+        ui.render_plan.PlanError.StaleTexture => { return .Err(.StaleHandle) }
+        ui.render_plan.PlanError.Capacity => { return .Err(.CapacityExhausted) }
+        _ => { return .Err(.CapacityExhausted) }
+    }
+    if p.bound_window_id == 0u64 {
+        p.bound_window_id = stamp.window
+    }
+    let flight = ResourceFlight {
+        fence
+        stamp
+        submit_serial
+        device_gen: p.device_gen
+        layer_gen: p.layer_gen
+    }
+    p.flights.push(flight)
+    recompute_counts(mut p)
+    .Ok(flight)
+}
+
+/// Settles an in-flight submission strictly against a `#27` `FrameReceipt`.
+/// `.Pending` returns `.Err(.NotSubmitted)` without retiring any leases;
+/// `.Confirmed { presented_ns > 0 }`, `.Dropped`, and `.Unknown` complete the flight fence.
+pub fn ResourcePool.settle_receipt(
+    mut p: ResourcePool,
+    receipt: FrameReceipt,
+) -> Result<(), RecoveryError> {
+    if receipt.stamp.window == 0u64 || receipt.stamp.rev == 0u64 || receipt.submit_serial == 0u64 {
+        p.stats.rejected_invalid += 1u64
+        return .Err(.InvalidHandle)
+    }
+    if p.bound_window_id != 0u64 && receipt.stamp.window != p.bound_window_id {
+        p.stats.rejected_stale += 1u64
+        return .Err(.WrongWindow)
+    }
+    if receipt.status is .Pending {
+        return .Err(.NotSubmitted)
+    }
+    if receipt.device_gen != p.device_gen && p.device_gen != 0u64 {
+        p.stats.rejected_stale += 1u64
+        return .Err(.StaleHandle)
+    }
+    let found_ix: Option<u64> = .None
+    for i in 0u64..p.flights.len() {
+        let f = p.flights[i]
+        if f.submit_serial == receipt.submit_serial && f.stamp == receipt.stamp {
+            if f.device_gen != receipt.device_gen || f.layer_gen != receipt.layer_gen {
+                p.stats.rejected_stale += 1u64
+                return .Err(.StaleHandle)
+            }
+            found_ix = .Some(i)
+            break
+        }
+    }
+    let .Some(ix) = found_ix else {
+        return .Err(.NotSubmitted)
+    }
+    let flight = p.flights[ix]
+    if !p.leases.complete(flight.fence) {
+        return .Err(.NotSubmitted)
+    }
+    let _ = try { p.flights.remove(ix)? } catch { _ => return .Err(.NotSubmitted) }
+    if receipt.is_confirmed() {
+        p.stats.completed_flights += 1u64
+    } else {
+        p.stats.dropped_flights += 1u64
+    }
+    recompute_counts(mut p)
+    .Ok(())
+}
+
+/// Completes a specific `ResourceFlight` directly (used during forced drop/device-loss unwind).
+pub fn ResourcePool.complete_flight(mut p: ResourcePool, flight: ResourceFlight, dropped: bool) -> bool {
+    let found_ix: Option<u64> = .None
+    for i in 0u64..p.flights.len() {
+        if p.flights[i] == flight {
+            found_ix = .Some(i)
+            break
+        }
+    }
+    let .Some(ix) = found_ix else { return false }
+    if !p.leases.complete(flight.fence) { return false }
+    let _ = try { p.flights.remove(ix)? } catch { _ => return false }
+    if dropped { p.stats.dropped_flights += 1u64 } else { p.stats.completed_flights += 1u64 }
+    recompute_counts(mut p)
+    true
+}
+
+/// Takes one retired, unreferenced `ResourceLease` from `ui.render_plan.Leases` exactly once.
+pub fn ResourcePool.reclaim_one(mut p: ResourcePool) -> Option<ResourceLease> {
+    let .Some(tex) = p.leases.reclaim() else { return .None }
+    for i in 0u64..p.retired_pending.len() {
+        if p.retired_pending[i].texture == tex {
+            let lease = p.retired_pending[i]
+            let _ = try { p.retired_pending.remove(i)? } catch { _ => return .None }
+            p.stats.reclaimed_total += 1u64
+            recompute_counts(mut p)
+            return .Some(lease)
+        }
+    }
+    .None
+}
+
+/// Invalidates in-flight frames (and optionally all active leases on device loss / full recreation),
+/// returning every retired lease that is now safe to release on the host.
+pub fn ResourcePool.invalidate_for_recovery(
+    mut p: ResourcePool,
+    new_device_gen: u64,
+    new_layer_gen: u64,
+    retire_active: bool,
+) -> Vec<ResourceLease> {
+    let released: Vec<ResourceLease> = []
+    // Cancel all outstanding flights from the lost/replaced surface so retired leases can drain.
+    while p.flights.len() > 0u64 {
+        let f = p.flights[p.flights.len() - 1u64]
+        let _ = p.leases.complete(f.fence)
+        p.flights.truncate(p.flights.len() - 1u64)
+        p.stats.dropped_flights += 1u64
+    }
+    if retire_active || (new_device_gen != p.device_gen) {
+        while p.active.len() > 0u64 {
+            let a = p.active[p.active.len() - 1u64]
+            let _ = p.leases.retire(a.texture)
+            p.active.truncate(p.active.len() - 1u64)
+            p.retired_pending.push(a)
+        }
+        if p.surface_epoch < std.u64.MAX { p.surface_epoch += 1u64 }
+    }
+    while p.reclaim_one() is .Some(dead) {
+        released.push(dead)
+    }
+    p.device_gen = new_device_gen
+    p.layer_gen = new_layer_gen
+    recompute_counts(mut p)
+    released
+}
+
+/// Explicit surface lifecycle states for resize, suspend/hide, recreation, and device loss (`#17`).
+@derive(Copy, Eq, Show)
+pub enum SurfaceState {
+    Uninitialized
+    Ready
+    Resizing
+    Hidden
+    Suspended
+    Recreating
+    DeviceLost { lost_device_gen: u64 }
+    Closed
+}
+
+/// Tracks recoverable surface generation, state transitions, and last confirmed `#27` epoch.
+@derive(Copy, Eq)
+pub struct SurfaceLifecycle {
+    window_id: u64
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    surface_epoch: u64 = 1u64
+    state: SurfaceState = .Uninitialized
+    last_confirmed_stamp: ui.authority.Stamp
+    last_confirmed_ns: u64 = 0u64
+    last_error: Option<RecoveryError> = .None
+    resize_count: u64 = 0u64
+    recreate_count: u64 = 0u64
+    suspend_count: u64 = 0u64
+    device_loss_count: u64 = 0u64
+    recovery_count: u64 = 0u64
+}
+
+pub fn SurfaceLifecycle.new(
+    window_id: u64,
+    host_handle: u64,
+    device_gen: u64,
+    layer_gen: u64,
+) -> SurfaceLifecycle {
+    let state: SurfaceState = if device_gen == 0u64 {
+        .Uninitialized
+    } else if host_handle == 0u64 || layer_gen == 0u64 {
+        .Suspended
+    } else {
+        .Ready
+    }
+    SurfaceLifecycle {
+        window_id
+        host_handle
+        device_gen
+        layer_gen
+        state
+        last_confirmed_stamp: ui.authority.Stamp { window: window_id, rev: 0u64 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SurfaceLifecycle.is_operational(l: SurfaceLifecycle) -> bool {
+    (l.state is .Ready) && l.host_handle != 0u64 && l.device_gen != 0u64 && l.layer_gen != 0u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SurfaceLifecycle.can_present(l: SurfaceLifecycle) -> Result<(), RecoveryError> {
+    match l.state {
+        .Ready => {
+            if l.device_gen == 0u64 { .Err(.NoAdapter) }
+            else if l.host_handle == 0u64 || l.layer_gen == 0u64 { .Err(.SurfaceUnavailable) }
+            else { .Ok(()) }
+        }
+        .Resizing => .Err(.BlockedOnResize)
+        .DeviceLost { .. } => .Err(.DeviceLost)
+        .Uninitialized => .Err(.NoAdapter)
+        .Hidden | .Suspended | .Recreating | .Closed => .Err(.SurfaceUnavailable)
+    }
+}
+
+pub fn SurfaceLifecycle.begin_resize(mut l: SurfaceLifecycle) {
+    if !(l.state is .Closed | .DeviceLost { .. }) {
+        l.state = .Resizing
+        l.resize_count += 1u64
+    }
+}
+
+pub fn SurfaceLifecycle.complete_resize(mut l: SurfaceLifecycle, new_layer_gen: u64) -> Result<(), RecoveryError> {
+    if l.state is .Closed {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    if l.device_gen == 0u64 {
+        l.last_error = .Some(.NoAdapter)
+        return .Err(.NoAdapter)
+    }
+    if new_layer_gen == 0u64 {
+        l.state = .Suspended
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    l.layer_gen = new_layer_gen
+    l.state = .Ready
+    l.last_error = .None
+    .Ok(())
+}
+
+pub fn SurfaceLifecycle.set_hidden(mut l: SurfaceLifecycle, hidden: bool) {
+    if l.state is .Closed | .DeviceLost { .. } { return }
+    if hidden {
+        l.state = .Hidden
+    } else if l.device_gen != 0u64 && l.layer_gen != 0u64 && l.host_handle != 0u64 {
+        l.state = .Ready
+    }
+}
+
+pub fn SurfaceLifecycle.suspend(mut l: SurfaceLifecycle) {
+    if l.state is .Closed { return }
+    l.state = .Suspended
+    l.suspend_count += 1u64
+    if l.surface_epoch < std.u64.MAX { l.surface_epoch += 1u64 }
+}
+
+pub fn SurfaceLifecycle.resume(
+    mut l: SurfaceLifecycle,
+    host_handle: u64,
+    device_gen: u64,
+    layer_gen: u64,
+) -> Result<(), RecoveryError> {
+    if l.state is .Closed {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    if device_gen == 0u64 {
+        l.last_error = .Some(.NoAdapter)
+        return .Err(.NoAdapter)
+    }
+    if host_handle == 0u64 || layer_gen == 0u64 {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    l.host_handle = host_handle
+    l.device_gen = device_gen
+    l.layer_gen = layer_gen
+    l.state = .Ready
+    l.last_error = .None
+    l.recovery_count += 1u64
+    .Ok(())
+}
+
+pub fn SurfaceLifecycle.begin_recreate(mut l: SurfaceLifecycle) {
+    if !(l.state is .Closed) {
+        l.state = .Recreating
+        l.recreate_count += 1u64
+        if l.surface_epoch < std.u64.MAX { l.surface_epoch += 1u64 }
+    }
+}
+
+pub fn SurfaceLifecycle.complete_recreate(
+    mut l: SurfaceLifecycle,
+    new_host_handle: u64,
+    new_device_gen: u64,
+    new_layer_gen: u64,
+) -> Result<(), RecoveryError> {
+    if l.state is .Closed {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    if new_device_gen == 0u64 {
+        l.state = .DeviceLost { lost_device_gen: l.device_gen }
+        l.last_error = .Some(.NoAdapter)
+        return .Err(.NoAdapter)
+    }
+    if new_host_handle == 0u64 || new_layer_gen == 0u64 {
+        l.state = .Suspended
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    l.host_handle = new_host_handle
+    l.device_gen = new_device_gen
+    l.layer_gen = new_layer_gen
+    if l.surface_epoch < std.u64.MAX { l.surface_epoch += 1u64 }
+    l.state = .Ready
+    l.last_error = .None
+    l.recovery_count += 1u64
+    .Ok(())
+}
+
+pub fn SurfaceLifecycle.mark_device_lost(mut l: SurfaceLifecycle, err: RecoveryError) {
+    let lost_gen = l.device_gen
+    l.device_gen = 0u64
+    l.layer_gen = 0u64
+    l.state = .DeviceLost { lost_device_gen: lost_gen }
+    l.last_error = .Some(err)
+    l.device_loss_count += 1u64
+    if l.surface_epoch < std.u64.MAX { l.surface_epoch += 1u64 }
+}
+
+pub fn SurfaceLifecycle.recover_device(
+    mut l: SurfaceLifecycle,
+    new_host_handle: u64,
+    new_device_gen: u64,
+    new_layer_gen: u64,
+) -> Result<(), RecoveryError> {
+    if l.state is .Closed {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    if new_device_gen == 0u64 {
+        l.last_error = .Some(.NoAdapter)
+        return .Err(.NoAdapter)
+    }
+    if new_host_handle == 0u64 || new_layer_gen == 0u64 {
+        l.last_error = .Some(.SurfaceUnavailable)
+        return .Err(.SurfaceUnavailable)
+    }
+    l.host_handle = new_host_handle
+    l.device_gen = new_device_gen
+    l.layer_gen = new_layer_gen
+    if l.surface_epoch < std.u64.MAX { l.surface_epoch += 1u64 }
+    l.state = .Ready
+    l.last_error = .None
+    l.recovery_count += 1u64
+    .Ok(())
+}
+
+pub fn SurfaceLifecycle.note_confirmed(mut l: SurfaceLifecycle, receipt: FrameReceipt) {
+    if receipt.is_confirmed() {
+        l.last_confirmed_stamp = receipt.stamp
+        if receipt.presented_ns() is .Some(ns) {
+            l.last_confirmed_ns = ns
+        }
+        l.last_error = .None
+    }
+}
+
+pub fn SurfaceLifecycle.mark_closed(mut l: SurfaceLifecycle) {
+    l.host_handle = 0u64
+    l.device_gen = 0u64
+    l.layer_gen = 0u64
+    l.state = .Closed
+}
+
+/// Clears transient input capture, pending backing observation, and unconfirmed submission state
+/// on `t` while preserving committed logical nodes, revision, and editable field values across
+/// surface recreation or device-loss recovery (`#17`).
+pub fn Tree.prepare_surface_recovery(mut t: Tree) {
+    t.capture = .None
+    t.revoked_capture = .None
+    t.outside_consumed = false
+    if t.backing_generation < std.u64.MAX { t.backing_generation += 1u64 }
+    t.pending_backing = .None
+    t.env_pending = false
+    t.env_stamp = .None
+    t.snapshots.prepared = .None
+    t.snapshots.submitted = .None
+    t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+    t.scene.invalidate()
+}
