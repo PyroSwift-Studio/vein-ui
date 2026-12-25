@@ -378,9 +378,28 @@ Run `scripts/web-preview.sh /path/to/pinned-blood --vein-tree-full` before
 merging changes that touch the shared browser host or its pinned patch stack.
 This uses the same one-build path, raw contracts, legacy browser proof, parity,
 routing, environment, bounded assets/host deadline, native editor, and
-composite semantic lanes. It refuses build-only
+composite semantic and managed-collection lanes. It refuses build-only
 mode rather than silently omitting browser checks. For an isolated red/green
 iteration, use the existing `--vein-tree` and focused lane options. Evaluate
 only the exact integrated artifact and source manifests; independent isolated
 lanes do not qualify a combined patch stack. A blocked hardware or browser lane
 is a blocked result, not a pass.
+
+## Web 08: first managed-collection tranche
+
+`managed.html` uses the deterministic #56 100,000-record seed in the existing
+KeyedList and the same retained browser Tree. A named VirtualList semantic
+group projects only actually admitted Option controls from native ListItem
+ancestry, with unsigned 64-bit identity and exact connected relationship
+verification. Native row ordinals include section headers, so the browser
+does not misstate them as option ordinals. Keyboard Up/Down requests an
+existing next record through KeyedList, waits for its exact successful
+realization receipt, and restores focus on a later tick; drop, resize,
+visibility/environment change and intervening input cancel the pending
+request. This is a scoped tracer, not the complete #56 dashboard port.
+
+See [frozen workload and budgets](web-managed-budget.md) and
+[actual integrated evidence](../evidence/ticket-71-managed/README.md).
+`WEB_PREVIEW_MANAGED=1` runs both real Chromium managed browser lanes;
+the full gate includes them. The actual managed DPR/resize/hidden
+cancellation qualifies the pending-virtual-request portion of #69.
