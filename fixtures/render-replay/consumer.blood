@@ -1,15 +1,654 @@
 namespace vein_render_replay
 
+pub const PIN_SEED: u64 = 0x5645494e00000019u64
+pub const PIN_CLOCK_NS: u64 = 1000000000u64
+pub const PIN_CLOCK_STEP_NS: u64 = 16666667u64
+pub const PIN_FONT: str = "OutlineText"
+pub const PIN_DPR: u64 = 1u64
+pub const PIN_VIEWPORT_W: f32 = 160.0
+pub const PIN_VIEWPORT_H: f32 = 120.0
+
 fn source() -> str { "<svg width='2' height='2'><rect x='0' y='0' width='2' height='2' fill='#ff0000'/></svg>" }
-fn asset_stamp(device:u64) -> vein_assets.Stamp { vein_assets.Stamp { owner:1u64, source_gen:1u64, device_gen:device, w:16u64, h:16u64 } }
-fn declarations(slot:u32, value:str)->Vec<vein_ui_engine.Node> {vein_ui_engine.render_fixture_declarations(slot,value)}
-fn id(key:str)->ui.Id {vein_ui_engine.node_id("panel",key)}
-fn plan(tex:ui.render_plan.Texture, device:u64)->ui.render_plan.RenderPlan {
-    ui.render_plan.RenderPlan {device_gen:device,passes:[.Color,.External {color:ui.render_plan.PassId {index:0u32},texture:tex},.Present {color:ui.render_plan.PassId {index:1u32}}]}
+fn asset_stamp(device: u64) -> vein_assets.Stamp { vein_assets.Stamp { owner: 1u64, source_gen: 1u64, device_gen: device, w: 16u64, h: 16u64 } }
+fn declarations(slot: u32, value: str) -> Vec<vein_ui_engine.Node> { vein_ui_engine.render_fixture_declarations(slot, value) }
+fn id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", key) }
+fn modal_id(key: str) -> ui.Id { vein_ui_engine.overlay_id("modal").child(key) }
+fn plan(tex: ui.render_plan.Texture, device: u64) -> ui.render_plan.RenderPlan {
+    ui.render_plan.RenderPlan {
+        device_gen: device
+        passes: [
+            .Color,
+            .External { color: ui.render_plan.PassId { index: 0u32 }, texture: tex },
+            .Present { color: ui.render_plan.PassId { index: 1u32 } },
+        ]
+    }
 }
-fn receipt(t:vein_ui_engine.Tree,device:u64,fence:u64)->ui.authority.Submission {
-    let .Some(stamp)=t.prepared_stamp() else {assert false;return ui.authority.Submission {stamp:ui.authority.Stamp {window:0u64,rev:0u64},device_gen:0u64,fence:0u64}}
-    ui.authority.Submission {stamp,device_gen:device,fence}
+fn receipt(t: vein_ui_engine.Tree, device: u64, fence: u64) -> ui.authority.Submission {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Submission { stamp: ui.authority.Stamp { window: 0u64, rev: 0u64 }, device_gen: 0u64, fence: 0u64 }
+    }
+    ui.authority.Submission { stamp, device_gen: device, fence }
 }
-fn fixture_geometry(t:vein_ui_engine.Tree)->bool {vein_ui_engine.render_fixture_geometry(t)}
-fn replay_snapshot()->str fails {vein_ui_engine.KeyError} {vein_ui_engine.render_fixture_replay_snapshot()?}
+fn make_frame_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    submit_serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial
+        status
+    }
+}
+fn confirm_with_pinned_clock(mut t: vein_ui_engine.Tree, device_gen: u64, layer_gen: u64, serial: u64, presented_ns: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    assert t.submit_present(ui.authority.Submission { stamp, device_gen, fence: serial })
+    let fr = make_frame_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns })
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+fn step_and_confirm_if_needed<S: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut t: vein_ui_engine.Tree,
+    clock_ns: u64,
+    mut shell: S,
+    text: T,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+) -> ui.authority.Stamp {
+    let _ = t.step_at_clock(clock_ns, mut shell, text)
+    if t.prepared_stamp() is .Some(_) {
+        confirm_with_pinned_clock(mut t, device_gen, layer_gen, serial, clock_ns)
+    } else {
+        t.presented_stamp()
+    }
+}
+fn fixture_geometry(t: vein_ui_engine.Tree) -> bool { vein_ui_engine.render_fixture_geometry(t) }
+fn replay_snapshot() -> str fails { vein_ui_engine.KeyError } { vein_ui_engine.render_fixture_replay_snapshot()? }
+
+pub fn contract_declarations(
+    slot: u32,
+    value: str,
+    run_enabled: bool,
+    with_modal: bool,
+    include_extra: bool,
+) -> Vec<vein_ui_engine.Node> {
+    let children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "title"
+            kind: .Text { label: "Render replay" }
+            layout: ui.Box.fixed(128.0, 20.0)
+            paint: vein_ui_engine.NodePaint { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) }
+        },
+        vein_ui_engine.Node {
+            key: "asset"
+            kind: .Raster { slot }
+            layout: ui.Box.fixed(16.0, 16.0)
+        },
+        vein_ui_engine.Node {
+            key: "run"
+            kind: .Button { label: "Run", action: 7u64, enabled: run_enabled }
+            layout: ui.Box.fixed(72.0, 24.0)
+        },
+        vein_ui_engine.Node {
+            key: "field"
+            kind: .Field { label: "Name", value: value.clone() }
+            layout: ui.Box.fixed(100.0, 24.0)
+            semantics: .Some(ui.CompositeSem { role: .TextEntry, label: id("title") })
+        },
+        vein_ui_engine.Node {
+            key: "swatch"
+            kind: .Rect
+            layout: ui.Box.fixed(24.0, 12.0)
+            paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.srgb(0u8, 128u8, 255u8, 1.0)) }
+        },
+    ]
+    if include_extra {
+        children.push(vein_ui_engine.Node {
+            key: "extra"
+            kind: .Button { label: "Extra", action: 11u64, enabled: true }
+            layout: ui.Box.fixed(60.0, 20.0)
+        })
+    }
+    let roots: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Hug, gap: 4.0 }
+            children: move children
+        }
+    ]
+    if with_modal {
+        roots.push(vein_ui_engine.Node {
+            key: "modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: id("title")
+                    placement: .BottomStart
+                    offset_cross: 76.0
+                    modal: true
+                    dismiss_on_escape: true
+                    dismiss_on_outside: true
+                    dismiss_action: 99u64
+                }
+            }
+            layout: ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 72.0 }, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "modal_title"
+                    kind: .Text { label: "Confirm" }
+                    layout: ui.Box.fixed(72.0, 14.0)
+                },
+                vein_ui_engine.Node {
+                    key: "modal_ok"
+                    kind: .Button { label: "Confirm", action: 88u64, enabled: true }
+                    layout: ui.Box.fixed(72.0, 22.0)
+                },
+                vein_ui_engine.Node {
+                    key: "modal_cancel"
+                    kind: .Button { label: "Cancel", action: 89u64, enabled: true }
+                    layout: ui.Box.fixed(72.0, 22.0)
+                },
+            ]
+        })
+    }
+    roots
+}
+
+priv fn push_hex_byte(mut out: str, b: u8) {
+    let hi = b >> 4u8
+    let lo = b & 15u8
+    out.push_byte(if hi < 10u8 { '0' + hi } else { 'a' + (hi - 10u8) })
+    out.push_byte(if lo < 10u8 { '0' + lo } else { 'a' + (lo - 10u8) })
+}
+
+priv fn json_str(s: str) -> str {
+    let out: str = "\""
+    std.text.reserve(mut out, s.len + 4u64)
+    for i in 0u64..s.len {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b < 32u8 {
+            out.push("\\u00")
+            push_hex_byte(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn json_bool(v: bool) -> str { if v { "true" } else { "false" } }
+
+priv fn json_rect(r: ui.Rect) -> str {
+    "{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}"
+}
+
+priv fn json_pixel_rect(p: vein_ui_engine.PixelRect) -> str {
+    "{\"left\":${p.left},\"top\":${p.top},\"right\":${p.right},\"bottom\":${p.bottom}}"
+}
+
+priv fn json_opt_u64(v: Option<u64>) -> str {
+    if v is .Some(x) { "$x" } else { "null" }
+}
+
+priv fn sem_role_name(r: vein_ui_engine.SemanticRole) -> str {
+    match r {
+        .Group => "Group"
+        .Grid => "Grid"
+        .ScrollView => "ScrollView"
+        .List => "List"
+        .ListItem => "ListItem"
+        .Heading => "Heading"
+        .Label => "Label"
+        .Button => "Button"
+        .TextField => "TextField"
+        .Switch => "Switch"
+        .Dialog => "Dialog"
+        .Embed => "Embed"
+        .ListBox => "ListBox"
+        .Option => "Option"
+        .TabList => "TabList"
+        .Tab => "Tab"
+        .TabPanel => "TabPanel"
+        .Range => "Range"
+        .Checkbox => "Checkbox"
+        .Radio => "Radio"
+        .Alert => "Alert"
+        .TextEntry => "TextEntry"
+    }
+}
+
+priv fn serialize_geometry_entry(name: str, g: vein_ui_engine.PresentedGeometry) -> str {
+    "{\"name\":${json_str(name)},\"id\":${g.id.bits},\"stamp_rev\":${g.stamp.rev},\"laid\":${json_rect(g.laid)},\"rect\":${json_rect(g.rect)},\"visible_rect\":${json_rect(g.visible_rect)},\"pixel_rect\":${json_pixel_rect(g.pixel_rect)},\"scale_x\":${g.scale_x},\"scale_y\":${g.scale_y},\"backing_scale\":${g.backing_scale},\"overlay\":${json_bool(g.overlay)}}"
+}
+
+priv fn serialize_semantic_snapshot(snap: vein_ui_engine.SemanticSnapshot) -> str {
+    let nodes_json: str = "["
+    for i in 0u64..snap.nodes.len() {
+        if i > 0u64 { nodes_json.push(",") }
+        let n = snap.nodes[i]
+        nodes_json.push("{\"id\":${n.id.bits},\"parent\":${n.parent.bits},\"role\":${json_str(sem_role_name(n.role))},\"label\":${json_str(n.label)},\"value\":${json_str(n.value)},\"spoken\":${json_str(n.spoken)},\"focused\":${json_bool(n.state.focused)},\"disabled\":${json_bool(n.state.disabled)},\"overlay\":${json_bool(n.state.overlay)},\"rect\":${json_rect(n.rect)},\"pixel_rect\":${json_pixel_rect(n.pixel_rect)}}")
+    }
+    nodes_json.push("]")
+    let env = snap.environment
+    "{\"window_slot\":\"primary\",\"stamp_rev\":${snap.stamp.rev},\"focus_id\":${snap.focus.bits},\"modal_active\":${json_bool(snap.modal_active)},\"environment\":{\"high_contrast\":${json_bool(env.high_contrast)},\"backing_scale\":${env.backing_scale},\"font_scale\":${env.font_scale},\"reduced_motion\":${json_bool(env.reduced_motion)}},\"node_count\":${snap.nodes.len()},\"nodes\":$nodes_json}"
+}
+
+pub struct ContractReplayReport {
+    bundle_json: str
+    trace_json: str
+    semantic_json: str
+    geometry_resource_json: str
+    negative_controls_json: str
+}
+
+priv fn trace_entry(
+    step: u64,
+    phase: str,
+    clock_ns: u64,
+    commit_rev: u64,
+    stamp_rev: u64,
+    outcome: str,
+) -> str {
+    "{\"step\":$step,\"phase\":${json_str(phase)},\"clock_ns\":$clock_ns,\"commit_rev\":$commit_rev,\"stamp_rev\":$stamp_rev,\"outcome\":${json_str(outcome)}}"
+}
+
+priv fn neg_entry(name: str, expected: str, observed: str, passed: bool) -> str {
+    "{\"control\":${json_str(name)},\"expected\":${json_str(expected)},\"observed\":${json_str(observed)},\"passed\":${json_bool(passed)}}"
+}
+
+pub fn run_contract_replay() -> ContractReplayReport fails { vein_ui_engine.KeyError, vein_assets.Failure } {
+    let trace: Vec<str> = []
+    let negs: Vec<str> = []
+
+    // 1. Asset preparation + ResourcePool + SurfaceLifecycle initialization
+    let cache = vein_assets.Cache.new()
+    let asset_st = asset_stamp(1u64)
+    let prepared = cache.prepare(asset_st, .Svg, source())?
+    assert cache.current(asset_st, prepared).is_some()
+
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 1u64, 1u64)
+    assert pool.pool_id() != 0u64
+    let .Ok(lease1) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    let shell = ui.FakeShell {}
+    let t = vein_ui_engine.Tree.open(64u64, PIN_VIEWPORT_W, PIN_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    assert t.window_id() != 0u64
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(t.window_id(), 1u64, 1u64, 1u64)
+    assert lifecycle.is_operational() && lifecycle.can_present() is .Ok(())
+
+    let clock_ns = PIN_CLOCK_NS
+    t.input(.Tick { now_ns: clock_ns })
+
+    // Negative: invalid key, duplicate key, and canceled permit
+    let bad_key = try {
+        let bad_p = t.prepare_nodes(0u64, [vein_ui_engine.Node { key: "", kind: .Rect }])?
+        vein_ui_engine.Permit.cancel(move bad_p)
+        false
+    } catch { vein_ui_engine.KeyError.Invalid => true, _ => false }
+    assert bad_key
+    negs.push(neg_entry("invalid_key_commit", "KeyError.Invalid", "KeyError.Invalid", bad_key))
+
+    let dup_key = try {
+        let dup_p = t.prepare_nodes(0u64, [
+            vein_ui_engine.Node { key: "a", kind: .Rect },
+            vein_ui_engine.Node { key: "a", kind: .Rect },
+        ])?
+        vein_ui_engine.Permit.cancel(move dup_p)
+        false
+    } catch { vein_ui_engine.KeyError.Duplicate => true, _ => false }
+    assert dup_key
+
+    let canceled_permit = t.prepare_nodes(0u64, contract_declarations(lease1.slot, "abc", true, false, false))?
+    vein_ui_engine.Permit.cancel(move canceled_permit)
+    assert t.revision() == 0u64
+
+    // 2. Commit rev 0 -> 1 with exact BackingGeometry (DPR 1)
+    let env_1x = vein_ui_engine.Environment {
+        backing_scale: 1.0
+        font_scale: 1.0
+        direction: .Ltr
+        theme: .Dark
+        contrast: .Normal
+        motion: .Instant
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: PIN_VIEWPORT_W
+            logical_height: PIN_VIEWPORT_H
+            pixel_width: 160u32
+            pixel_height: 120u32
+        })
+    }
+    assert t.set_environment(env_1x)
+    let p0 = t.prepare_nodes(0u64, contract_declarations(lease1.slot, "abc", true, false, false))?
+    t.accept(move p0, mut shell, ui.OutlineText {})?
+    assert t.revision() == 1u64
+    trace.push(trace_entry(1u64, "commit_initial", clock_ns, t.revision(), 0u64, "committed"))
+
+    // Negative: stale commit revision
+    let stale_rev = try {
+        let stale_p = t.prepare_nodes(0u64, [])?
+        vein_ui_engine.Permit.cancel(move stale_p)
+        false
+    } catch { vein_ui_engine.KeyError.Stale => true, _ => false }
+    assert stale_rev
+    negs.push(neg_entry("stale_commit_rev", "KeyError.Stale", "KeyError.Stale", stale_rev))
+
+    // Negative: missing present (before submit/confirm)
+    let missing_geom = t.presented_geometry(id("title")) == .Err(.NotPresented)
+    let missing_sem = t.semantic_snapshot() is .Err(.NotPresented)
+    let .Some(prep1) = t.prepared_stamp() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let missing_route = t.route_input(prep1, .PointerDown { x: 10.0, y: 50.0, button: .Left }) == .Rejected { reason: .Unconfirmed }
+    assert missing_geom && missing_sem && missing_route
+    negs.push(neg_entry("missing_present", "NotPresented/Unconfirmed", "NotPresented/Unconfirmed", missing_geom && missing_sem && missing_route))
+
+    // Submit frame 1 + ResourcePool flight
+    assert t.submit_present(ui.authority.Submission { stamp: prep1, device_gen: 1u64, fence: 1u64 })
+    let .Ok(flight1) = pool.submit_frame(prep1, 1u64, [lease1]) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    // Negative: pending and wrong-serial receipts never promote a snapshot
+    assert !t.confirm_with_receipt(make_frame_receipt(prep1, 1u64, 1u64, 1u64, .Pending))
+    assert pool.settle_receipt(make_frame_receipt(prep1, 1u64, 1u64, 1u64, .Pending)) is .Err(.NotSubmitted)
+    assert !t.confirm_with_receipt(make_frame_receipt(prep1, 1u64, 1u64, 99u64, .Confirmed { presented_ns: clock_ns }))
+    assert !t.has_presented()
+
+    // Confirm #27 receipt for frame 1
+    let r1 = make_frame_receipt(prep1, 1u64, 1u64, 1u64, .Confirmed { presented_ns: clock_ns })
+    assert t.confirm_with_receipt(r1)
+    assert pool.settle_receipt(r1) is .Ok(())
+    let _ = flight1
+    lifecycle.note_confirmed(r1)
+    assert t.has_presented()
+    let stamp1 = t.presented_stamp()
+
+    // Negative: zero-time receipt settles as Dropped and preserves prior confirmed stamp1
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "ab0", true, false, false), mut shell, ui.OutlineText {})?
+    let .Some(prep_zero) = t.prepared_stamp() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert t.submit_present(ui.authority.Submission { stamp: prep_zero, device_gen: 1u64, fence: 2u64 })
+    assert t.confirm_with_receipt(make_frame_receipt(prep_zero, 1u64, 1u64, 2u64, .Confirmed { presented_ns: 0u64 }))
+    assert t.presented_stamp() == stamp1
+    negs.push(neg_entry("zero_time_and_pending_present", "preserves_confirmed_stamp", "preserves_confirmed_stamp", t.presented_stamp() == stamp1))
+
+    // Restore "abc" and confirm cleanly for baseline geometry & semantic snapshot
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "abc", true, false, false), mut shell, ui.OutlineText {})?
+    let stamp1 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 3u64, clock_ns)
+    trace.push(trace_entry(2u64, "confirm_present_1", clock_ns, t.revision(), stamp1.rev, "confirmed"))
+
+    // Capture baseline geometry & semantic snapshots matching the 160x120 offscreen scene
+    let .Ok(g_panel) = t.presented_geometry(vein_ui_engine.group_id("panel")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_title) = t.presented_geometry(id("title")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_asset) = t.presented_geometry(id("asset")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_run) = t.presented_geometry(id("run")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_field) = t.presented_geometry(id("field")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_swatch) = t.presented_geometry(id("swatch")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert t.presented_pixel_rect(id("asset")) == .Ok(g_asset.pixel_rect)
+    assert t.presented_clip(id("asset")) is .Ok(_)
+    let .Ok(sem_snap1) = t.semantic_snapshot() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert sem_snap1.hit_test(g_run.rect.x + 8.0, g_run.rect.y + 8.0) is .Some(_)
+
+    // 3. Displayed-epoch input, pointer capture, and non-focusable rejection
+    let wrong_focus_text = t.validate_focus_target(id("title")) == .Err(.NotFocusable)
+    assert wrong_focus_text
+    negs.push(neg_entry("wrong_focus_non_focusable", "FocusTargetReject.NotFocusable", "FocusTargetReject.NotFocusable", wrong_focus_text))
+
+    let run_cx = g_run.rect.x + g_run.rect.w * 0.5
+    let run_cy = g_run.rect.y + g_run.rect.h * 0.5
+    assert t.route_input(stamp1, .PointerDown { x: run_cx, y: run_cy, button: .Left }) is .Delivered { .. }
+    assert t.capture_owner() is .Some(_)
+    assert t.route_input(stamp1, .PointerMove { x: run_cx + 1.0, y: run_cy + 1.0 }) is .Delivered { .. }
+    let .Delivered { outcome: up_out } = t.route_input(stamp1, .PointerUp { x: run_cx, y: run_cy, button: .Left }) else {
+        assert false; fail vein_ui_engine.KeyError.Invalid
+    }
+    assert up_out.action == .Some(7u64) && up_out.capture_released
+    let _ = t.take_action()
+    assert t.route_input(stamp1, .PointerDown { x: run_cx, y: run_cy, button: .Right }) is .Delivered { .. }
+    assert t.route_input(stamp1, .Cancel) is .Delivered { .. }
+    assert t.capture_owner() is .None
+    trace.push(trace_entry(3u64, "input_pointer_dispatch", clock_ns, t.revision(), stamp1.rev, "action=7"))
+
+    // 4. Text editing, wrong-edit-basis negative, grapheme/RTL checks, and IME preedit/cancel/commit
+    assert t.field_route(id("field")).is_none()
+    t.input(.Focus { id: id("field") })
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f0 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 3u64)
+    let .Some(field_pick) = t.control(id("field")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Some(route0) = t.field_route(id("field")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert t.select_field_range(stamp_f0, id("field"), 0u64, 3u64)
+    assert t.paste_text(stamp_f0, "new")
+    assert t.value_of(id("field")) == .Some("new")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f1 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 4u64)
+    // Negative: wrong edit basis (reusing stale route0.text_rev)
+    let stale_edit = ui.FieldChange {
+        operation: .Paste
+        selection: ui.FieldSelection { anchor: 0u64, caret: 3u64 }
+        text: "bad"
+        basis: .Some(route0.text_rev)
+    }
+    let wrong_edit_ok = !t.edit_field(field_pick, stale_edit)
+    assert wrong_edit_ok
+    negs.push(neg_entry("wrong_edit_basis", "edit_field=false", "edit_field=false", wrong_edit_ok))
+
+    assert t.select_field_range(stamp_f1, id("field"), 0u64, 3u64)
+    assert t.selected_text(id("field")) == .Some("new")
+    assert t.cut_selection(stamp_f1, id("field"))
+    assert t.value_of(id("field")) == .Some("")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f2 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 5u64)
+    assert t.undo_field(stamp_f2, id("field"))
+    assert t.value_of(id("field")) == .Some("new")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f3 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 6u64)
+    assert t.redo_field(stamp_f3, id("field"))
+    assert t.value_of(id("field")) == .Some("")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f4 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 7u64)
+    assert t.undo_field(stamp_f4, id("field"))
+    assert t.value_of(id("field")) == .Some("new")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f5 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 8u64)
+    assert t.select_field_range(stamp_f5, id("field"), 3u64, 3u64)
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp_f6 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 9u64)
+
+    assert vein_ui_engine.grapheme_count("e\u{0301}😀") == 2u64
+    assert vein_ui_engine.utf16_offset("😀a", 4u64) == 2u32
+    assert vein_ui_engine.contains_rtl("שלום") && !vein_ui_engine.contains_rtl("abc")
+
+    let rev_before_preedit = t.revision()
+    assert t.apply_preedit(stamp_f6, "nihao", 0u32, 5u32) is .Delivered { .. }
+    assert t.is_composing() && t.preedit_text() == "nihao"
+    assert t.value_of(id("field")) == .Some("new") && t.revision() == rev_before_preedit
+    // Step frame once to verify IME candidate rect & paint coherence during active composition
+    clock_ns += PIN_CLOCK_STEP_NS
+    let _ = t.step_at_clock(clock_ns, mut shell, ui.OutlineText {})
+    let stamp2 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 10u64, clock_ns)
+    assert t.check_text_coherence(id("field")) is .Ok(_)
+    // Escape cancels preedit first
+    assert t.route_text_key(stamp2, .Escape, ui.Mods {}) is .Delivered { .. }
+    assert !t.is_composing() && t.value_of(id("field")) == .Some("new")
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp2b = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 11u64)
+    assert t.apply_preedit(stamp2b, "nihao", 0u32, 5u32) is .Delivered { .. }
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp2c = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 12u64)
+    assert t.apply_commit(stamp2c, "你好", true) is .Delivered { .. }
+    assert t.value_of(id("field")) == .Some("new你好")
+    trace.push(trace_entry(4u64, "text_edit_and_ime", clock_ns, t.revision(), stamp2c.rev, "committed_ime"))
+
+    // 5. Commit extra button, confirm frame, then remove it to test stale ID + dropped present
+    clock_ns += PIN_CLOCK_STEP_NS
+    t.input(.Tick { now_ns: clock_ns })
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "new你好", true, false, true), mut shell, ui.OutlineText {})?
+    let stamp3 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 13u64, clock_ns)
+    let .Some(saved_run_pick) = t.control(id("run")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert t.request_focus(stamp3, id("run")) is .Focused { .. }
+
+    // Negative: wrong frame stamp (stamp1) rejected across geometry, input, text, and semantics
+    let wrong_frame_geom = t.presented_geometry_at(stamp1, id("title")) == .Err(.Stale)
+    let wrong_frame_input = t.route_input(stamp1, .Key { key: .Tab }) == .Rejected { reason: .StaleEpoch }
+    let wrong_frame_sem = t.invoke_semantic_action(stamp1, id("run"), .None, .Press) == .Err(.Stale)
+    let wrong_frame_ime = t.apply_preedit(stamp1, "x", 0u32, 1u32) == .Rejected { reason: .StaleEpoch }
+    assert wrong_frame_geom && wrong_frame_input && wrong_frame_sem && wrong_frame_ime
+    negs.push(neg_entry("wrong_frame_stamp", "Stale/StaleEpoch", "Stale/StaleEpoch", wrong_frame_geom && wrong_frame_input && wrong_frame_sem && wrong_frame_ime))
+
+    // Dropped frame test before confirming modal
+    clock_ns += PIN_CLOCK_STEP_NS
+    t.input(.Tick { now_ns: clock_ns })
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "new你好", true, false, false), mut shell, ui.OutlineText {})?
+    let .Some(prep_drop) = t.prepared_stamp() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    assert t.submit_present(ui.authority.Submission { stamp: prep_drop, device_gen: 1u64, fence: 14u64 })
+    assert t.confirm_with_receipt(make_frame_receipt(prep_drop, 1u64, 1u64, 14u64, .Dropped))
+    assert t.presented_stamp() == stamp3
+    negs.push(neg_entry("dropped_present", "preserves_stamp_3", "preserves_stamp_3", t.presented_stamp() == stamp3))
+
+    // Remove extra button & open modal portal
+    clock_ns += PIN_CLOCK_STEP_NS
+    t.input(.Tick { now_ns: clock_ns })
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "new你好", true, true, false), mut shell, ui.OutlineText {})?
+    let stamp4 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 15u64, clock_ns)
+    trace.push(trace_entry(5u64, "modal_open", clock_ns, t.revision(), stamp4.rev, "modal_trapped"))
+
+    // Negative: stale ID after node removal ("extra")
+    let stale_id_geom = t.presented_geometry(id("extra")) == .Err(.Stale)
+    let stale_id_sem = t.semantic_node(id("extra")) is .Err(.Stale)
+    assert stale_id_geom && stale_id_sem
+    negs.push(neg_entry("stale_id", "GeometryError.Stale/SemanticError.Stale", "Stale", stale_id_geom && stale_id_sem))
+
+    // 6. Focus/Modal barrier + occlusion negative + semantic actions + Escape restore
+    let barrier = t.modal_barrier()
+    assert barrier.active && barrier.trapped
+    let order = t.focus_order()
+    assert order.len() == 2u64 && order[0u64] == modal_id("modal_ok") && order[1u64] == modal_id("modal_cancel")
+    let occluded_focus = t.validate_focus_target(id("run")) == .Err(.Occluded)
+    let occluded_input = t.route_input(stamp4, .PointerDown { x: run_cx, y: run_cy, button: .Right }) == .Rejected { reason: .Occluded }
+    let occluded_sem = t.invoke_semantic_action(stamp4, id("run"), .None, .Press) == .Err(.Occluded)
+    assert occluded_focus && occluded_input && occluded_sem
+    negs.push(neg_entry("modal_occlusion", "Occluded", "Occluded", occluded_focus && occluded_input && occluded_sem))
+
+    assert t.focus_step(stamp4, false) is .Focused { .. }
+    let .Ok(sem_modal_ok) = t.invoke_semantic_action(stamp4, modal_id("modal_ok"), .None, .Press) else {
+        assert false; fail vein_ui_engine.KeyError.Invalid
+    }
+    assert sem_modal_ok.action == .Some(88u64)
+
+    // Dismiss modal via Escape and verify semantic diff + focus restore
+    assert t.dismiss_modal_escape(stamp4) is .Delivered { .. }
+    assert t.take_action() == .Some(99u64)
+    clock_ns += PIN_CLOCK_STEP_NS
+    t.input(.Tick { now_ns: clock_ns })
+    t.commit_nodes(t.revision(), contract_declarations(lease1.slot, "new你好", true, false, false), mut shell, ui.OutlineText {})?
+    let stamp5 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 16u64, clock_ns)
+    assert t.restore_focus_checked(stamp5, saved_run_pick) is .Focused { .. }
+    let .Ok(sem_snap5) = t.semantic_snapshot() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let diff = vein_ui_engine.semantic_diff(sem_snap1, sem_snap5)
+    assert !diff.is_empty()
+    trace.push(trace_entry(6u64, "modal_dismiss_restore", clock_ns, t.revision(), stamp5.rev, "restored_focus"))
+
+    // Negative: semantic foreign window & replaced owner generation
+    let foreign_pick = ui.authority.Pick {
+        target: ui.authority.Target {
+            window: t.window_id() + 999u64
+            ..saved_run_pick.target
+        }
+        stamp: stamp5
+    }
+    let foreign_ok = t.invoke_semantic_pick(foreign_pick, .Activate) == .Err(.ForeignWindow)
+        && t.restore_focus_checked(stamp5, foreign_pick) == .Rejected { reason: .ForeignWindow }
+    assert foreign_ok
+    negs.push(neg_entry("foreign_window", "ForeignWindow", "ForeignWindow", foreign_ok))
+
+    // 7. Frame pacing: flush focus-change paint, then settled idle ticks must disarm & submit 0 frames
+    clock_ns += PIN_CLOCK_STEP_NS
+    let stamp6 = step_and_confirm_if_needed(mut t, clock_ns, mut shell, ui.OutlineText {}, 1u64, 1u64, 17u64)
+    clock_ns += PIN_CLOCK_STEP_NS
+    let idle_step = t.step_at_clock(clock_ns, mut shell, ui.OutlineText {})
+    assert idle_step.is_idle() && !idle_step.submitted && idle_step.schedule_after.should_disarm()
+    assert idle_step.schedule_after.decision == .Idle
+    trace.push(trace_entry(7u64, "pacing_idle", clock_ns, t.revision(), stamp6.rev, "disarmed_idle"))
+
+    // 8. Resource replacement + stale resource handle negative + SurfaceLifecycle recovery
+    let .Ok(lease2) = pool.replace(lease1, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let stale_res_ok = (pool.validate_lease(lease1) is .Err(.StaleHandle))
+        && (pool.submit_frame(stamp6, 18u64, [lease1]) is .Err(.StaleHandle))
+        && (pool.retire(lease1) is .Err(.StaleHandle))
+    assert stale_res_ok
+    negs.push(neg_entry("stale_resource_handle", "RecoveryError.StaleHandle", "RecoveryError.StaleHandle", stale_res_ok))
+    assert pool.reclaim_one() == .Some(lease1)
+    assert pool.reclaim_one().is_none()
+
+    lifecycle.begin_resize()
+    assert lifecycle.can_present() is .Err(.BlockedOnResize)
+    assert lifecycle.complete_resize(2u64) is .Ok(())
+    lifecycle.mark_device_lost(.DeviceLost)
+    assert lifecycle.can_present() is .Err(.DeviceLost)
+    let released = pool.invalidate_for_recovery(2u64, 2u64, true)
+    assert released.len() == 1u64 && released[0u64] == lease2
+    assert lifecycle.recover_device(2u64, 2u64, 2u64) is .Ok(())
+    t.prepare_surface_recovery()
+    assert t.value_of(id("field")) == .Some("new你好")
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) == .Ok(.Metal)
+    trace.push(trace_entry(8u64, "resource_recovery", clock_ns, t.revision(), stamp6.rev, "recovered_gen_2"))
+
+    // Build deterministic JSON outputs
+    let trace_json: str = "["
+    for i in 0u64..trace.len() {
+        if i > 0u64 { trace_json.push(",") }
+        trace_json.push(trace[i])
+    }
+    trace_json.push("]")
+
+    let negs_json: str = "["
+    for i in 0u64..negs.len() {
+        if i > 0u64 { negs_json.push(",") }
+        negs_json.push(negs[i])
+    }
+    negs_json.push("]")
+
+    let semantic_json = serialize_semantic_snapshot(sem_snap1)
+    let stats = pool.stats()
+    let geom_list = "["
+    geom_list.push(serialize_geometry_entry("panel", g_panel))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("title", g_title))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("asset", g_asset))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("run", g_run))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("field", g_field))
+    geom_list.push(",")
+    geom_list.push(serialize_geometry_entry("swatch", g_swatch))
+    geom_list.push("]")
+
+    let geometry_resource_json = "{\"viewport\":{\"w\":${PIN_VIEWPORT_W},\"h\":${PIN_VIEWPORT_H},\"dpr\":$PIN_DPR},\"geometry\":$geom_list,\"resources\":{\"device_gen\":${pool.device_gen()},\"layer_gen\":${pool.layer_gen()},\"surface_epoch\":${pool.surface_epoch()},\"allocated_total\":${stats.allocated_total},\"active_count\":${stats.active_count},\"retired_pending_count\":${stats.retired_pending_count},\"reclaimed_total\":${stats.reclaimed_total},\"completed_flights\":${stats.completed_flights},\"rejected_stale\":${stats.rejected_stale},\"live_bytes_estimate\":${stats.live_bytes_estimate},\"surface_device_loss_count\":${lifecycle.device_loss_count},\"surface_recovery_count\":${lifecycle.recovery_count}}}"
+
+    let pin_json = "{\"seed\":$PIN_SEED,\"clock_ns\":$PIN_CLOCK_NS,\"clock_step_ns\":$PIN_CLOCK_STEP_NS,\"font\":${json_str(PIN_FONT)},\"dpr\":$PIN_DPR,\"viewport\":{\"w\":160,\"h\":120}}"
+    let lanes_json = "{\"pure_replay\":\"PASS\",\"cpu_oracle\":\"DELEGATED_TO_HARNESS\",\"offscreen_gpu\":\"SEPARATE_LANE\",\"physical_hardware\":\"BLOCKED_OR_NOT_CLAIMED\"}"
+    let bundle_json = "{\"schema\":2,\"pin\":$pin_json,\"evidence_lanes\":$lanes_json,\"trace\":$trace_json,\"geometry_resource_snapshot\":$geometry_resource_json,\"semantic_snapshot\":$semantic_json,\"negative_controls\":$negs_json}"
+
+    ContractReplayReport {
+        bundle_json
+        trace_json
+        semantic_json
+        geometry_resource_json
+        negative_controls_json: negs_json
+    }
+}
