@@ -24,7 +24,7 @@ Applied on top of the 5 portable base patches via `scripts/stage-mac-receipts.sh
   - `UiMacReceiptIdentity` / `ui.MacReceiptIdentity` (24 bytes, align 8): `(host_handle, device_gen, layer_gen)`.
   - `ui.MacReceiptHost`: `identity`, `arm`, `poll`, and FFI symbol `blood_mac_receipt_test_inject`.
 - **`pkg/ui/mac/metal_mac.m`**:
-  - `UiReceiptMailbox`: ARC-retained Objective-C object guarded by `os_unfair_lock`, holding a bounded FIFO ring buffer (`UI_RECEIPT_MAILBOX_CAP = 64`), bounded in-flight table (`UI_RECEIPT_INFLIGHT_CAP = 16`), `invalidated` tombstone, and monotonic `device_gen` / `layer_gen`.
+  - `UiReceiptMailbox`: ARC-retained Objective-C object guarded by `os_unfair_lock`, holding a bounded FIFO ring buffer (`UI_RECEIPT_MAILBOX_CAP = 64`), bounded in-flight table (`UI_RECEIPT_INFLIGHT_CAP = 32`), `invalidated` tombstone, and monotonic `device_gen` / `layer_gen`.
   - Handler safety: `[drawable addPresentedHandler:]` is registered **before** `[drawable present]` / `[cb presentDrawable:drawable]` / `[cb commit]`, and **only** when `!use_offscreen && !m->overlay_layer && !ov_drawable && drawable != nil`. The block captures **only** the ARC-retained `UiReceiptMailbox *` and stack copies of the 6-tuple IDs — never raw `UiMetal *`.
   - Status normalization:
     - `d.presentedTime > 0.0` (and finite, fitting non-zero `uint64_t` nanoseconds) -> `UI_MAC_RECEIPT_DISPLAYED`.
@@ -50,7 +50,7 @@ Applied on top of the 5 portable base patches via `scripts/stage-mac-receipts.sh
 
 - **Multi-layer / offscreen frames emit `.Unknown`**: When an overlay `CAMetalLayer` (`overlay_layer` / `ov_drawable`) or offscreen render target is active, `metal_mac.m` reports `UI_MAC_RECEIPT_UNKNOWN` (`NON_ATOMIC`) and does **not** claim `.Displayed`.
 - **Initial unmapped window frame on macOS**: On macOS WindowServer, the very first frame submitted while `NSWindow.occlusionState` has not yet reached `NSWindowOcclusionStateVisible` completes `addPresentedHandler:` with `presentedTime == 0.0`, which correctly reports `.Dropped` and does not promote `PresentedSnapshot` until WindowServer marks the window visible.
-- **Bounded FIFO queue**: `UiReceiptMailbox` caps buffered receipts at 64 entries and in-flight slots at 16, evicting oldest entries under overload rather than allocating unboundedly in callback context.
+- **Bounded FIFO queue**: `UiReceiptMailbox` caps buffered receipts at 64 entries and in-flight slots at 32, evicting oldest entries under overload rather than allocating unboundedly in callback context.
 
 ## Verification
 
