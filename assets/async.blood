@@ -8,7 +8,7 @@ priv struct Ticket { serial: u64, stamp: Stamp }
 
 /// Owned encoded bytes never borrow an app or native handle.
 @derive(Copy)
-priv enum Source { Static(Format), Gif(u64) }
+priv enum Source { Static(Format), Gif(u64), Motion(MotionMoment) }
 pub struct Job { priv ticket: Ticket, priv source: Source, priv bytes: Vec<u8> }
 /// Only the preparer can produce a completion, including failure.
 pub struct Completion { priv ticket: Ticket, priv pixels: Result<FrameSample, Failure> }
@@ -22,6 +22,7 @@ pub struct Handoff {
     priv state: PrepState = .Idle
     priv superseded: u64 = 0u64
     priv dropped: u64 = 0u64
+    priv latest_motion: Option<MotionKey> = .None
 }
 
 pub fn Handoff.new() -> Handoff { Handoff {} }
@@ -39,6 +40,17 @@ pub fn Handoff.request_gif(mut h: Handoff, stamp: Stamp, data: [u8], elapsed_ns:
     h.enqueue(stamp, .Gif(elapsed_ns), data)?
 }
 
+/// The normalized pose carries no source XML or dynamic allocation. A same-pose
+/// request with the same owner/source/device/extent is not rasterized again;
+/// scheduling uses the caller's freshly evaluated moment.next_ns regardless.
+pub fn Handoff.request_motion(mut h: Handoff, stamp: Stamp, moment: MotionMoment) -> bool fails { Failure } {
+    let key = MotionKey { stamp, pose: moment.pose }
+    if h.latest_motion == .Some(key) && (h.state == .Prepared || h.state == .Requested) { return false }
+    h.enqueue(stamp, .Motion(moment), b"")?
+    h.latest_motion = .Some(key)
+    true
+}
+
 priv fn Handoff.enqueue(mut h: Handoff, stamp: Stamp, source: Source, data: [u8]) fails { Failure } {
     if stamp.owner == 0u64 || stamp.source_gen == 0u64 || stamp.device_gen == 0u64 {
         h.cancel()
@@ -52,6 +64,7 @@ priv fn Handoff.enqueue(mut h: Handoff, stamp: Stamp, source: Source, data: [u8]
     }
     let serial = std.sync.next_unique_id()
     if serial == 0u64 { h.cancel(); h.state = .Rejected(.Budget); fail Failure.Budget }
+    h.latest_motion = .None
     // Drop old pending bytes before allocating/copying the replacement.
     if h.pending.len() != 0u64 {
         h.pending.clear()
@@ -69,6 +82,7 @@ pub fn Handoff.cancel(mut h: Handoff) {
     if h.pending.len() != 0u64 { h.superseded = h.superseded.saturating_add(1u64) }
     h.pending.clear()
     h.latest = .None
+    h.latest_motion = .None
     h.state = .Cancelled
 }
 
@@ -92,6 +106,7 @@ pub fn prepare_job(move job: Job) -> Completion {
                 FrameSample { pixels: px, start_ns: 0u64, next_ns: .None }
             }
             .Gif(elapsed_ns) => sample_gif(bytes.view_of(), ticket.stamp.w, ticket.stamp.h, elapsed_ns)?
+            .Motion(moment) => FrameSample { pixels: raster_motion(moment.pose, ticket.stamp.w, ticket.stamp.h)?, start_ns: moment.elapsed_ns, next_ns: moment.next_ns }
         }
     }
     Completion { ticket, pixels: move pixels }

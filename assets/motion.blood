@@ -1,0 +1,191 @@
+namespace vein_assets
+
+// Strict, rectangle-only SVG motion: author XML once; thereafter typed tracks
+// and Blood's rectangle/path raster primitive. No XML, DOM or code at sample time.
+@derive(Copy, Eq)
+pub enum MotionProperty { Opacity, Red, Green, Blue, TranslateX, TranslateY, Scale, Rotate }
+@derive(Copy, Eq)
+pub enum MotionInterpolation { Linear, Discrete }
+@derive(Copy, Eq)
+pub enum MotionFill { Freeze, Remove }
+@derive(Copy)
+pub struct MotionKeyframe { at_ns: u64, value: i64 }
+pub struct MotionTrack { target: u64, property: MotionProperty, interpolation: MotionInterpolation, keys: Vec<MotionKeyframe> }
+
+@derive(Copy, Eq)
+pub struct MotionPose {
+    priv w: u64, priv h: u64,
+    priv x: u64, priv y: u64, priv rw: u64, priv rh: u64,
+    priv red: i64, priv green: i64, priv blue: i64,
+    priv opacity: i64 = 1000i64,
+    priv tx: i64 = 0i64, priv ty: i64 = 0i64,
+    priv scale: i64 = 1000i64, priv rotation: i64 = 0i64,
+}
+@derive(Copy, Eq)
+priv struct MotionKey { stamp: Stamp, pose: MotionPose }
+@derive(Copy)
+pub struct MotionMoment { pose: MotionPose, elapsed_ns: u64, next_ns: Option<u64> }
+pub struct MotionIcon { priv base: MotionPose, priv tracks: Vec<MotionTrack>, priv duration: u64, priv repeats: u64, priv fill: MotionFill }
+
+priv fn motion_digit(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { return (b-48u8).to_i64() }
+    if b >= 65u8 && b <= 70u8 { return (b-65u8).to_i64()+10i64 }
+    (b-97u8).to_i64()+10i64
+}
+priv fn motion_color(data: [u8], i: u64) -> i64 { (motion_digit(data[i])*16i64 + motion_digit(data[i+1u64]))*1000i64 }
+
+priv fn motion_base(data: [u8]) -> (MotionPose, u64) fails { Failure } {
+    if data.len() > LIMIT { fail Failure.Budget }
+    let scanner = xml.Scanner.new()
+    scanner.push(data)
+    scanner.finish()
+    let root = false
+    let closed = false
+    let rect = false
+    let target = 0u64
+    let p = MotionPose { w: 0u64, h: 0u64, x: 0u64, y: 0u64, rw: 0u64, rh: 0u64, red: 0i64, green: 0i64, blue: 0i64 }
+    loop {
+        let step = try { scanner.next()? } catch { _ => fail Failure.Malformed }
+        match step {
+            .Eof => break
+            .NeedMore => fail Failure.Malformed
+            .Token { token: t } => {
+                let buf = scanner.buffer()
+                let name = t.qualified(buf)
+                match t.kind {
+                    .Text => { for b in t.content(buf) { if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 { fail Failure.Unsupported } } }
+                    .StartTag => {
+                        if root || closed || !name.eq(b"svg") { fail Failure.Unsupported }
+                        root = true
+                        let attrs = t.attrs(buf)
+                        let width = false; let height = false; let xmlns = false
+                        while attrs.next(buf) is .Some(a) {
+                            let key = a.qualified(buf)
+                            if key.eq(b"width") && !width { width = true }
+                            else if key.eq(b"height") && !height { height = true }
+                            else if key.eq(b"xmlns") && !xmlns && a.raw_value(buf).eq(b"http://www.w3.org/2000/svg") { xmlns = true }
+                            else { fail Failure.Unsupported }
+                        }
+                        p.w = attribute_dim(t, buf, "width")?; p.h = attribute_dim(t, buf, "height")?
+                    }
+                    .EndTag => { if !root || closed || !name.eq(b"svg") { fail Failure.Malformed }; closed = true }
+                    .EmptyTag => {
+                        if !root || closed || rect || !name.eq(b"rect") { fail Failure.Unsupported }
+                        rect = true
+                        let attrs = t.attrs(buf)
+                        let seen = 0u64
+                        while attrs.next(buf) is .Some(a) {
+                            let key = a.qualified(buf)
+                            let bit = if key.eq(b"x") { 1u64 } else if key.eq(b"y") { 2u64 } else if key.eq(b"width") { 4u64 } else if key.eq(b"height") { 8u64 } else if key.eq(b"fill") { 16u64 } else if key.eq(b"id") { 32u64 } else { fail Failure.Unsupported }
+                            if (seen & bit) != 0u64 { fail Failure.Malformed }
+                            seen = seen | bit
+                            if bit == 16u64 {
+                                let raw = a.raw_value(buf)
+                                if !plain_color(raw) { fail Failure.Unsupported }
+                                p.red = motion_color(raw, 1u64); p.green = motion_color(raw, 3u64); p.blue = motion_color(raw, 5u64)
+                            }
+                        }
+                        if seen != 63u64 { fail Failure.Malformed }
+                        target = attribute_dim(t, buf, "id")?
+                        p.x = attribute_dim(t, buf, "x")?; p.y = attribute_dim(t, buf, "y")?
+                        p.rw = attribute_dim(t, buf, "width")?; p.rh = attribute_dim(t, buf, "height")?
+                    }
+                    _ => fail Failure.Unsupported
+                }
+            }
+        }
+    }
+    if !root || !closed || !rect || target == 0u64 || p.w == 0u64 || p.h == 0u64 || p.rw == 0u64 || p.rh == 0u64 || p.x+p.rw > p.w || p.y+p.rh > p.h { fail Failure.Malformed }
+    (p, target)
+}
+
+priv fn motion_value_ok(property: MotionProperty, v: i64) -> bool {
+    match property {
+        .Opacity => v >= 0i64 && v <= 1000i64,
+        .Red | .Green | .Blue => v >= 0i64 && v <= 255000i64,
+        .TranslateX | .TranslateY => v >= -256000i64 && v <= 256000i64,
+        .Scale => v >= 0i64 && v <= 4000i64,
+        .Rotate => v >= -360000i64 && v <= 360000i64,
+    }
+}
+
+/// repeat count includes the first cycle; zero means infinite. Values are
+/// thousandths of units (degrees, SVG user units, sRGB byte channels, opacity,
+/// uniform scale). All tracks share a duration; each targets the sole rect ID.
+pub fn normalize_motion(data: [u8], move tracks: Vec<MotionTrack>, duration: u64, repeats: u64, fill: MotionFill) -> MotionIcon fails { Failure } {
+    if duration < 16_000_000u64 || duration > 60_000_000_000u64 || repeats > 1024u64 || tracks.len() > 8u64 { fail Failure.Budget }
+    if tracks.len() == 0u64 { fail Failure.Malformed }
+    let (base, target) = motion_base(data)?
+    for i in 0u64..tracks.len() {
+        let track = tracks[i]
+        if track.target != target { fail Failure.Malformed }
+        for j in 0u64..i { if tracks[j].property == track.property { fail Failure.Malformed } }
+        if track.keys.len() > 8u64 { fail Failure.Budget }
+        if track.keys.len() < 2u64 || track.keys[0u64].at_ns != 0u64 || track.keys[track.keys.len()-1u64].at_ns != duration { fail Failure.Malformed }
+        for k in 0u64..track.keys.len() {
+            let key = track.keys[k]
+            if k > 0u64 {
+                let prev = track.keys[k-1u64].at_ns
+                if key.at_ns <= prev { fail Failure.Malformed }
+                if key.at_ns-prev < 16_000_000u64 { fail Failure.Budget }
+            }
+            if !motion_value_ok(track.property, key.value) { fail Failure.Unsupported }
+        }
+    }
+    MotionIcon { base, tracks: move tracks, duration, repeats, fill }
+}
+
+priv fn MotionPose.apply(mut p: MotionPose, property: MotionProperty, value: i64) {
+    match property {
+        .Opacity => { p.opacity = value }
+        .Red => { p.red = value }
+        .Green => { p.green = value }
+        .Blue => { p.blue = value }
+        .TranslateX => { p.tx = value }
+        .TranslateY => { p.ty = value }
+        .Scale => { p.scale = value }
+        .Rotate => { p.rotation = value }
+    }
+}
+
+pub fn MotionIcon.sample(icon: MotionIcon, elapsed: u64) -> MotionMoment {
+    let pose = icon.base
+    let ended = icon.repeats != 0u64 && elapsed >= icon.duration * icon.repeats
+    if ended && icon.fill == .Remove { return MotionMoment { pose, elapsed_ns: elapsed, next_ns: .None } }
+    let t = if ended { icon.duration } else { elapsed % icon.duration }
+    let until = icon.duration - t
+    for track in icon.tracks {
+        let value = track.keys[track.keys.len()-1u64].value
+        for k in 1u64..track.keys.len() {
+            let b = track.keys[k]
+            if t < b.at_ns {
+                let a = track.keys[k-1u64]
+                value = a.value
+                let delta = b.at_ns - t
+                if delta < until { until = delta }
+                if track.interpolation == .Linear && a.value != b.value {
+                    value += (b.value-a.value)*(t-a.at_ns).to_i64()/(b.at_ns-a.at_ns).to_i64()
+                    if until > 16_000_000u64 { until = 16_000_000u64 }
+                }
+                break
+            }
+        }
+        pose.apply(track.property, value)
+    }
+    MotionMoment { pose, elapsed_ns: elapsed, next_ns: if ended || elapsed == std.u64.MAX { .None } else { .Some(elapsed.saturating_add(until)) } }
+}
+
+/// Direct typed Blood SVG rectangle fill. Four edges, one path, one bounded
+/// canvas and raster scratch. No unrestricted parsing/raster cost per frame.
+pub fn raster_motion(p: MotionPose, w: u64, h: u64) -> image.Image fails { Failure } {
+    if w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    let canvas = try { svg.canvas_try_new(w,h)? } catch { _ => fail Failure.Budget }
+    let sc = svg.raster_scratch_new(w,h)
+    let path = svg.path_buf_new(8u64)
+    svg.build_rect_path(mut path,p.x.to_f64(),p.y.to_f64(),p.rw.to_f64(),p.rh.to_f64(),0.0,0.0)
+    let transform = svg.tf_mul(svg.tf_scale(w.to_f64()/p.w.to_f64(), h.to_f64()/p.h.to_f64()), svg.tf_mul(svg.tf_translate(p.tx.to_f64()/1000.0, p.ty.to_f64()/1000.0), svg.tf_mul(svg.tf_rotate_deg(p.rotation.to_f64()/1000.0), svg.tf_scale(p.scale.to_f64()/1000.0,p.scale.to_f64()/1000.0))))
+    let color = svg.rgba(((p.red+500i64)/1000i64).to_u8(),((p.green+500i64)/1000i64).to_u8(),((p.blue+500i64)/1000i64).to_u8(),255u8)
+    svg.raster_fill_solid(mut canvas,path,transform,.NonZero,svg.pack_premul(color,p.opacity.to_f64()/1000.0),mut sc)
+    let surface = svg.canvas_into_surface(move canvas)
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move surface.pixels }
+}
