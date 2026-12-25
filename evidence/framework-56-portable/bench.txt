@@ -1,0 +1,2 @@
+records=100000 viewport=900x640 list_viewport=280x160 overscan=40 seed=0 peak_rows=13 peak_hits=15 peak_quads=55 peak_runs=37 sampled_rows=12 fake_presentations=27 elapsed_ns=7101292 cumulative_allocated_bytes=51581252 allocations=1606
+process_peak_rss_bytes=31670272 exit=0

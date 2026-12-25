@@ -1,0 +1,1 @@
+ok: built vein_framework_exam.main -> <build>/framework-exam
