@@ -1,0 +1,164 @@
+namespace vein_apng_assets
+
+test "APNG displays IDAT animation frame, then OVER, with exact fractional boundary" {
+    let bytes = apng()
+    let a = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,333_333_333u64)?
+    assert a.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert a.next_ns == .Some(333_333_334u64)
+    let b = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,333_333_334u64)?
+    assert b.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,127u8,0u8,128u8,255u8,0u8,255u8,0u8,255u8])
+    assert b.next_ns == .Some(343_333_334u64)
+}
+
+test "PREVIOUS restores pre-frame canvas, SOURCE clears alpha, BACKGROUND clears rectangle; loop resets" {
+    let bytes = apng()
+    let a = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,343_333_334u64)?
+    assert a.pixels.pixels.view_of().eq([0u8,255u8,0u8,255u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8])
+    assert a.next_ns == .Some(676_666_667u64)
+    let b = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,676_666_667u64)?
+    assert b.pixels.pixels.view_of().eq([0u8,0u8,0u8,0u8,0u8,255u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    let c = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,1_010_000_000u64)?
+    assert c.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,255u8,0u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert c.start_ns == 1_010_000_000u64 && c.next_ns == .Some(1_343_333_334u64)
+    let d = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,2_020_000_000u64)?
+    assert d.pixels.pixels.view_of().eq(b.pixels.pixels.view_of()) && d.next_ns is .None
+    let forever = infinite()
+    let e = vein_assets.sample_apng(forever.view_of(),3u64,1u64,10_100_333_333_334u64)?
+    assert e.pixels.pixels[4u64..8u64].eq([127u8,0u8,128u8,255u8])
+    assert e.next_ns == .Some(10_100_343_333_334u64)
+}
+
+test "ordinary default image excluded from animation, partially transparent first frame retains alpha" {
+    let bytes = excluded()
+    let a = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,0u64)?
+    assert a.pixels.pixels.view_of().eq([0u8,0u8,0u8,0u8,0u8,0u8,255u8,128u8,0u8,0u8,0u8,0u8])
+    assert a.next_ns == .Some(100_000_000u64)
+    let b = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,100_000_000u64)?
+    assert b.next_ns is .None && b.pixels.pixels.view_of().eq(a.pixels.pixels.view_of())
+}
+
+test "structural order, frame count, rectangle and CRC are enforced before publication" {
+    let order = bad_order()
+    let count = bad_count()
+    let rect = bad_rect()
+    let many = too_many()
+    let corrupt = apng()
+    corrupt[44u64] = 1u8
+    for bytes in [order.view_of(),count.view_of(),rect.view_of(),corrupt.view_of()] {
+        assert try { let _ = vein_assets.sample_apng(bytes,3u64,1u64,0u64)?; false } catch { vein_assets.Failure.Malformed => true, _ => false }
+    }
+    assert try { let _ = vein_assets.sample_apng(many.view_of(),3u64,1u64,0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert try { let _ = vein_assets.sample_apng(order.view_of(),257u64,1u64,0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+}
+
+test "same async handoff coalesces and rejects corrupt later compressed frame, cancellation and stale owner" {
+    let h = vein_assets.Handoff.new()
+    let live = stamp()
+    let bytes = bad_data()
+    h.request_apng(live,bytes.view_of(),0u64)?
+    let .Some(first) = h.take() else { assert false; return }
+    h.request_apng(live,bytes.view_of(),333_333_334u64)?
+    h.request_apng(live,bytes.view_of(),676_666_667u64)?
+    assert h.pending_count() == 1u64 && h.take() is .None
+    assert h.finish_sample(live,vein_assets.prepare_job(move first)) is .None
+    let .Some(last) = h.take() else { assert false; return }
+    assert h.finish_sample(live,vein_assets.prepare_job(move last)) is .None
+    assert h.state() == .Rejected(.Malformed) && !h.busy()
+    let good = apng()
+    h.request_apng(live,good.view_of(),0u64)?
+    let .Some(stale) = h.take() else { assert false; return }
+    let changed = live
+    changed.device_gen = 2u64
+    assert h.finish_sample(changed,vein_assets.prepare_job(move stale)) is .None
+    h.request_apng(changed,good.view_of(),0u64)?
+    let .Some(cancelled) = h.take() else { assert false; return }
+    h.cancel()
+    assert h.finish_sample(changed,vein_assets.prepare_job(move cancelled)) is .None
+    assert h.state() == .Cancelled && !h.busy()
+}
+
+test "split IDAT/fdAT streams, zero numerator policy and bounded total duration/chunks" {
+    let bytes = split_zero()
+    let a = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,0u64)?
+    assert a.next_ns == .Some(20_000_000u64)
+    let b = vein_assets.sample_apng(bytes.view_of(),3u64,1u64,20_000_000u64)?
+    assert b.pixels.pixels.view_of().eq([255u8,0u8,0u8,255u8,0u8,255u8,0u8,255u8,0u8,0u8,0u8,0u8])
+    assert b.next_ns == .Some(162_857_143u64)
+    let long = long_delay()
+    let chunks = too_many_chunks()
+    assert try { let _ = vein_assets.sample_apng(long.view_of(),3u64,1u64,0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+    assert try { let _ = vein_assets.sample_apng(chunks.view_of(),3u64,1u64,0u64)?; false } catch { vein_assets.Failure.Budget => true, _ => false }
+}
+
+test "retained scene accepts current APNG samples, distinct logical submissions and exact synthetic lease completion" {
+    let scene = ui.Scene.open<bool>(16u64,96.0,32.0)
+    defer scene.close()
+    scene.auto_confirm = false
+    let sh = ui.Window.headless(.Dark)
+    let model = Model {}
+    let _ = scene.step(model,mut sh,ui.OutlineText {})
+    let key = ui.key("root").child("asset")
+    let .Some(rect) = scene.rect_of(key) else { assert false; return }
+    let .Some(initial) = scene.prepared_stamp() else { assert false; return }
+    let baseline = ui.authority.Submission { stamp: initial, device_gen: 1u64, fence: 1u64 }
+    assert scene.submit_present(baseline) && scene.confirm_present(baseline,.Displayed)
+    let h = vein_assets.Handoff.new()
+    let clock = vein_assets.AnimationClock.new(0u64)
+    let data = apng()
+    let live = stamp()
+    let deadline = Option<u64>.None
+    for i in 0u64..2u64 {
+        let t = i*333_333_334u64
+        scene.input(mut model,.Tick { now_ns: t })
+        let .Some(at) = clock.sample_at(t) else { assert false; return }
+        h.request_apng(live,data.view_of(),at)?
+        assert !scene.wants_frame_now()
+        let .Some(job) = h.take() else { assert false; return }
+        let .Some(frame) = h.finish_sample(live,vein_assets.prepare_job(move job)) else { assert false; return }
+        assert frame.pixels.pixels[4u64..8u64].eq(if i == 0u64 { [255u8,0u8,0u8,255u8] } else { [127u8,0u8,128u8,255u8] })
+        deadline = frame.next_ns
+        let slot = ui.ExternalSlot { raw: (i+1u64).to_u32() }
+        let .Some(tex) = sh.core.gpu.bind_external(slot) else { assert false; return }
+        model.image = ui.ImageId.external(slot)
+        scene.invalidate()
+        let _ = scene.step(model,mut sh,ui.OutlineText {})
+        assert scene.rect_of(key) == .Some(rect) && sh.core.fb.images.len() == 1u64
+        let .Some(prepared) = scene.prepared_stamp() else { assert false; return }
+        let receipt = ui.authority.Submission { stamp: prepared, device_gen: 1u64, fence: i+2u64 }
+        let .Some(gpu) = sh.core.begin_frame() else { assert false; return }
+        assert scene.submit_present(receipt)
+        assert sh.core.gpu.retire_external(tex) && sh.core.gpu.reclaim_external() is .None
+        let foreign = ui.engine.RenderQueue.new(1u64)
+        foreign.plan.passes = [.Color,.Present(ui.render_plan.PassId { index: 0u32 })]
+        let wrong = foreign.submit()?
+        assert !sh.core.gpu.complete(wrong) && sh.core.gpu.reclaim_external() is .None
+        assert sh.core.gpu.complete(gpu) && sh.core.gpu.reclaim_external() == .Some(tex)
+        assert !scene.confirm_present(baseline,.Displayed)
+        assert scene.confirm_present(receipt,.Displayed)
+        assert !scene.wants_frame_now() && clock.deadline(t,deadline) == deadline
+    }
+    assert clock.policy(340_000_000u64,false,true,false)
+    h.cancel()
+    assert clock.sample_at(500_000_000u64) is .None && clock.deadline(500_000_000u64,deadline) is .None
+    assert clock.policy(500_000_000u64,true,true,true)
+    assert clock.sample_at(800_000_000u64) == .Some(0u64)
+    h.request_apng(live,data.view_of(),0u64)?
+    let .Some(poster) = h.take() else { assert false; return }
+    let .Some(frame) = h.finish_sample(live,vein_assets.prepare_job(move poster)) else { assert false; return }
+    assert clock.deadline(800_000_000u64,frame.next_ns) is .None
+    assert clock.restart(800_000_000u64)
+    // Invalid replacement renders stable typed placeholder, not stale image.
+    let bad = bad_data()
+    h.request_apng(live,bad.view_of(),676_666_667u64)?
+    let .Some(job) = h.take() else { assert false; return }
+    assert h.finish_sample(live,vein_assets.prepare_job(move job)) is .None && h.state() == .Rejected(.Malformed)
+    model.image = ui.ImageId.none()
+    scene.invalidate()
+    let _ = scene.step(model,mut sh,ui.OutlineText {})
+    assert sh.core.fb.images.len() == 0u64 && scene.rect_of(key) == .Some(rect)
+    model.mounted = false
+    h.cancel()
+    scene.invalidate()
+    let _ = scene.step(model,mut sh,ui.OutlineText {})
+    assert scene.rect_of(key) is .None && !scene.wants_frame_now() && scene.next_deadline_ns() is .None && !h.busy()
+}

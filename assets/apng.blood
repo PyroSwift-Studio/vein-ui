@@ -1,0 +1,221 @@
+namespace vein_assets
+
+@derive(Copy)
+priv struct ApngFrame {
+    w: u64, h: u64, x: u64, y: u64,
+    num: u64, den: u64, dispose: u8, blend: u8,
+    begin: u64 = 0u64, end: u64 = 0u64, idat: bool = false,
+}
+
+priv struct Apng {
+    w: u64, h: u64, plays: u64,
+    poster: ApngFrame,
+    frames: Vec<ApngFrame>,
+}
+
+priv fn apng_u16(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() * 256u64 + data[at+1u64].to_u64()
+}
+
+/// Strict plain RGB/RGBA8 subset shared with static PNG. Unlike a still
+/// decoder this validates the complete animation container and maps exact
+/// chunk spans to frames; encoded data remains caller-owned.
+priv fn parse_apng(data: [u8]) -> Apng fails { Failure } {
+    if data.len() < 45u64 || !data[0u64..8u64].eq([137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) { fail Failure.Malformed }
+    let w = u32be(data,16u64)
+    let h = u32be(data,20u64)
+    if w == 0u64 || h == 0u64 { fail Failure.Malformed }
+    if w > SIDE || h > SIDE { fail Failure.Budget }
+    let poster = ApngFrame { w, h, x: 0u64, y: 0u64, num: 0u64, den: 1u64, dispose: 0u8, blend: 0u8, idat: true }
+    let frames: Vec<ApngFrame> = []
+    let at = 8u64
+    let count = 0u64
+    let chunks = 0u64
+    let expected = 0u64
+    let plays = 0u64
+    let idat_done = false
+    while at < data.len() {
+        if data.len() - at < 12u64 { fail Failure.Malformed }
+        let n = u32be(data,at)
+        if n > data.len() - at - 12u64 { fail Failure.Malformed }
+        let name = data[at+4u64..at+8u64]
+        let p = at+8u64
+        let crc = p+n
+        if std.hash.crc32_from(0u32,data[at+4u64..crc]).to_u64() != u32be(data,crc) { fail Failure.Malformed }
+        let next = crc+4u64
+        chunks += 1u64
+        if chunks > 256u64 { fail Failure.Budget }
+        if !name.eq(b"IDAT") && poster.begin != 0u64 { idat_done = true }
+        if at == 8u64 {
+            if !name.eq(b"IHDR") || n != 13u64 { fail Failure.Malformed }
+            if data[p+8u64] != 8u8 || (data[p+9u64] != 2u8 && data[p+9u64] != 6u8) || data[p+10u64] != 0u8 || data[p+11u64] != 0u8 || data[p+12u64] != 0u8 { fail Failure.Unsupported }
+        } else if name.eq(b"acTL") {
+            if n != 8u64 || count != 0u64 || poster.begin != 0u64 { fail Failure.Malformed }
+            count = u32be(data,p)
+            plays = u32be(data,p+4u64)
+            if count == 0u64 { fail Failure.Malformed }
+            if count > 64u64 { fail Failure.Budget }
+        } else if name.eq(b"fcTL") {
+            if n != 26u64 || count == 0u64 || frames.len() >= count || u32be(data,p) != expected { fail Failure.Malformed }
+            expected += 1u64
+            if frames.len() != 0u64 && frames[frames.len()-1u64].begin == 0u64 { fail Failure.Malformed }
+            let fw = u32be(data,p+4u64)
+            let fh = u32be(data,p+8u64)
+            let x = u32be(data,p+12u64)
+            let y = u32be(data,p+16u64)
+            if fw == 0u64 || fh == 0u64 || fw+x > w || fh+y > h || data[p+24u64] > 2u8 || data[p+25u64] > 1u8 { fail Failure.Malformed }
+            let idat = poster.begin == 0u64
+            if idat && (frames.len() != 0u64 || fw != w || fh != h || x != 0u64 || y != 0u64) { fail Failure.Malformed }
+            let num = apng_u16(data,p+20u64)
+            let den = apng_u16(data,p+22u64)
+            // Zero numerator means display as quickly as possible. Use the
+            // explicit 20 ms product floor only for that zero duration.
+            frames.push(ApngFrame { w: fw, h: fh, x, y, num: if num == 0u64 { 1u64 } else { num }, den: if num == 0u64 { 50u64 } else if den == 0u64 { 100u64 } else { den }, dispose: data[p+24u64], blend: data[p+25u64], idat })
+        } else if name.eq(b"IDAT") {
+            if count == 0u64 || idat_done { fail Failure.Malformed }
+            if poster.begin == 0u64 { poster.begin = at }
+            poster.end = next
+            if frames.len() != 0u64 {
+                if frames.len() != 1u64 || !frames[0u64].idat { fail Failure.Malformed }
+                frames[0u64].begin = poster.begin
+                frames[0u64].end = next
+            }
+        } else if name.eq(b"fdAT") {
+            if n < 4u64 || poster.begin == 0u64 || frames.len() == 0u64 || u32be(data,p) != expected { fail Failure.Malformed }
+            expected += 1u64
+            let i = frames.len()-1u64
+            if frames[i].idat { fail Failure.Malformed }
+            if frames[i].begin == 0u64 { frames[i].begin = at }
+            frames[i].end = next
+        } else if name.eq(b"IEND") {
+            if n != 0u64 || next != data.len() || poster.begin == 0u64 || frames.len() != count || count == 0u64 || frames[count-1u64].begin == 0u64 { fail Failure.Malformed }
+            return Apng { w, h, plays, poster, frames }
+        } else { fail Failure.Unsupported }
+        at = next
+    }
+    fail Failure.Malformed
+}
+
+priv fn apng_write32(mut out: Vec<u8>, v: u64) {
+    for shift in [24u64,16u64,8u64,0u64] { out.push(((v >> shift) & 255u64).to_u8()) }
+}
+
+priv fn apng_chunk(mut out: Vec<u8>, name: [u8], payload: [u8]) {
+    apng_write32(mut out,payload.len())
+    let start = out.len()
+    out.push_bytes(name)
+    out.push_bytes(payload)
+    let crc = std.hash.crc32_from(0u32,out.view_of()[start..out.len()])
+    apng_write32(mut out,crc.to_u64())
+}
+
+/// Repackage each validated frame's original compressed data as a regular
+/// PNG, preserving original filters/layout. Blood's pinned PNG decoder
+/// performs inflation and scanline expansion, not an independent codec.
+priv fn decode_apng_frame(data: [u8], f: ApngFrame) -> image.Image fails { Failure } {
+    let out = Vec.with_capacity_u8(f.end-f.begin+45u64)
+    out.push_bytes(data[0u64..8u64])
+    let ihdr = Vec.with_capacity_u8(13u64)
+    apng_write32(mut ihdr,f.w)
+    apng_write32(mut ihdr,f.h)
+    ihdr.push_bytes(data[24u64..29u64])
+    apng_chunk(mut out,b"IHDR",ihdr.view_of())
+    let at = f.begin
+    let payload = Vec.with_capacity_u8(f.end-f.begin)
+    while at < f.end {
+        let n = u32be(data,at)
+        let off = if f.idat { 0u64 } else { 4u64 }
+        payload.push_bytes(data[at+8u64+off..at+8u64+n])
+        at += n+12u64
+    }
+    apng_chunk(mut out,b"IDAT",payload.view_of())
+    apng_chunk(mut out,b"IEND",b"")
+    try { image.decode(out.view_of(),image.Caps { max_pixels: SIDE * SIDE, max_chunks: 3u64 })? } catch { e => fail gif_error(e) }
+}
+
+priv fn apng_bi(n: u64) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(n) }
+priv fn apng_div(a: std.bigint.BigInt,b: std.bigint.BigInt) -> std.bigint.BigInt fails { Failure } {
+    try { a.div(b)? } catch { _ => fail Failure.Malformed }
+}
+priv fn apng_duration(f: ApngFrame, den: std.bigint.BigInt) -> std.bigint.BigInt fails { Failure } {
+    apng_div(den,apng_bi(f.den))?.mul(apng_bi(f.num * 1_000_000_000u64))
+}
+/// Integer host time is compared to the exact rational clock, with ceiling
+/// on the exposed timestamp only, not on each frame duration or loop.
+priv fn apng_boundary(n: std.bigint.BigInt,den: std.bigint.BigInt) -> u64 {
+    let q = try { n.add(den).sub(apng_bi(1u64)).div(den)? } catch { _ => return std.u64.MAX }
+    try { q.to_u64_checked()? } catch { _ => std.u64.MAX }
+}
+
+priv fn apng_blend(mut canvas: Vec<u8>, cw: u64, f: ApngFrame, raster: image.Image) {
+    for y in 0u64..f.h {
+        for x in 0u64..f.w {
+            let dst = ((f.y+y)*cw+f.x+x)*4u64
+            let src = (y*f.w+x)*4u64
+            let a = raster.pixels[src+3u64].to_u64()
+            if f.blend == 0u8 || a == 255u64 {
+                for c in 0u64..4u64 { canvas[dst+c] = raster.pixels[src+c] }
+            } else if a != 0u64 {
+                let da = canvas[dst+3u64].to_u64()
+                let alpha = a*255u64 + da*(255u64-a)
+                for c in 0u64..3u64 {
+                    let p = raster.pixels[src+c].to_u64()*a*255u64 + canvas[dst+c].to_u64()*da*(255u64-a)
+                    canvas[dst+c] = ((p+alpha/2u64)/alpha).to_u8()
+                }
+                canvas[dst+3u64] = ((alpha+127u64)/255u64).to_u8()
+            }
+        }
+    }
+}
+
+/// Parse all structural metadata and exact timing, then decode only the
+/// required history from a transparent canvas. A skipped output frame
+/// never skips its mandatory blend or dispose operation.
+pub fn sample_apng(data: [u8], w: u64, h: u64, elapsed_ns: u64) -> FrameSample fails { Failure } {
+    if data.len() > LIMIT || w == 0u64 || h == 0u64 || w > SIDE || h > SIDE { fail Failure.Budget }
+    let anim = parse_apng(data)?
+    let den = apng_bi(1u64)
+    for f in anim.frames { den = den.mul(apng_bi(f.den)) }
+    let cycle = apng_bi(0u64)
+    for f in anim.frames { cycle = cycle.add(apng_duration(f,den)?) }
+    if cycle > den.mul(apng_bi(600_000_000_000u64)) { fail Failure.Budget }
+    let scaled = den.mul(apng_bi(elapsed_ns))
+    let (loops,offset) = try { scaled.div_rem(cycle)? } catch { _ => fail Failure.Malformed }
+    let ended = anim.plays != 0u64 && loops >= apng_bi(anim.plays)
+    let base = if ended { cycle.mul(apng_bi(anim.plays-1u64)) } else { scaled.sub(offset) }
+    if !anim.frames[0u64].idat {
+        // The ordinary PNG image is not part of the animation. Validate it,
+        // then drop it, and start the animation on transparent black.
+        let _poster = decode_apng_frame(data,anim.poster)?
+    }
+    let canvas = Vec.with_capacity_u8(anim.w*anim.h*4u64)
+    let _ = canvas.write_zeroed_u8(anim.w*anim.h*4u64,{ mut dst => dst.len() })
+    let start = apng_bi(0u64)
+    for i in 0u64..anim.frames.len() {
+        let f = anim.frames[i]
+        let end = start.add(apng_duration(f,den)?)
+        let raster = decode_apng_frame(data,f)?
+        let chosen = if ended { i+1u64 == anim.frames.len() } else { offset < end }
+        if f.dispose != 2u8 || chosen {
+            apng_blend(mut canvas,anim.w,f,raster)
+        }
+        if chosen {
+            let src = image.Image { w: anim.w.to_u32(), h: anim.h.to_u32(), pixels: move canvas }
+            let pixels = try { image.resample(src,w.to_u32(),h.to_u32(),.Nearest)? } catch { e => fail gif_error(e) }
+            let boundary = apng_boundary(base.add(end),den)
+            return FrameSample { pixels, start_ns: apng_boundary(base.add(start),den), next_ns: if ended || boundary <= elapsed_ns { .None } else { .Some(boundary) } }
+        }
+        // PREVIOUS means no visible modification survives; for a first
+        // frame PREVIOUS is BACKGROUND, equivalent on transparent canvas.
+        if f.dispose == 1u8 {
+            for y in 0u64..f.h {
+                for x in 0u64..f.w {
+                    let at = ((f.y+y)*anim.w+f.x+x)*4u64
+                    for c in 0u64..4u64 { canvas[at+c] = 0u8 }
+                }
+            }
+        }
+        start = end
+    }
+    fail Failure.Malformed
+}
