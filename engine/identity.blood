@@ -28,6 +28,9 @@ pub enum NodeKind {
     Row
     Column
     Stack
+    /// Select compact/wide children from a definite named ancestor content width.
+    Responsive { container: str, min_width: f32 }
+    Grid { plan: ui.GridPlan }
     Text { label: str }
     Rect
     Button { label: str, action: u64, enabled: bool = true }
@@ -50,19 +53,127 @@ pub struct Node {
     paint: NodePaint = NodePaint {}
     flow: Option<ui.FlowOptions> = .None
     children: Vec<Node> = []
+    /// Nearest matching ancestor shadows outer names, including invalid constraints.
+    container_name: Option<str> = .None
+    /// Only Responsive nodes use this alternative; keys are disjoint from compact children.
+    wide_children: Vec<Node> = []
 }
 
-priv fn draw_node(n: Node, mut v: ui.View<Message>) {
+// This declares only width constraints whose result is independent of descendants.
+// Never infer a container query from the previously presented rectangle.
+priv enum WidthSpace { Cross { room: Option<f32> }, FixedOnly, Unknown }
+priv struct NamedWidth { name: str, content: Option<f32> }
+
+priv fn definite_width(n: Node, space: WidthSpace) -> Option<f32> {
+    let box = n.layout
+    if space is .Unknown { return .None }
+    let flow = n.flow
+    if flow is .Some(o) && o.intrinsic_w != .Legacy { return .None }
+    let w: f32 = 0.0
+    let relative: Option<f32> = if flow is .Some(o) { o.percent_w } else { .None }
+    if relative is .Some(p) {
+        let .Cross { room: .Some(r) } = space else { return .None }
+        w = (r.to_f64() * p.to_f64()).to_f32()
+    } else {
+        match box.w {
+            .Fixed { pt } => w = pt
+            .Fill => {
+                let .Cross { room: .Some(r) } = space else { return .None }
+                w = r
+            }
+            .Hug => return .None
+        }
+    }
+    if !std.f32.is_finite(w) { return .None }
+    if box.max_w > 0.0 { w = std.num.min<f32>(w, box.max_w) }
+    w = std.num.max<f32>(w, box.min_w)
+    if flow is .Some(o) {
+        if o.bounds.max_w != ui.LAYOUT_UNBOUNDED { w = std.num.min<f32>(w, o.bounds.max_w.to_f32() / 64.0) }
+        w = std.num.max<f32>(w, o.bounds.min_w.to_f32() / 64.0)
+    }
+    .Some(w)
+}
+
+priv fn horizontal_pad(n: Node) -> f32 {
+    if n.layout.pad.specified { n.layout.pad.left + n.layout.pad.right } else { 0.0 }
+}
+priv fn content_width(n: Node, width: Option<f32>) -> Option<f32> {
+    if width is .Some(w) { .Some(std.num.max<f32>(0.0, w - horizontal_pad(n))) } else { .None }
+}
+
+priv fn child_width_space(n: Node, width: Option<f32>) -> WidthSpace {
+    if n.kind is .Grid { .. } { return .Unknown }
+    if n.kind is .Row {
+        // An opt-in weighted row may change even a child's fixed basis.
+        if n.flow is .Some(_) { return .Unknown }
+        for c in n.children { if c.flow is .Some(_) { return .Unknown } }
+        return .FixedOnly
+    }
+    // Legacy width rounding can extend a padded, unbounded content-measured
+    // parent by its natural child width. Keep such chains out of queries.
+    let definite_room: Option<f32> = if n.layout.w is .Fixed || horizontal_pad(n) == 0.0 {
+        content_width(n, width)
+    } else { .None }
+    .Cross { room: definite_room }
+}
+
+priv fn nearest_width(names: Vec<NamedWidth>, name: str) -> Option<f32> {
+    let found: Option<f32> = .None
+    for named in names { if named.name == name { found = named.content } }
+    found
+}
+
+priv fn draw_children(nodes: Vec<Node>, space: WidthSpace, mut names: Vec<NamedWidth>, mut v: ui.View<Message>) {
+    for child in nodes { draw_node(child, space, mut names, mut v) }
+}
+
+priv fn draw_node(n: Node, space: WidthSpace, mut names: Vec<NamedWidth>, mut v: ui.View<Message>) {
     let desired = ui.Style {
         bg: n.paint.bg, color: n.paint.color, radius: n.paint.radius,
         animate: n.paint.animate, clip_children: n.paint.clip_children, pad: n.layout.pad
     }
     let style = if desired == ui.Style.plain() { ui.StyleId.none() } else { v.style(desired) }
     let box = ui.Box { style, ..n.layout }
+    let width = definite_width(n, space)
+    let child_space = child_width_space(n, width)
+    let wide = false
+    if n.kind is .Responsive { container, min_width } {
+        // Register viewport dependency even for currently fixed-width owner.
+        let _ = v.width()
+        if nearest_width(names, container) is .Some(w) { wide = w >= min_width }
+    }
+    if n.container_name is .Some(name) {
+        names.push(NamedWidth { name: name.clone(), content: content_width(n, width) })
+    }
     match n.kind {
-        .Row => v.row(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
-        .Column => v.col(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
-        .Stack => v.stack(n.key, box) { mut v => { for child in n.children { draw_node(child, mut v) } } }
+        .Row => {
+            let g = v.open_row(n.key, box)
+            draw_children(n.children, child_space, mut names, mut v)
+            v.end(move g)
+        }
+        .Column => {
+            let g = v.open_col(n.key, box)
+            draw_children(n.children, child_space, mut names, mut v)
+            v.end(move g)
+        }
+        .Stack => {
+            let g = v.open_stack(n.key, box)
+            draw_children(n.children, child_space, mut names, mut v)
+            v.end(move g)
+        }
+        .Responsive { .. } => {
+            let g = v.open_col(n.key, box)
+            if wide {
+                draw_children(n.wide_children, child_space, mut names, mut v)
+            } else { draw_children(n.children, child_space, mut names, mut v) }
+            v.end(move g)
+        }
+        .Grid { plan } => {
+            let g = v.open_planned_grid(n.key, box, plan.capacity())
+            draw_children(n.children, child_space, mut names, mut v)
+            v.end(move g)
+            assert v.grid_plan(plan.clone())
+        }
         .Rect => { v.rect(n.key, box); v.decorative() }
         .Text { label } => v.text_box(n.key, label, box.w, box.h, style)
         .Button { label, action, enabled } => {
@@ -74,6 +185,7 @@ priv fn draw_node(n: Node, mut v: ui.View<Message>) {
             v.field(n.key, label, value, ui.FieldSpec { w: box.w, h: box.h, style }, |move value| .Text { id, value: move value })
         }
     }
+    if n.container_name is .Some(_) { names.truncate(names.len() - 1u64) }
     if n.flow is .Some(opts) { assert v.flow_options(opts) }
 }
 
@@ -105,7 +217,8 @@ pub fn Tree.close(move t: Tree) {
 priv fn draw_model(m: Model, mut v: ui.View<Message>) {
     v.stack(ROOT_KEY, ui.Box.fill()) { mut v =>
         v.col(CONTENT_KEY, ui.Box.fill()) { mut v =>
-            for n in m.nodes { draw_node(n, mut v) }
+            let names: Vec<NamedWidth> = []
+            draw_children(m.nodes, .Cross { room: .Some(v.vp().w) }, mut names, mut v)
         }
     }
 }
@@ -122,6 +235,7 @@ priv fn update_node_field(mut nodes: Vec<Node>, parent: ui.Id, target: ui.Id, va
             return false
         }
         if update_node_field(mut n.children, id, target, value) { return true }
+        if update_node_field(mut n.wide_children, id, target, value) { return true }
     }
     false
 }
@@ -178,7 +292,7 @@ pub fn Tree.prepare(t: Tree, expected_rev: u64, move groups: Vec<Group>) -> Perm
 pub const MAX_NODES: u64 = 16384u64
 pub const MAX_DEPTH: u64 = 64u64
 pub const MAX_DECL_BYTES: u64 = 16777216u64
-priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64 }
+priv struct DeclBudget { nodes: u64 = 0u64, bytes: u64 = 0u64, tracks: u64 = 0u64 }
 
 priv fn validate_points(pt: f32) fails { KeyError } {
     if !std.f32.is_finite(pt) || pt < 0.0 || pt > 1000000.0 { fail KeyError.Invalid }
@@ -211,10 +325,12 @@ priv fn index_prior(nodes: Vec<Node>, parent: ui.Id, mut prior: std.Map<u64, (u6
         let id = parent.child(n.key)
         prior.insert(id.bits, (parent.bits, n.key.clone()))
         index_prior(n.children, id, mut prior)
+        index_prior(n.wide_children, id, mut prior)
     }
 }
 
-priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget, mut seen: std.Set<u64>, prior: std.Map<u64, (u64, str)>) fails { KeyError } {
+priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget, mut seen: std.Set<u64>, prior: std.Map<u64, (u64, str)>,
+    space: WidthSpace, mut names: Vec<NamedWidth>) fails { KeyError } {
     if depth > MAX_DEPTH || budget.nodes == MAX_NODES { fail KeyError.Invalid }
     budget.nodes += 1u64
     validate_name(n.key)?
@@ -247,7 +363,7 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
             (box.min_w != 0.0 || box.max_w != 0.0 || box.min_h != 0.0 || box.max_h != 0.0) { fail KeyError.Invalid }
     }
 
-    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack
+    let container = n.kind is .Row || n.kind is .Column || n.kind is .Stack || n.kind is .Responsive { .. } || n.kind is .Grid { .. }
     if !container && n.children.len() != 0u64 { fail KeyError.Invalid }
     // These Blood leaves expose size and Style only: reject unused box settings
     // instead of silently promising to apply them. #50 will extend this seam.
@@ -266,7 +382,32 @@ priv fn validate_node(n: Node, parent: ui.Id, depth: u64, mut budget: DeclBudget
         }
         _ => ()
     }
-    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior)? }
+    if n.kind is .Grid { plan } {
+        if !plan.valid(n.children.len()) || plan.capacity() > MAX_NODES - budget.tracks { fail KeyError.Invalid }
+        budget.tracks += plan.capacity()
+        // Row heights use intrinsic content tracks. A percentage against
+        // its own content row would introduce a feedback dependency.
+        for c in n.children {
+            if c.flow is .Some(o) && o.percent_h is .Some(_) { fail KeyError.Invalid }
+        }
+    }
+    if n.kind is .Responsive { container, min_width } {
+        validate_name(container)?
+        decl_bytes(mut budget, container)?
+        validate_points(min_width)?
+        if nearest_width(names, container) is .None { fail KeyError.Invalid }
+    } else if n.wide_children.len() != 0u64 { fail KeyError.Invalid }
+    let width = definite_width(n, space)
+    let child_space = child_width_space(n, width)
+    if n.container_name is .Some(name) {
+        if !container { fail KeyError.Invalid }
+        validate_name(name)?
+        decl_bytes(mut budget, name)?
+        names.push(NamedWidth { name: name.clone(), content: content_width(n, width) })
+    }
+    for child in n.children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior, child_space, mut names)? }
+    for child in n.wide_children { validate_node(child, id, depth + 1u64, mut budget, mut seen, prior, child_space, mut names)? }
+    if n.container_name is .Some(_) { names.truncate(names.len() - 1u64) }
 }
 
 pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> Permit fails { KeyError } {
@@ -279,7 +420,8 @@ pub fn Tree.prepare_nodes(t: Tree, expected_rev: u64, move nodes: Vec<Node>) -> 
     let budget = DeclBudget {}
     let prior: std.Map<u64, (u64, str)> = std.Map.new<u64, (u64, str)>()
     index_prior(t.model.nodes, content, mut prior)
-    for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen, prior)? }
+    let names: Vec<NamedWidth> = []
+    for n in nodes { validate_node(n, content, 1u64, mut budget, mut seen, prior, .Cross { room: .Some(1.0) }, mut names)? }
     Permit { nodes: move nodes, window: t.window, revision: t.model.rev }
 }
 
@@ -350,6 +492,7 @@ priv fn node_value(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> Option<str
             return .None
         }
         if node_value(n.children, id, target) is .Some(value) { return .Some(move value) }
+        if node_value(n.wide_children, id, target) is .Some(value) { return .Some(move value) }
     }
     .None
 }
