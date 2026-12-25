@@ -20,6 +20,11 @@ The script stages the exact verified archive and the required upstream Git tree 
 
 See [the engine contract](docs/native-tracer-contract.md) and [ticket evidence](evidence/ticket-2/README.md) for scope and limitations. Windows/Linux native proof is not claimed by this tracer.
 
+## Upstream WebAssembly preview
+
+Run `scripts/web-preview.sh /path/to/pin` for the pinned Blood browser fixture.
+See [local toolchain and browser qualification](docs/web-preview-tracer.md). This is upstream preview evidence, not Vein browser support.
+
 ## Stable identity replay
 
 For the typed keyed declaration, validated ownership permit, owner lifetime, and
