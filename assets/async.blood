@@ -8,7 +8,7 @@ priv struct Ticket { serial: u64, stamp: Stamp }
 
 /// Owned encoded bytes never borrow an app or native handle.
 @derive(Copy)
-priv enum Source { Static(Format), Gif(u64) }
+priv enum Source { Static(Format), Gif(u64), Webp(u64) }
 pub struct Job { priv ticket: Ticket, priv source: Source, priv bytes: Vec<u8> }
 /// Only the preparer can produce a completion, including failure.
 pub struct Completion { priv ticket: Ticket, priv pixels: Result<FrameSample, Failure> }
@@ -37,6 +37,10 @@ pub fn Handoff.request(mut h: Handoff, stamp: Stamp, format: Format, data: [u8])
 
 pub fn Handoff.request_gif(mut h: Handoff, stamp: Stamp, data: [u8], elapsed_ns: u64) fails { Failure } {
     h.enqueue(stamp, .Gif(elapsed_ns), data)?
+}
+
+pub fn Handoff.request_webp(mut h: Handoff, stamp: Stamp, data: [u8], elapsed_ns: u64) fails { Failure } {
+    h.enqueue(stamp, .Webp(elapsed_ns), data)?
 }
 
 priv fn Handoff.enqueue(mut h: Handoff, stamp: Stamp, source: Source, data: [u8]) fails { Failure } {
@@ -92,6 +96,7 @@ pub fn prepare_job(move job: Job) -> Completion {
                 FrameSample { pixels: px, start_ns: 0u64, next_ns: .None }
             }
             .Gif(elapsed_ns) => sample_gif(bytes.view_of(), ticket.stamp.w, ticket.stamp.h, elapsed_ns)?
+            .Webp(elapsed_ns) => sample_webp(bytes.view_of(), ticket.stamp.w, ticket.stamp.h, elapsed_ns)?
         }
     }
     Completion { ticket, pixels: move pixels }
