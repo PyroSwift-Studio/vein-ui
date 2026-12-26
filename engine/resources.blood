@@ -36,6 +36,8 @@ pub struct ResourceLease {
     surface_epoch: u64
     width: u32
     height: u32
+    // Nonzero only on an exact strict native image binding.
+    native_incarnation: u64 = 0u64
 }
 
 @budget(max_heap_allocs: 0)
@@ -85,6 +87,25 @@ pub struct ResourceFlight {
     submit_serial: u64
     device_gen: u64
     layer_gen: u64
+}
+
+/// Exact native image slot incarnation, obtained from the owning backend.
+@derive(Copy, Eq)
+pub struct NativeImageKey {
+    owner: u64
+    device_gen: u64
+    slot: u32
+    incarnation: u64
+}
+
+/// Release evidence is separate from the rendering/presentation receipt.
+@derive(Copy, Eq, Show)
+pub enum NativeReleaseStatus { Unsupported, Released, Pending, Stale, AlreadyReleased }
+
+@derive(Copy, Eq)
+pub struct NativeReleaseTicket {
+    key: NativeImageKey
+    lease: ResourceLease
 }
 
 /// Exact opt-in native queue/fence owner, independent of presentation authority.
@@ -155,6 +176,7 @@ pub struct ResourcePool {
     priv gpu_last_serial: u64 = 0u64
     priv gpu_last_enqueued: u64 = 0u64
     priv gpu_removed: bool = false
+    priv native_last_incarnation: u64 = 0u64
     priv gpu_flights: Vec<GpuFlightRecord> = []
 }
 
@@ -253,6 +275,18 @@ pub fn ResourcePool.acquire(
     width: u32,
     height: u32,
 ) -> Result<ResourceLease, RecoveryError> {
+    if p.gpu_owner != 0u64 { return .Err(.InvalidHandle) }
+    acquire_impl(mut p, slot, kind, width, height, 0u64)
+}
+
+priv fn acquire_impl(
+    mut p: ResourcePool,
+    slot: u32,
+    kind: ResourceKind,
+    width: u32,
+    height: u32,
+    native_incarnation: u64,
+) -> Result<ResourceLease, RecoveryError> {
     if gpu_reuse_blocked(p) { return .Err(.InFlightBusy) }
     if p.device_gen == 0u64 { return .Err(.NoAdapter) }
     if p.layer_gen == 0u64 { return .Err(.SurfaceUnavailable) }
@@ -262,6 +296,14 @@ pub fn ResourcePool.acquire(
     }
     if slot_is_active(p.active, slot) {
         return .Err(.CapacityExhausted)
+    }
+    if p.gpu_owner != 0u64 {
+        // Native slot remains occupied until the exact release ACK consumes
+        // its reservation. Claim tokens must arrive in native allocation order.
+        if native_incarnation == 0u64 || native_incarnation <= p.native_last_incarnation {
+            return .Err(.StaleHandle)
+        }
+        if slot_is_active(p.retired_pending, slot) { return .Err(.InFlightBusy) }
     }
     let .Some(texture) = p.leases.bind(slot, p.device_gen) else {
         return .Err(.CapacityExhausted)
@@ -274,8 +316,10 @@ pub fn ResourcePool.acquire(
         surface_epoch: p.surface_epoch
         width
         height
+        native_incarnation
     }
     p.active.push(lease)
+    if p.gpu_owner != 0u64 { p.native_last_incarnation = native_incarnation }
     p.stats.allocated_total += 1u64
     recompute_counts(mut p)
     .Ok(lease)
@@ -328,6 +372,7 @@ pub fn ResourcePool.replace(
     height: u32,
 ) -> Result<ResourceLease, RecoveryError> {
     if gpu_reuse_blocked(p) { return .Err(.InFlightBusy) }
+    if p.gpu_owner != 0u64 { return .Err(.InvalidHandle) }
     if width == 0u32 || height == 0u32 || width > 16384u32 || height > 16384u32 {
         p.stats.rejected_invalid += 1u64
         return .Err(.InvalidHandle)
@@ -572,9 +617,7 @@ priv fn complete_flight_impl(mut p: ResourcePool, flight: ResourceFlight, droppe
 
 /// Takes one retired, unreferenced `ResourceLease` from `ui.render_plan.Leases` exactly once.
 pub fn ResourcePool.reclaim_one(mut p: ResourcePool) -> Option<ResourceLease> {
-    for r in p.gpu_flights {
-        if r.state is .Reserved || r.state is .Unfenced { return .None }
-    }
+    if p.gpu_owner != 0u64 { return .None }
     let .Some(tex) = p.leases.reclaim() else { return .None }
     for i in 0u64..p.retired_pending.len() {
         if p.retired_pending[i].texture == tex {
@@ -586,6 +629,47 @@ pub fn ResourcePool.reclaim_one(mut p: ResourcePool) -> Option<ResourceLease> {
         }
     }
     .None
+}
+
+/// Retired exact binding remains reserved until the trusted native ACK.
+priv fn peek_native_release(p: ResourcePool) -> Option<NativeReleaseTicket> {
+    if p.gpu_owner == 0u64 { return .None }
+    for record in p.gpu_flights {
+        if record.state is .Reserved || record.state is .Unfenced { return .None }
+    }
+    let .Some(texture) = p.leases.peek_reclaimable() else { return .None }
+    for lease in p.retired_pending {
+        if lease.texture == texture && lease.native_incarnation != 0u64 {
+            return .Some(NativeReleaseTicket {
+                key: NativeImageKey {
+                    owner: p.gpu_owner
+                    device_gen: lease.texture.device_gen
+                    slot: lease.slot
+                    incarnation: lease.native_incarnation
+                }
+                lease
+            })
+        }
+    }
+    .None
+}
+
+priv fn ack_native_release(
+    mut p: ResourcePool, ticket: NativeReleaseTicket, observed: NativeImageKey,
+    status: NativeReleaseStatus,
+) -> bool {
+    if !(status is .Released || status is .AlreadyReleased) || observed != ticket.key
+        || peek_native_release(p) != .Some(ticket) { return false }
+    for i in 0u64..p.retired_pending.len() {
+        if p.retired_pending[i] == ticket.lease {
+            if !p.leases.reclaim_exact(ticket.lease.texture) { return false }
+            let _ = try { p.retired_pending.remove(i)? } catch { _ => return false }
+            p.stats.reclaimed_total += 1u64
+            recompute_counts(mut p)
+            return true
+        }
+    }
+    false
 }
 
 /// Invalidates in-flight frames (and optionally all active leases on device loss / full recreation),
@@ -612,10 +696,16 @@ priv fn ResourcePool.recover_gpu_owner(
         || (new_owner == p.gpu_owner && (p.gpu_removed || new_device_gen != p.device_gen)) {
         return .Err(.StaleHandle)
     }
+    // Exact old-owner release ACKs precede epoch replacement. Recovery must
+    // not erase a pending reservation merely because a device was removed.
+    if p.retired_pending.len() != 0u64
+        || ((retire_active || new_owner != p.gpu_owner || new_device_gen != p.device_gen)
+            && p.active.len() != 0u64) { return .Err(.InFlightBusy) }
     let released = invalidate_for_recovery_impl(mut p, new_device_gen, new_layer_gen, retire_active || new_owner != p.gpu_owner)
     if new_owner != p.gpu_owner {
         p.gpu_last_enqueued = 0u64
         p.gpu_last_serial = 0u64
+        p.native_last_incarnation = 0u64
     }
     p.gpu_owner = new_owner
     p.gpu_removed = false
@@ -685,19 +775,34 @@ pub fn NativeResourcePool.try_close(move p: NativeResourcePool) -> Result<Closed
 }
 pub fn NativeResourcePool.stats(p: NativeResourcePool) -> ResourceStats { p.inner.stats() }
 pub fn NativeResourcePool.device_gen(p: NativeResourcePool) -> u64 { p.inner.device_gen() }
-pub fn NativeResourcePool.acquire(mut p: NativeResourcePool, slot: u32, kind: ResourceKind, width: u32, height: u32) -> Result<ResourceLease, RecoveryError> {
-    p.inner.acquire(slot, kind, width, height)
+/// The adapter claims a freshly uploaded native image immediately, before any
+/// subsequent allocation/replacement; the native owner supplies this identity.
+pub fn NativeResourcePool.acquire(
+    mut p: NativeResourcePool, key: NativeImageKey, width: u32, height: u32,
+) -> Result<ResourceLease, RecoveryError> {
+    if key.owner != p.inner.gpu_owner || key.device_gen != p.inner.device_gen
+        || key.incarnation == 0u64 { return .Err(.StaleHandle) }
+    acquire_impl(mut p.inner, key.slot, .Image, width, height, key.incarnation)
 }
 pub fn NativeResourcePool.validate_lease(mut p: NativeResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
     p.inner.validate_lease(lease)
 }
-pub fn NativeResourcePool.replace(mut p: NativeResourcePool, lease: ResourceLease, width: u32, height: u32) -> Result<ResourceLease, RecoveryError> {
-    p.inner.replace(lease, width, height)
-}
+/// A strict replacement is acquire of a new native slot, then retirement
+/// of the old one; same-slot rebinding before its ACK is prohibited.
 pub fn NativeResourcePool.retire(mut p: NativeResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
     p.inner.retire(lease)
 }
-pub fn NativeResourcePool.reclaim_one(mut p: NativeResourcePool) -> Option<ResourceLease> { p.inner.reclaim_one() }
+pub fn NativeResourcePool.peek_release(p: NativeResourcePool) -> Option<NativeReleaseTicket> {
+    peek_native_release(p.inner)
+}
+/// Only the trusted native adapter may supply a release status. Refusal,
+/// stale/foreign identity and duplicate ACK leave reservations/stats intact.
+pub fn NativeResourcePool.ack_release(
+    mut p: NativeResourcePool, ticket: NativeReleaseTicket, observed: NativeImageKey,
+    status: NativeReleaseStatus,
+) -> bool {
+    ack_native_release(mut p.inner, ticket, observed, status)
+}
 pub fn NativeResourcePool.reserve_gpu_frame(mut p: NativeResourcePool, stamp: ui.authority.Stamp, serial: u64, leases: [ResourceLease]) -> Result<GpuFlight, RecoveryError> {
     p.inner.reserve_gpu_frame(stamp, serial, leases)
 }
