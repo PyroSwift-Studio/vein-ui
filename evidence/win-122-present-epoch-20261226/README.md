@@ -29,3 +29,5 @@ a3968affe94bc6edac2cf9b84e123e5c55c3b562b9b8560132e4b478c9eb7cdd  visible.stderr
 c7c4f030c0c2bb33ce342a30a91c08c8e98df5ebfbecc863e02c1be214e4196f  visible-diag.stderr.log
 7c53173cd9f7fefe1173963f4aeb0fe6bae8f181243db91d3edbcd143f42e393  epoch-visible.stdout.log
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  epoch-visible.stderr.log
+
+Evidence hygiene: the repository build log also redacts the truncated local staging path in the final SHA256 table; the executable digest and all test output are unchanged. The pre-redaction repository build.log SHA256 was `8c0c8c7f0e2c44bcf92ce49ebfd5919b9f72b5d3b79a30f0731ac8888dfedb9d`. Manifest hashes refer to the sanitized repository copies.
