@@ -87,6 +87,38 @@ pub struct ResourceFlight {
     layer_gen: u64
 }
 
+/// Exact opt-in native queue/fence owner, independent of presentation authority.
+/// The opaque owner token is allocated by the host and must never be reused.
+@derive(Copy, Eq)
+pub struct GpuFlight {
+    pool_id: u64
+    owner: u64
+    flight: ResourceFlight
+}
+
+@derive(Copy, Eq, Show)
+pub enum GpuRetirementStatus {
+    Reserved
+    Unfenced
+    Pending { value: u64 }
+    Retired
+    Removed
+}
+
+/// Trusted native adapter observation, not a presentation receipt. The adapter
+/// must independently obtain this from the exact native queue/device/fence.
+@derive(Copy, Eq, Show)
+pub enum GpuRetirementEvidence {
+    FenceCompleted { value: u64 }
+    DeviceRemoved
+}
+
+@derive(Copy, Eq)
+priv struct GpuFlightRecord {
+    key: GpuFlight
+    state: GpuRetirementStatus
+}
+
 /// Bounded allocation, retirement, and flight telemetry for `ResourcePool`.
 @derive(Copy, Eq, Show)
 pub struct ResourceStats {
@@ -119,6 +151,11 @@ pub struct ResourcePool {
     priv surface_epoch: u64 = 1u64
     priv bound_window_id: u64 = 0u64
     priv stats: ResourceStats
+    priv gpu_owner: u64 = 0u64
+    priv gpu_last_serial: u64 = 0u64
+    priv gpu_last_enqueued: u64 = 0u64
+    priv gpu_removed: bool = false
+    priv gpu_flights: Vec<GpuFlightRecord> = []
 }
 
 pub fn ResourcePool.new(
@@ -154,6 +191,37 @@ pub fn ResourcePool.layer_gen(p: ResourcePool) -> u64 { p.layer_gen }
 pub fn ResourcePool.surface_epoch(p: ResourcePool) -> u64 { p.surface_epoch }
 pub fn ResourcePool.stats(p: ResourcePool) -> ResourceStats { p.stats }
 
+/// Enable explicit GPU retirement on an empty, never-submitted pool. The
+/// default presentation-settled path remains unchanged until a native
+/// adapter deliberately opts in.
+priv fn ResourcePool.bind_gpu_owner(mut p: ResourcePool, owner: u64) -> bool {
+    if owner == 0u64 || p.gpu_owner != 0u64 || p.device_gen == 0u64
+        || p.bound_window_id != 0u64 || p.active.len() != 0u64
+        || p.retired_pending.len() != 0u64 || p.flights.len() != 0u64
+        || p.stats.allocated_total != 0u64 { return false }
+    p.gpu_flights = Vec.with_capacity<GpuFlightRecord>(p.stats.max_flights)
+    p.gpu_owner = owner
+    true
+}
+
+priv fn gpu_reuse_blocked(p: ResourcePool) -> bool {
+    if p.gpu_owner == 0u64 { return false }
+    if p.gpu_removed { return true }
+    for r in p.gpu_flights {
+        if r.state is .Reserved || r.state is .Unfenced { return true }
+    }
+    false
+}
+
+priv fn gpu_record_ix(p: ResourcePool, key: GpuFlight, owner: u64) -> Option<u64> {
+    if owner == 0u64 || p.gpu_owner != owner || key.owner != owner
+        || key.pool_id != p.pool_id || key.flight.device_gen != p.device_gen { return .None }
+    for i in 0u64..p.gpu_flights.len() {
+        if p.gpu_flights[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
 priv fn find_active_ix(active: Vec<ResourceLease>, lease: ResourceLease) -> Option<u64> {
     for i in 0u64..active.len() {
         if active[i] == lease { return .Some(i) }
@@ -185,6 +253,7 @@ pub fn ResourcePool.acquire(
     width: u32,
     height: u32,
 ) -> Result<ResourceLease, RecoveryError> {
+    if gpu_reuse_blocked(p) { return .Err(.InFlightBusy) }
     if p.device_gen == 0u64 { return .Err(.NoAdapter) }
     if p.layer_gen == 0u64 { return .Err(.SurfaceUnavailable) }
     if slot == 0u32 || width == 0u32 || height == 0u32 || width > 16384u32 || height > 16384u32 {
@@ -258,6 +327,7 @@ pub fn ResourcePool.replace(
     width: u32,
     height: u32,
 ) -> Result<ResourceLease, RecoveryError> {
+    if gpu_reuse_blocked(p) { return .Err(.InFlightBusy) }
     if width == 0u32 || height == 0u32 || width > 16384u32 || height > 16384u32 {
         p.stats.rejected_invalid += 1u64
         return .Err(.InvalidHandle)
@@ -277,6 +347,90 @@ pub fn ResourcePool.replace(
 }
 
 pub fn ResourcePool.submit_frame(
+    mut p: ResourcePool,
+    stamp: ui.authority.Stamp,
+    submit_serial: u64,
+    used_leases: [ResourceLease],
+) -> Result<ResourceFlight, RecoveryError> {
+    if p.gpu_owner != 0u64 { return .Err(.InFlightBusy) }
+    submit_frame_impl(mut p, stamp, submit_serial, used_leases)
+}
+
+/// Reserve a flight before native Execute. Until the exact queue Signal is
+/// observed, no new admission can reuse potentially GPU-owned storage.
+/// The host must not Execute unless reservation succeeds.
+priv fn ResourcePool.reserve_gpu_frame(
+    mut p: ResourcePool,
+    stamp: ui.authority.Stamp,
+    submit_serial: u64,
+    used_leases: [ResourceLease],
+) -> Result<GpuFlight, RecoveryError> {
+    if p.gpu_owner == 0u64 { return .Err(.InvalidHandle) }
+    if gpu_reuse_blocked(p) { return .Err(.InFlightBusy) }
+    // Bound scratch traversal before any push/allocation or native Execute.
+    if used_leases.len > p.stats.max_uses || used_leases.len > p.stats.max_textures {
+        return .Err(.CapacityExhausted)
+    }
+    if submit_serial <= p.gpu_last_serial
+        || (p.bound_window_id != 0u64 && p.bound_window_id != stamp.window) {
+        return .Err(.StaleHandle)
+    }
+    let flight = match submit_frame_impl(mut p, stamp, submit_serial, used_leases) {
+        .Ok(f) => f
+        .Err(e) => return .Err(e)
+    }
+    let key = GpuFlight { pool_id: p.pool_id, owner: p.gpu_owner, flight }
+    p.gpu_flights.push(GpuFlightRecord { key, state: .Reserved })
+    p.gpu_last_serial = submit_serial
+    .Ok(key)
+}
+
+/// A successful enqueue or bounded rescue on the exact queue. A candidate
+/// value is not completion, and the removal sentinel can never be a fence.
+priv fn ResourcePool.gpu_fence_enqueued(mut p: ResourcePool, key: GpuFlight, owner: u64, value: u64) -> bool {
+    let .Some(ix) = gpu_record_ix(p, key, owner) else { return false }
+    if p.gpu_removed || !(p.gpu_flights[ix].state is .Reserved)
+        || value == 0u64 || value == std.u64.MAX || value <= p.gpu_last_enqueued { return false }
+    p.gpu_flights[ix].state = .Pending { value }
+    p.gpu_last_enqueued = value
+    true
+}
+
+/// A failed post-Execute Signal without successful same-queue rescue seals
+/// this flight. An older or apparently newer fence cannot retire it.
+priv fn ResourcePool.gpu_mark_unfenced(mut p: ResourcePool, key: GpuFlight, owner: u64) -> bool {
+    let .Some(ix) = gpu_record_ix(p, key, owner) else { return false }
+    if p.gpu_removed || !(p.gpu_flights[ix].state is .Reserved) { return false }
+    p.gpu_flights[ix].state = .Unfenced
+    true
+}
+
+/// Settle only the exact flight/owner/device from a trusted native observation.
+/// Removed is cancellation, not completion. Never grants input/display authority.
+priv fn ResourcePool.observe_gpu_retirement(
+    mut p: ResourcePool, key: GpuFlight, owner: u64, evidence: GpuRetirementEvidence,
+) -> Option<GpuRetirementStatus> {
+    let .Some(ix) = gpu_record_ix(p, key, owner) else { return .None }
+    let state = p.gpu_flights[ix].state
+    match evidence {
+        .FenceCompleted { value } => {
+            if p.gpu_removed || value == std.u64.MAX { return .None }
+            let .Pending { value: expected } = state else { return .Some(state) }
+            if value < expected { return .Some(state) }
+            if !complete_flight_impl(mut p, key.flight, false) { return .None }
+            let _ = try { p.gpu_flights.remove(ix)? } catch { _ => return .None }
+            return .Some(.Retired)
+        }
+        .DeviceRemoved => {
+            if !complete_flight_impl(mut p, key.flight, true) { return .None }
+            let _ = try { p.gpu_flights.remove(ix)? } catch { _ => return .None }
+            p.gpu_removed = true
+            return .Some(.Removed)
+        }
+    }
+}
+
+priv fn submit_frame_impl(
     mut p: ResourcePool,
     stamp: ui.authority.Stamp,
     submit_serial: u64,
@@ -349,6 +503,7 @@ pub fn ResourcePool.settle_receipt(
     mut p: ResourcePool,
     receipt: FrameReceipt,
 ) -> Result<(), RecoveryError> {
+    if p.gpu_owner != 0u64 { return .Err(.InFlightBusy) }
     if receipt.stamp.window == 0u64 || receipt.stamp.rev == 0u64 || receipt.submit_serial == 0u64 {
         p.stats.rejected_invalid += 1u64
         return .Err(.InvalidHandle)
@@ -395,6 +550,11 @@ pub fn ResourcePool.settle_receipt(
 
 /// Completes a specific `ResourceFlight` directly (used during forced drop/device-loss unwind).
 pub fn ResourcePool.complete_flight(mut p: ResourcePool, flight: ResourceFlight, dropped: bool) -> bool {
+    if p.gpu_owner != 0u64 { return false }
+    complete_flight_impl(mut p, flight, dropped)
+}
+
+priv fn complete_flight_impl(mut p: ResourcePool, flight: ResourceFlight, dropped: bool) -> bool {
     let found_ix: Option<u64> = .None
     for i in 0u64..p.flights.len() {
         if p.flights[i] == flight {
@@ -412,6 +572,9 @@ pub fn ResourcePool.complete_flight(mut p: ResourcePool, flight: ResourceFlight,
 
 /// Takes one retired, unreferenced `ResourceLease` from `ui.render_plan.Leases` exactly once.
 pub fn ResourcePool.reclaim_one(mut p: ResourcePool) -> Option<ResourceLease> {
+    for r in p.gpu_flights {
+        if r.state is .Reserved || r.state is .Unfenced { return .None }
+    }
     let .Some(tex) = p.leases.reclaim() else { return .None }
     for i in 0u64..p.retired_pending.len() {
         if p.retired_pending[i].texture == tex {
@@ -432,6 +595,35 @@ pub fn ResourcePool.invalidate_for_recovery(
     new_device_gen: u64,
     new_layer_gen: u64,
     retire_active: bool,
+) -> Vec<ResourceLease> {
+    if p.gpu_owner != 0u64 { return [] }
+    invalidate_for_recovery_impl(mut p, new_device_gen, new_layer_gen, retire_active)
+}
+
+/// Strict recovery updates the logical epoch only after all tracked native
+/// flights have exact retirement evidence. The adapter must independently
+/// drain upload/readback/native objects before calling this method.
+priv fn ResourcePool.recover_gpu_owner(
+    mut p: ResourcePool, new_owner: u64, new_device_gen: u64, new_layer_gen: u64, retire_active: bool,
+) -> Result<Vec<ResourceLease>, RecoveryError> {
+    if p.gpu_owner == 0u64 || new_owner == 0u64 || new_device_gen == 0u64 { return .Err(.InvalidHandle) }
+    if p.gpu_flights.len() != 0u64 || p.flights.len() != 0u64 { return .Err(.InFlightBusy) }
+    if new_device_gen < p.device_gen || (p.gpu_removed && new_device_gen <= p.device_gen)
+        || (new_owner == p.gpu_owner && (p.gpu_removed || new_device_gen != p.device_gen)) {
+        return .Err(.StaleHandle)
+    }
+    let released = invalidate_for_recovery_impl(mut p, new_device_gen, new_layer_gen, retire_active || new_owner != p.gpu_owner)
+    if new_owner != p.gpu_owner {
+        p.gpu_last_enqueued = 0u64
+        p.gpu_last_serial = 0u64
+    }
+    p.gpu_owner = new_owner
+    p.gpu_removed = false
+    .Ok(released)
+}
+
+priv fn invalidate_for_recovery_impl(
+    mut p: ResourcePool, new_device_gen: u64, new_layer_gen: u64, retire_active: bool,
 ) -> Vec<ResourceLease> {
     let released: Vec<ResourceLease> = []
     // Cancel all outstanding flights from the lost/replaced surface so retired leases can drain.
@@ -457,6 +649,69 @@ pub fn ResourcePool.invalidate_for_recovery(
     p.layer_gen = new_layer_gen
     recompute_counts(mut p)
     released
+}
+
+/// The sole public authority for native retirement. A strict pool is born
+/// here, never converted from a potentially cloned legacy ResourcePool.
+/// Its inner pool, ownership records, and conversion cannot escape.
+pub linear struct NativeResourcePool {
+    priv inner: ResourcePool
+}
+
+pub fn NativeResourcePool.open(
+    max_textures: u64, max_flights: u64, max_uses: u64,
+    device_gen: u64, layer_gen: u64, owner: u64,
+) -> Option<NativeResourcePool> {
+    let inner = ResourcePool.new(max_textures, max_flights, max_uses, device_gen, layer_gen)
+    if !inner.bind_gpu_owner(owner) { return .None }
+    .Some(NativeResourcePool { inner: move inner })
+}
+
+/// Only a fully drained logical pool can be consumed; a failed close returns
+/// the same still-owned linear value, never a detachable copy. Native object
+/// release and abnormal-process teardown remain the adapter's responsibility.
+pub linear struct ClosedNativeResourcePool { priv closed: bool }
+pub fn ClosedNativeResourcePool.dispose(move p: ClosedNativeResourcePool) {
+    let ClosedNativeResourcePool { .. } = move p
+}
+
+pub fn NativeResourcePool.try_close(move p: NativeResourcePool) -> Result<ClosedNativeResourcePool, NativeResourcePool> {
+    if p.inner.gpu_flights.len() != 0u64 || p.inner.flights.len() != 0u64
+        || p.inner.active.len() != 0u64 || p.inner.retired_pending.len() != 0u64 {
+        return .Err(move p)
+    }
+    let NativeResourcePool { .. } = move p
+    .Ok(ClosedNativeResourcePool { closed: true })
+}
+pub fn NativeResourcePool.stats(p: NativeResourcePool) -> ResourceStats { p.inner.stats() }
+pub fn NativeResourcePool.device_gen(p: NativeResourcePool) -> u64 { p.inner.device_gen() }
+pub fn NativeResourcePool.acquire(mut p: NativeResourcePool, slot: u32, kind: ResourceKind, width: u32, height: u32) -> Result<ResourceLease, RecoveryError> {
+    p.inner.acquire(slot, kind, width, height)
+}
+pub fn NativeResourcePool.validate_lease(mut p: NativeResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
+    p.inner.validate_lease(lease)
+}
+pub fn NativeResourcePool.replace(mut p: NativeResourcePool, lease: ResourceLease, width: u32, height: u32) -> Result<ResourceLease, RecoveryError> {
+    p.inner.replace(lease, width, height)
+}
+pub fn NativeResourcePool.retire(mut p: NativeResourcePool, lease: ResourceLease) -> Result<(), RecoveryError> {
+    p.inner.retire(lease)
+}
+pub fn NativeResourcePool.reclaim_one(mut p: NativeResourcePool) -> Option<ResourceLease> { p.inner.reclaim_one() }
+pub fn NativeResourcePool.reserve_gpu_frame(mut p: NativeResourcePool, stamp: ui.authority.Stamp, serial: u64, leases: [ResourceLease]) -> Result<GpuFlight, RecoveryError> {
+    p.inner.reserve_gpu_frame(stamp, serial, leases)
+}
+pub fn NativeResourcePool.gpu_fence_enqueued(mut p: NativeResourcePool, key: GpuFlight, owner: u64, value: u64) -> bool {
+    p.inner.gpu_fence_enqueued(key, owner, value)
+}
+pub fn NativeResourcePool.gpu_mark_unfenced(mut p: NativeResourcePool, key: GpuFlight, owner: u64) -> bool {
+    p.inner.gpu_mark_unfenced(key, owner)
+}
+pub fn NativeResourcePool.observe_gpu_retirement(mut p: NativeResourcePool, key: GpuFlight, owner: u64, evidence: GpuRetirementEvidence) -> Option<GpuRetirementStatus> {
+    p.inner.observe_gpu_retirement(key, owner, evidence)
+}
+pub fn NativeResourcePool.recover_gpu_owner(mut p: NativeResourcePool, new_owner: u64, new_device_gen: u64, new_layer_gen: u64, retire_active: bool) -> Result<Vec<ResourceLease>, RecoveryError> {
+    p.inner.recover_gpu_owner(new_owner, new_device_gen, new_layer_gen, retire_active)
 }
 
 /// Explicit surface lifecycle states for resize, suspend/hide, recreation, and device loss (`#17`).

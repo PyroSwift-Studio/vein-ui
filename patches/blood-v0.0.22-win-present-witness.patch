@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
-index 1bb79dd..425759c 100644
+index 1bb79dd..5e7437d 100644
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
-@@ -92,15 +92,19 @@ static uint64_t now_us(void) {
+@@ -92,15 +92,28 @@ static uint64_t now_us(void) {
  // -----------------------------------------------------------------------------
  // Process-wide refcounted generation-based ID3D12Device + Root Signature + 6 PSOs
  // -----------------------------------------------------------------------------
@@ -12,6 +12,15 @@ index 1bb79dd..425759c 100644
 -    LARGE_INTEGER ctr = { 0 };
 -    if (!QueryPerformanceCounter(&ctr) || freq.QuadPart <= 0 || ctr.QuadPart <= 0) return 1uLL;
 +#include "present_witness.h"
++#include "retirement_owner.h"
++/* Compile-time headless diagnostic only. No desktop/native-host opt-in until
++ * WinShell close transfer and Blood retirement acknowledgements are wired. */
++#if defined(UI_WIN_RETIREMENT_HEADLESS_TEST) && !defined(UI_WIN_TEST)
++#error UI_WIN_RETIREMENT_HEADLESS_TEST requires UI_WIN_TEST
++#endif
++#if defined(UI_WIN_RETIREMENT_FAULT_TEST) && !defined(UI_WIN_RETIREMENT_HEADLESS_TEST)
++#error UI_WIN_RETIREMENT_FAULT_TEST requires UI_WIN_RETIREMENT_HEADLESS_TEST
++#endif
 +
 +static uint64_t qpc_to_ns(LARGE_INTEGER ctr) {
 +    LARGE_INTEGER freq = { 0 };
@@ -29,7 +38,7 @@ index 1bb79dd..425759c 100644
  }
  
  typedef struct UiWinShared {
-@@ -505,6 +509,7 @@ typedef struct {
+@@ -505,6 +518,7 @@ typedef struct {
      uint64_t window_id;
      uint64_t stamp_rev;
      uint64_t d3d_fence;
@@ -37,7 +46,7 @@ index 1bb79dd..425759c 100644
  } UiWinReceiptInflight;
  
  typedef struct {
-@@ -537,6 +542,7 @@ struct UiGpu {
+@@ -537,6 +551,7 @@ struct UiGpu {
      uint64_t                    receipt_host_handle;
      uint64_t                    receipt_next_serial;
      uint64_t                    receipt_last_ns;
@@ -45,7 +54,328 @@ index 1bb79dd..425759c 100644
      UiWinArmedReceipt           armed_receipt;
      UiWinReceiptInflight        receipt_inflight[UI_WIN_RECEIPT_INFLIGHT_CAP];
      UiWinReceipt                receipt_queue[UI_WIN_RECEIPT_MAILBOX_CAP];
-@@ -1485,7 +1491,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
+@@ -559,6 +574,24 @@ struct UiGpu {
+     uint64_t                    ring_fence[RING_COUNT];
+     uint64_t                    atlas_fence;
+     uint32_t                    ring_ix;
++    UiWinRetirement             retirement;
++    UiWinCloseSlot             *retirement_slot;
++    /* Abandoned synchronous upload's sole retained references. Never publish
++     * either until exact completion, and never overwrite on failed drain. */
++    ID3D12Resource             *retirement_upload_stage;
++    ID3D12Resource             *retirement_upload_tex;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* White-box fixture only: deny evidence, never fabricate success/removal.
++     * Arm one exact work kind; skip at most its first queue Signal and hold
++     * the post-execution completion observation until explicitly released. */
++    bool                        fault_armed;
++    UiWinWorkKind               fault_kind;
++    bool                        fault_skip_first_signal;
++    bool                        fault_hold_completion;
++    uint64_t                    fault_executions;
++    uint64_t                    fault_signals_skipped;
++    uint64_t                    fault_real_signals;
++#endif
+ 
+     // Persistent triple-buffered UPLOAD ring + atlas upload buffer.
+     ID3D12Resource             *ring_buf;
+@@ -605,6 +638,135 @@ struct UiGpu {
+     uint32_t                    icon_run_prefix;
+ };
+ 
++#define STRICT_CLOSE_CAP 16u
++#define STRICT_WAIT_MS 250u
++static SRWLOCK strict_close_lock = SRWLOCK_INIT;
++static UiWinCloseSlot strict_close_slots[STRICT_CLOSE_CAP];
++static uint64_t strict_owner_next;
++
++static bool strict_active(const UiGpu *g) {
++#ifdef UI_WIN_RETIREMENT_HEADLESS_TEST
++    return g && g->headless;
++#else
++    (void)g;
++    return false;
++#endif
++}
++static bool strict_removed(UiGpu *g) {
++    if (!g->shared || !g->shared->device || !g->retirement_slot ||
++        g->dev_gen != g->retirement.key.device || g->dev_gen != g->shared->generation)
++        return false;
++    if (!FAILED(ID3D12Device_GetDeviceRemovedReason(g->shared->device))) return false;
++    if (ui_win_retire_status(&g->retirement) != UI_WIN_RETIRE_REMOVED)
++        (void)ui_win_retire_removed(&g->retirement, g->retirement.key);
++    return ui_win_retire_status(&g->retirement) == UI_WIN_RETIRE_REMOVED;
++}
++static UiWinRetireStatus strict_observe(UiGpu *g) {
++    if (strict_removed(g)) return UI_WIN_RETIRE_REMOVED;
++    if (!g->retirement_slot || !g->fence || !g->shared ||
++        g->dev_gen != g->shared->generation) return UI_WIN_RETIRE_UNFENCED;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* Hold only an actually post-execution observation. The tracker still
++     * owns every resource and retains the real last successful enqueue.
++     * Genuine device removal (checked above) cannot be masked. */
++    if (g->fault_hold_completion) return ui_win_retire_status(&g->retirement);
++#endif
++    uint64_t done=ID3D12Fence_GetCompletedValue(g->fence);
++    if (!ui_win_retire_observe_completed(&g->retirement,g->retirement.key,done))
++        return UI_WIN_RETIRE_UNFENCED;
++    return ui_win_retire_status(&g->retirement);
++}
++static UiWinRetireStatus strict_wait(UiGpu *g, uint64_t value) {
++    UiWinRetireStatus status=strict_observe(g);
++    if (status != UI_WIN_RETIRE_PENDING || value > g->retirement.last_queued ||
++        value <= g->retirement.completed) return status;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* Deterministic timeout/denied observation, not a simulated successful
++     * wait and not a measurement of real WaitForSingleObject latency. */
++    if (g->fault_hold_completion) return status;
++#endif
++    if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(g->fence,value,g->fence_ev)))
++        (void)WaitForSingleObject(g->fence_ev,STRICT_WAIT_MS);
++    /* Wake/timeout/failed registration is never completion proof. */
++    return strict_observe(g);
++}
++static bool strict_resource_ready(UiGpu *g, uint64_t value) {
++    UiWinRetireStatus status=strict_wait(g,value);
++    return (status==UI_WIN_RETIRE_RETIRED || status==UI_WIN_RETIRE_PENDING) &&
++        ui_win_retire_can_reuse(&g->retirement,g->retirement.key,value);
++}
++static bool strict_drain(UiGpu *g, bool destruction) {
++    /* No native work can have executed without a reserved slot. */
++    if (!g->retirement_slot) return destruction;
++    UiWinRetireStatus status = strict_wait(g,g->retirement.last_queued);
++    if (status == UI_WIN_RETIRE_RETIRED || status == UI_WIN_RETIRE_REMOVED) {
++        COM_RELEASE(g->retirement_upload_stage);
++        COM_RELEASE(g->retirement_upload_tex);
++        return status == UI_WIN_RETIRE_RETIRED || destruction;
++    }
++    return false;
++}
++static bool strict_reserve_owner(UiGpu *g) {
++    AcquireSRWLockExclusive(&strict_close_lock);
++    bool ready=false;
++    if (strict_owner_next < UINT64_MAX-1u) {
++        UiWinRetireKey key={g->dev_gen,++strict_owner_next};
++        if (ui_win_retire_init(&g->retirement,key)) {
++            g->retirement_slot=ui_win_close_reserve(strict_close_slots,STRICT_CLOSE_CAP,
++                key,&g->retirement,g);
++            ready=g->retirement_slot != NULL;
++        }
++    }
++    ReleaseSRWLockExclusive(&strict_close_lock);
++    return ready;
++}
++static bool strict_begin_execute(UiGpu *g, UiWinWorkKind kind) {
++    /* Mark before the void Execute call; nothing between this and that call
++     * may fail or change the native owner. */
++    if (!ui_win_retire_reserve(&g->retirement,g->retirement.key,kind)) return false;
++    if (!ui_win_retire_executing(&g->retirement,g->retirement.key,g->retirement.candidate)) {
++        (void)ui_win_retire_cancel(&g->retirement,g->retirement.key,g->retirement.candidate);
++        return false;
++    }
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    g->fault_executions++;
++    if (g->fault_armed && g->fault_kind==kind) {
++        g->fault_armed=false;
++        g->fault_skip_first_signal=true;
++        g->fault_hold_completion=true;
++    }
++#endif
++    return true;
++}
++static uint64_t strict_signal_executed(UiGpu *g) {
++    if (strict_removed(g)) return 0uLL;
++    for (unsigned i=0;i<2u;i++) {
++        uint64_t value=g->retirement.candidate;
++        HRESULT hr;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++        if (g->fault_skip_first_signal) {
++            g->fault_skip_first_signal=false;
++            g->fault_signals_skipped++;
++            hr=E_FAIL; /* no native Signal attempt; charge one real rescue */
++        } else {
++            g->fault_real_signals++;
++            hr=ID3D12CommandQueue_Signal(g->shared->queue,g->fence,value);
++        }
++#else
++        hr=ID3D12CommandQueue_Signal(g->shared->queue,g->fence,value);
++#endif
++        if (!ui_win_retire_signal_result(&g->retirement,g->retirement.key,value,SUCCEEDED(hr)))
++            return 0uLL;
++        if (SUCCEEDED(hr)) {
++            g->fence_next=value; /* proven enqueue only */
++            return value;
++        }
++        if (strict_removed(g) || ui_win_retire_status(&g->retirement)!=UI_WIN_RETIRE_RETRY)
++            break;
++    }
++    return 0uLL;
++}
++
+ static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
+     D3D12_CPU_DESCRIPTOR_HANDLE h;
+     ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(g->srv_heap, &h);
+@@ -814,7 +976,9 @@ static bool configure_targets(UiGpu *g) {
+     bool have_target = g->headless ? (g->target_tex != NULL) : (g->swapchain != NULL && g->sc_bufs[0] != NULL);
+     if (have_target && g->px_w == pw && g->px_h == ph) return true;
+ 
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        if (!strict_drain(g,false)) return false;
++    } else wait_gpu_idle(g);
+     drop_targets(g);
+     if (!g->shared || !g->shared->device) return false;
+     g->px_w = pw;
+@@ -943,7 +1107,12 @@ static bool upload_rgba_to_tex(
+     ID3D12Resource_Unmap(stage, 0u, NULL);
+ 
+     // Wait for GPU idle and execute a quick copy+transition using ring slot 0 allocator.
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        if (!strict_drain(g,false)) {
++            COM_RELEASE(stage); COM_RELEASE(tex);
++            return false;
++        }
++    } else wait_gpu_idle(g);
+     ID3D12CommandAllocator *alloc = g->allocs[0];
+     if (FAILED(ID3D12CommandAllocator_Reset(alloc)) || FAILED(ID3D12GraphicsCommandList_Reset(g->cmd, alloc, NULL))) {
+         COM_RELEASE(stage);
+@@ -977,15 +1146,32 @@ static bool upload_rgba_to_tex(
+         return false;
+     }
+     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
++    if (strict_active(g)) {
++        if (!strict_begin_execute(g,UI_WIN_WORK_UPLOAD)) {
++            COM_RELEASE(stage); COM_RELEASE(tex);
++            return false;
++        }
++        /* Transfer the two local references, not AddRef. They stay in g
++         * if the native submission cannot be proven retired. */
++        g->retirement_upload_stage=stage; stage=NULL;
++        g->retirement_upload_tex=tex; tex=NULL;
++    }
+     ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        uint64_t signal=strict_signal_executed(g);
++        if (!signal || strict_wait(g,signal)!=UI_WIN_RETIRE_RETIRED) return false;
++        COM_RELEASE(g->retirement_upload_stage);
++        tex=g->retirement_upload_tex; g->retirement_upload_tex=NULL;
++    } else wait_gpu_idle(g);
+     COM_RELEASE(stage);
+     *out_tex = tex;
+     return true;
+ }
+ 
+ static void release_gpu_objects(UiGpu *g, bool skip_wait) {
+-    if (!skip_wait) wait_gpu_idle(g);
++    /* Strict owner callers may reach this only with exact retirement/removal
++     * or pre-admission failure. This routine cannot discard a failed drain. */
++    if (!strict_active(g) && !skip_wait) wait_gpu_idle(g);
+     drop_targets(g);
+     release_swapchain(g);
+     for (uint32_t i = 0u; i < MAX_IMAGES; i++) {
+@@ -1040,6 +1226,7 @@ static bool create_gpu_objects(UiGpu *g) {
+ 
+     // 2. Fence + command allocators + graphics command list.
+     if (FAILED(ID3D12Device_CreateFence(dev, 0uLL, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&g->fence))) return false;
++    if (strict_active(g) && !strict_reserve_owner(g)) return false;
+     g->fence_next = 0uLL;
+     g->atlas_fence = 0uLL;
+     memset(g->ring_fence, 0, sizeof(g->ring_fence));
+@@ -1096,7 +1283,12 @@ static bool create_gpu_objects(UiGpu *g) {
+     return configure_targets(g);
+ }
+ 
++static void strict_reap_closed(void);
++
+ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
++#ifdef UI_WIN_RETIREMENT_HEADLESS_TEST
++    if (!surf || surf->kind == UI_WIN_SURFACE_HEADLESS) strict_reap_closed();
++#endif
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+     InitializeSRWLock(&g->receipt_lock);
+@@ -1126,8 +1318,9 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+     return g;
+ }
+ 
+-void ui_gpu_destroy(UiGpu *g) {
+-    if (!g) return;
++static void destroy_gpu_retired(UiGpu *g) {
++    /* Strict calls come only from pre-admission failure or the exact
++     * close-table take, which established retirement/removal. */
+     release_gpu_objects(g, false);
+     if (g->shared) {
+         shared_release(g->shared, g->surf.prefer_warp);
+@@ -1150,8 +1343,55 @@ void ui_gpu_destroy(UiGpu *g) {
+     free(g);
+ }
+ 
++/* The table retains the exact UiGpu (including shared queue/device ref and
++ * any abandoned upload pair). A detached headless owner is never accessed
++ * by caller again. No HWND/DComp ownership is claimed here. Reaping does
++ * not block; readiness is polled at next strict create or close. */
++static void strict_reap_closed(void) {
++    for (size_t i=0;i<STRICT_CLOSE_CAP;i++) {
++        AcquireSRWLockExclusive(&strict_close_lock);
++        UiWinCloseSlot *slot=&strict_close_slots[i];
++        UiGpu *owner=NULL;
++        UiWinRetireKey key={0};
++        if (slot->phase==UI_WIN_CLOSE_OWNED) {
++            UiGpu *held=slot->payload;
++            UiWinRetireStatus status=strict_observe(held);
++            key=slot->key;
++            if (status==UI_WIN_RETIRE_RETIRED || status==UI_WIN_RETIRE_REMOVED)
++                owner=ui_win_close_take_ready(slot,key);
++        }
++        ReleaseSRWLockExclusive(&strict_close_lock);
++        if (owner) {
++            /* Proven ready; no blocking and no reacquisition of caller owner. */
++            COM_RELEASE(owner->retirement_upload_stage);
++            COM_RELEASE(owner->retirement_upload_tex);
++            destroy_gpu_retired(owner);
++            AcquireSRWLockExclusive(&strict_close_lock);
++            (void)ui_win_close_finish(slot,key);
++            ReleaseSRWLockExclusive(&strict_close_lock);
++        }
++    }
++}
++
++void ui_gpu_destroy(UiGpu *g) {
++    if (!g) return;
++    if (!strict_active(g) || !g->retirement_slot) {
++        destroy_gpu_retired(g);
++        return;
++    }
++    (void)strict_drain(g,true);
++    /* Every admitted strict owner already reserved a slot. Even if the
++     * bounded wait fails, transfer rather than free. Fail-closed invariant
++     * failure retains the native allocation; never force device removal. */
++    void *owner=g;
++    AcquireSRWLockExclusive(&strict_close_lock);
++    bool transferred=ui_win_close_transfer(g->retirement_slot,g->retirement.key,&g->retirement,&owner);
++    ReleaseSRWLockExclusive(&strict_close_lock);
++    if (transferred) strict_reap_closed();
++}
++
+ bool ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+-    if (!g) return false;
++    if (!g || (strict_active(g) && !strict_drain(g,false))) return false;
+     g->width_pt = width_pt > 0u ? width_pt : 1u;
+     g->height_pt = height_pt > 0u ? height_pt : 1u;
+     if (isfinite(scale) && scale >= 0.5f) {
+@@ -1184,6 +1424,9 @@ static void win_receipt_retire_inflight_dropped(UiGpu *g);
+ 
+ bool ui_gpu_recover_device_removed(UiGpu *g) {
+     if (!g) return false;
++    /* Strict diagnostic never silently replaces a fence incarnation. Close
++     * retains or retires old ownership; recreation is separately gated. */
++    if (strict_active(g)) { (void)strict_observe(g); return false; }
+     g->device_removed_count++;
+     g->healthy_presents = 0u;
+     UiWinShared *old_shared = g->shared;
+@@ -1485,7 +1728,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
      ReleaseSRWLockExclusive(&g->receipt_lock);
  }
  
@@ -54,7 +384,7 @@ index 1bb79dd..425759c 100644
      if (!g || !armed.active || armed.submit_serial == 0uLL || d3d_fence == 0uLL) return false;
      bool ok = false;
      AcquireSRWLockExclusive(&g->receipt_lock);
-@@ -1507,6 +1513,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
+@@ -1507,6 +1750,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
                      .window_id = armed.window_id,
                      .stamp_rev = armed.stamp_rev,
                      .d3d_fence = d3d_fence,
@@ -62,7 +392,7 @@ index 1bb79dd..425759c 100644
                  };
                  ok = true;
                  break;
-@@ -1578,6 +1585,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
+@@ -1578,6 +1822,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
          ReleaseSRWLockExclusive(&g->receipt_lock);
          return 0uLL;
      }
@@ -77,7 +407,7 @@ index 1bb79dd..425759c 100644
      uint64_t serial = ++g->receipt_next_serial;
      if (serial == 0uLL) serial = ++g->receipt_next_serial;
      g->armed_receipt = (UiWinArmedReceipt){
-@@ -1621,10 +1636,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1621,10 +1873,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .flags = 0u,
              });
              e->used = false;
@@ -100,7 +430,7 @@ index 1bb79dd..425759c 100644
              win_receipt_push_locked(g, (UiWinReceipt){
                  .host_handle = e->host_handle,
                  .device_gen = e->device_gen,
-@@ -1632,9 +1655,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1632,9 +1892,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .window_id = e->window_id,
                  .stamp_rev = e->stamp_rev,
                  .submit_serial = e->submit_serial,
@@ -113,9 +443,77 @@ index 1bb79dd..425759c 100644
              });
              e->used = false;
          }
-@@ -2063,18 +2086,32 @@ uint64_t ui_gpu_render(
+@@ -1749,11 +2009,19 @@ uint64_t ui_gpu_render(
+     uint32_t ic_prefix = g->icon_run_prefix;
+     g->icon_run_prefix = 0u;
+     if (ic_prefix > run_count) ic_prefix = run_count;
+-    if (!check_device_ok(g) || !configure_targets(g)) {
++    if ((strict_active(g) && !strict_drain(g,false)) ||
++        !check_device_ok(g) || !configure_targets(g)) {
+         finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
+         return 0uLL;
+     }
+     bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
++    /* This diagnostic owner has no Blood/host retirement-ack route yet.
++     * Refuse armed logical work before execution rather than generating a
++     * terminal display receipt for GPU-owned resources. */
++    if (strict_active(g) && armed.active) {
++        finish_win_armed_immediate(g,&armed,UI_WIN_RECEIPT_DROPPED,0u);
++        return 0uLL;
++    }
+     if (use_offscreen && armed.active) {
+         finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_UNKNOWN, UI_WIN_RECEIPT_FLAG_NON_ATOMIC);
+     }
+@@ -1902,7 +2170,12 @@ uint64_t ui_gpu_render(
+     uint64_t t0 = now_us();
+     uint32_t ri = g->ring_ix;
+     g->ring_ix = (g->ring_ix + 1u) % RING_COUNT;
+-    wait_fence_value(g, g->ring_fence[ri]);
++    if (strict_active(g)) {
++        if (!strict_resource_ready(g,g->ring_fence[ri])) {
++            finish_win_armed_immediate(g,&armed,UI_WIN_RECEIPT_DROPPED,0u);
++            return 0uLL;
++        }
++    } else wait_fence_value(g, g->ring_fence[ri]);
+ 
+     // Copy frame data directly into the persistently mapped UPLOAD ring slot.
+     uint8_t *slot_cpu = g->ring_ptr + (size_t)ri * (size_t)g->ring_slot_bytes;
+@@ -1961,7 +2234,7 @@ uint64_t ui_gpu_render(
+         rt_res = g->target_tex;
+         rtv = rtv_cpu(g, RTV_SLOT_HEADLESS);
+         barrier_transition(g->cmd, rt_res, g->target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+-        g->target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++        if (!strict_active(g)) g->target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+     } else {
+         if (!g->swapchain) {
+             (void)ID3D12GraphicsCommandList_Close(g->cmd);
+@@ -1983,7 +2256,14 @@ uint64_t ui_gpu_render(
+     uint32_t dy0 = 0u, dy1 = 0u;
+     bool atlas_dirty = ui_text_take_dirty(g->text, &dy0, &dy1);
+     if (atlas_dirty && dy1 > dy0) {
+-        wait_fence_value(g, g->atlas_fence);
++        if (strict_active(g)) {
++            if (!strict_resource_ready(g,g->atlas_fence)) {
++                ui_text_mark_dirty_range(g->text,dy0,dy1);
++                (void)ID3D12GraphicsCommandList_Close(g->cmd);
++                finish_win_armed_immediate(g,&armed,UI_WIN_RECEIPT_DROPPED,0u);
++                return 0uLL;
++            }
++        } else wait_fence_value(g, g->atlas_fence);
+         uint32_t rows = dy1 - dy0;
+         memcpy(g->atlas_upload_ptr + (size_t)dy0 * UI_ATLAS_DIM, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)rows * UI_ATLAS_DIM);
+         barrier_transition(g->cmd, g->atlas_tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+@@ -2061,24 +2341,47 @@ uint64_t ui_gpu_render(
+         return 0uLL;
+     }
      ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
++    if (strict_active(g) && !strict_begin_execute(g,UI_WIN_WORK_RENDER)) {
++        if (atlas_dirty && dy1 > dy0) ui_text_mark_dirty_range(g->text,dy0,dy1);
++        finish_win_armed_immediate(g,&armed,UI_WIN_RECEIPT_DROPPED,0u);
++        return 0uLL;
++    }
      ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
++    if (strict_active(g) && use_offscreen) g->target_state=D3D12_RESOURCE_STATE_RENDER_TARGET;
  
 +    UiWinWitness witness = ui_win_witness_start(false, 0u, 0u, 0uLL);
      if (!use_offscreen && g->swapchain) {
@@ -136,7 +534,6 @@ index 1bb79dd..425759c 100644
 -            if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
 -                g->device_lost = true;
 -                note_recover_failed(g);
--            }
 +        HRESULT after_hr = armed.active ? IDXGISwapChain3_GetLastPresentCount(g->swapchain, &after) : E_FAIL;
 +        witness = ui_win_witness_start(before_hr == S_OK && phr == S_OK && after_hr == S_OK,
 +            before, after, submitted_ns);
@@ -144,16 +541,27 @@ index 1bb79dd..425759c 100644
 +        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
 +            g->device_lost = true;
 +            note_recover_failed(g);
-             finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
-             return 0uLL;
++            if (!strict_active(g)) {
++                finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
++                return 0uLL;
+             }
+-            finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
+-            return 0uLL;
          }
 -        g->frame_latency_ready = false;
 +        // Even a failed/non-S_OK Present follows ExecuteCommandLists. Signal
 +        // and retire the real GPU work; witness remains Unknown.
      }
  
-     uint64_t sig = ++g->fence_next;
-@@ -2090,7 +2127,7 @@ uint64_t ui_gpu_render(
+-    uint64_t sig = ++g->fence_next;
+-    HRESULT shr = ID3D12CommandQueue_Signal(g->shared->queue, g->fence, sig);
++    uint64_t sig = strict_active(g) ? strict_signal_executed(g) : ++g->fence_next;
++    HRESULT shr = strict_active(g) ? (sig ? S_OK : E_FAIL) :
++        ID3D12CommandQueue_Signal(g->shared->queue, g->fence, sig);
+     if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET || FAILED(shr)) {
+         if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET) {
+             g->device_lost = true;
+@@ -2090,7 +2393,7 @@ uint64_t ui_gpu_render(
      g->ring_fence[ri] = sig;
      if (atlas_dirty) g->atlas_fence = sig;
      if (armed.active && !use_offscreen && g->swapchain) {
@@ -162,6 +570,85 @@ index 1bb79dd..425759c 100644
              finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
          } else {
              armed.active = false;
+@@ -2099,7 +2402,11 @@ uint64_t ui_gpu_render(
+ 
+ 
+     uint64_t t1 = now_us();
+-    if (g->headless) wait_fence_value(g, sig);
++    if (g->headless) {
++        if (strict_active(g)) {
++            if (strict_wait(g,sig)!=UI_WIN_RETIRE_RETIRED) return 0uLL;
++        } else wait_fence_value(g, sig);
++    }
+     if (g->recover_backoff_us != 0uLL) {
+         g->healthy_presents++;
+         if (g->healthy_presents >= RECOVER_HEALTHY_PRESENTS) {
+@@ -2145,7 +2452,9 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+ 
+ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     if (!g || image == 0u || image > MAX_IMAGES) return;
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        if (!strict_drain(g,false)) return;
++    } else wait_gpu_idle(g);
+     COM_RELEASE(g->images[image - 1u].tex);
+     memset(&g->images[image - 1u], 0, sizeof(g->images[image - 1u]));
+ }
+@@ -2172,7 +2481,9 @@ bool ui_gpu_upload_external_pixels(
+ 
+ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
+     if (!g || slot == 0u || slot > UI_MAX_EXTERNAL) return false;
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        if (!strict_drain(g,false)) return false;
++    } else wait_gpu_idle(g);
+     COM_RELEASE(g->externals[slot - 1u].tex);
+     memset(&g->externals[slot - 1u], 0, sizeof(g->externals[slot - 1u]));
+     return true;
+@@ -2197,6 +2508,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+     uint64_t stage_total = (uint64_t)aligned_bpr * (uint64_t)g->px_h;
+     if (stage_total > (uint64_t)SIZE_MAX) return 0uLL;
+ 
++    if (strict_active(g) && !strict_drain(g,false)) return 0uLL;
+     if (!g->readback_buf || g->readback_cap < stage_total) {
+         COM_RELEASE(g->readback_buf);
+         g->readback_cap = 0uLL;
+@@ -2205,13 +2517,13 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+         g->readback_cap = stage_total;
+     }
+ 
+-    wait_gpu_idle(g);
++    if (!strict_active(g)) wait_gpu_idle(g);
+     ID3D12CommandAllocator *alloc = g->allocs[0];
+     if (FAILED(ID3D12CommandAllocator_Reset(alloc)) || FAILED(ID3D12GraphicsCommandList_Reset(g->cmd, alloc, NULL))) {
+         return 0uLL;
+     }
+     barrier_transition(g->cmd, g->target_tex, g->target_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+-    g->target_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
++    if (!strict_active(g)) g->target_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+ 
+     D3D12_TEXTURE_COPY_LOCATION src_loc = {
+         .pResource = g->target_tex,
+@@ -2234,12 +2546,17 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+     };
+     ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dst_loc, 0u, 0u, 0u, &src_loc, NULL);
+     barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+-    g->target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    if (!strict_active(g)) g->target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+ 
+     if (FAILED(ID3D12GraphicsCommandList_Close(g->cmd))) return 0uLL;
+     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
++    if (strict_active(g) && !strict_begin_execute(g,UI_WIN_WORK_READBACK)) return 0uLL;
+     ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
+-    wait_gpu_idle(g);
++    if (strict_active(g)) {
++        g->target_state=D3D12_RESOURCE_STATE_RENDER_TARGET;
++        uint64_t signal=strict_signal_executed(g);
++        if (!signal || strict_wait(g,signal)!=UI_WIN_RETIRE_RETIRED) return 0uLL;
++    } else wait_gpu_idle(g);
+ 
+     const uint8_t *mapped = NULL;
+     D3D12_RANGE read_r = { 0u, (SIZE_T)stage_total };
 diff --git a/pkg/ui/win/present_witness.h b/pkg/ui/win/present_witness.h
 new file mode 100644
 index 0000000..48e8906
@@ -215,5 +702,187 @@ index 0000000..48e8906
 +static inline bool ui_win_witness_settled(UiWinWitness w, uint64_t completed_fence, uint64_t target_fence) {
 +    return target_fence != 0u && completed_fence != UINT64_MAX &&
 +        completed_fence >= target_fence && w.state != UI_WIN_WITNESS_PENDING;
++}
++#endif
+diff --git a/pkg/ui/win/retirement_owner.h b/pkg/ui/win/retirement_owner.h
+new file mode 100644
+index 0000000..c879025
+--- /dev/null
++++ b/pkg/ui/win/retirement_owner.h
+@@ -0,0 +1,176 @@
++#ifndef BLOOD_UI_WIN_RETIREMENT_OWNER_H
++#define BLOOD_UI_WIN_RETIREMENT_OWNER_H
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* Internal native ownership prerequisite. No Win32/D3D calls or COM references
++ * are made here. Embed one tracker in the exact non-copied UiGpu owner; all
++ * operations (including close-table operations) require caller serialization.
++ * Native adapter supplies actual same-fence observations and removal proof;
++ * a presentation receipt or synthetic device_lost flag is never proof. */
++typedef struct { uint64_t device, owner; } UiWinRetireKey;
++typedef enum {
++    UI_WIN_WORK_RENDER, UI_WIN_WORK_UPLOAD, UI_WIN_WORK_READBACK
++} UiWinWorkKind;
++typedef enum {
++    UI_WIN_RETIRE_RETIRED, UI_WIN_RETIRE_PENDING, UI_WIN_RETIRE_RESERVED,
++    UI_WIN_RETIRE_EXECUTED, UI_WIN_RETIRE_RETRY, UI_WIN_RETIRE_UNFENCED,
++    UI_WIN_RETIRE_REMOVED
++} UiWinRetireStatus;
++typedef enum {
++    UI_WIN_RETIRE_CLEAR, UI_WIN_RETIRE_PRE_EXECUTE, UI_WIN_RETIRE_AFTER_EXECUTE,
++    UI_WIN_RETIRE_RESCUE, UI_WIN_RETIRE_QUARANTINED, UI_WIN_RETIRE_CANCELLED_DEVICE
++} UiWinRetirePhase;
++
++typedef struct UiWinRetirement {
++    const struct UiWinRetirement *self; /* stable embedded address; reject copied trackers */
++    UiWinRetireKey key;
++    UiWinRetirePhase phase;
++    UiWinWorkKind kind;
++    uint64_t candidate;   /* monotonically reserved, even on pre-execution cancellation */
++    uint64_t last_queued; /* successful Queue::Signal only */
++    uint64_t completed;   /* observed exact same-fence completion */
++    bool rescue_used;
++    bool close_reserved;
++    bool closing;
++} UiWinRetirement;
++
++static inline bool ui_win_retire_key_eq(UiWinRetireKey a, UiWinRetireKey b) {
++    return a.device != 0 && a.owner != 0 && a.device == b.device && a.owner == b.owner;
++}
++static inline bool ui_win_retire_matches(const UiWinRetirement *r, UiWinRetireKey key) {
++    return r && r->self==r && ui_win_retire_key_eq(r->key,key);
++}
++static inline bool ui_win_retire_init(UiWinRetirement *r, UiWinRetireKey key) {
++    if (!r || r->self || r->key.device || r->key.owner || !key.device || !key.owner) return false;
++    *r=(UiWinRetirement){.self=r,.key=key};
++    return true;
++}
++static inline UiWinRetireStatus ui_win_retire_status(const UiWinRetirement *r) {
++    if (!r || r->self!=r || !r->key.owner || !r->key.device) return UI_WIN_RETIRE_UNFENCED;
++    switch (r->phase) {
++        case UI_WIN_RETIRE_CLEAR:
++            return r->completed < r->last_queued ? UI_WIN_RETIRE_PENDING : UI_WIN_RETIRE_RETIRED;
++        case UI_WIN_RETIRE_PRE_EXECUTE: return UI_WIN_RETIRE_RESERVED;
++        case UI_WIN_RETIRE_AFTER_EXECUTE: return UI_WIN_RETIRE_EXECUTED;
++        case UI_WIN_RETIRE_RESCUE: return UI_WIN_RETIRE_RETRY;
++        case UI_WIN_RETIRE_QUARANTINED: return UI_WIN_RETIRE_UNFENCED;
++        case UI_WIN_RETIRE_CANCELLED_DEVICE: return UI_WIN_RETIRE_REMOVED;
++    }
++    return UI_WIN_RETIRE_UNFENCED;
++}
++/* Prior fence is the actual last use of this specific resource/ring/atlas;
++ * zero only when that resource has never been submitted. Pending work on
++ * another resource does not forbid reuse of a proven-retired ring slot. */
++static inline bool ui_win_retire_can_reuse(const UiWinRetirement *r, UiWinRetireKey key, uint64_t prior) {
++    return ui_win_retire_matches(r,key) && r->close_reserved && !r->closing && r->phase==UI_WIN_RETIRE_CLEAR &&
++           prior <= r->last_queued && prior <= r->completed;
++}
++static inline bool ui_win_retire_reserve(UiWinRetirement *r, UiWinRetireKey key, UiWinWorkKind kind) {
++    if (!ui_win_retire_matches(r,key) || !r->close_reserved || r->closing || r->phase!=UI_WIN_RETIRE_CLEAR ||
++        (kind!=UI_WIN_WORK_RENDER && kind!=UI_WIN_WORK_UPLOAD && kind!=UI_WIN_WORK_READBACK) ||
++        r->candidate>=UINT64_MAX-1u) return false;
++    r->candidate++;r->phase=UI_WIN_RETIRE_PRE_EXECUTE;r->kind=kind;r->rescue_used=false;
++    return true;
++}
++/* Mark immediately BEFORE the native void Execute call. Once marked, even
++ * a subsequent Present failure is post-execution uncertainty. */
++static inline bool ui_win_retire_executing(UiWinRetirement *r, UiWinRetireKey key, uint64_t candidate) {
++    if (!ui_win_retire_matches(r,key) || r->closing || r->phase!=UI_WIN_RETIRE_PRE_EXECUTE ||
++        candidate!=r->candidate) return false;
++    r->phase=UI_WIN_RETIRE_AFTER_EXECUTE;
++    return true;
++}
++static inline bool ui_win_retire_cancel(UiWinRetirement *r, UiWinRetireKey key, uint64_t candidate) {
++    if (!ui_win_retire_matches(r,key) || r->phase!=UI_WIN_RETIRE_PRE_EXECUTE ||
++        candidate!=r->candidate) return false;
++    r->phase=UI_WIN_RETIRE_CLEAR;
++    return true;
++}
++/* Same-queue success or bounded single rescue. Generic failure cannot be
++ * used as actual device removal. Never overwrite the last proven enqueue. */
++static inline bool ui_win_retire_signal_result(UiWinRetirement *r, UiWinRetireKey key,
++        uint64_t attempted, bool success) {
++    if (!ui_win_retire_matches(r,key) || attempted!=r->candidate ||
++        (r->phase!=UI_WIN_RETIRE_AFTER_EXECUTE && r->phase!=UI_WIN_RETIRE_RESCUE)) return false;
++    if (success) {
++        if (!attempted || attempted==UINT64_MAX || attempted<=r->last_queued) return false;
++        r->last_queued=attempted;r->phase=UI_WIN_RETIRE_CLEAR;
++    } else if (r->phase==UI_WIN_RETIRE_AFTER_EXECUTE && attempted<UINT64_MAX-1u) {
++        r->candidate++;r->rescue_used=true;r->phase=UI_WIN_RETIRE_RESCUE;
++    } else {
++        r->phase=UI_WIN_RETIRE_QUARANTINED;
++    }
++    return true;
++}
++static inline bool ui_win_retire_observe_completed(UiWinRetirement *r, UiWinRetireKey key, uint64_t value) {
++    if (!ui_win_retire_matches(r,key) || r->phase==UI_WIN_RETIRE_CANCELLED_DEVICE ||
++        value==UINT64_MAX || value<r->completed || value>r->last_queued) return false;
++    r->completed=value;
++    return true;
++}
++/* Invoke only after the native owner establishes actual removal of this
++ * exact device; the removal sentinel on its own is not accepted above. */
++static inline bool ui_win_retire_removed(UiWinRetirement *r, UiWinRetireKey key) {
++    if (!ui_win_retire_matches(r,key) || r->phase==UI_WIN_RETIRE_CANCELLED_DEVICE) return false;
++    r->phase=UI_WIN_RETIRE_CANCELLED_DEVICE;
++    return true;
++}
++
++/* Bounded, caller-owned close table. Reserve a slot when admitting the
++ * native owner, NOT at close/error. Reservation only remembers borrowed
++ * identity pointers; no second owner, no reference increment. Transfer
++ * moves the one actual owning pointer out of caller storage. A slot does
++ * not become reusable until the destructor has acknowledged completion. */
++typedef enum { UI_WIN_CLOSE_FREE, UI_WIN_CLOSE_RESERVED, UI_WIN_CLOSE_OWNED, UI_WIN_CLOSE_RELEASING } UiWinClosePhase;
++typedef struct UiWinCloseSlot {
++    const struct UiWinCloseSlot *self; /* a reserved/owned slot cannot be copied */
++    UiWinClosePhase phase;
++    UiWinRetireKey key;
++    UiWinRetirement *tracker;
++    uintptr_t owner_address; /* identity only; never dereferenced after destruction */
++    void *payload;
++} UiWinCloseSlot;
++static inline UiWinCloseSlot *ui_win_close_reserve(UiWinCloseSlot *slots, size_t count,
++        UiWinRetireKey key, UiWinRetirement *tracker, void *owner) {
++    if (!slots || !count || !owner || !ui_win_retire_matches(tracker,key) || tracker->close_reserved || tracker->closing ||
++        tracker->phase==UI_WIN_RETIRE_CANCELLED_DEVICE) return NULL;
++    UiWinCloseSlot *free_slot=NULL;
++    for (size_t i=0;i<count;i++) {
++        UiWinCloseSlot *slot=&slots[i];
++        if (slot->phase==UI_WIN_CLOSE_FREE) { if (slot->self) return NULL; if (!free_slot) free_slot=slot;continue; }
++        if (slot->self!=slot) return NULL;
++        if (ui_win_retire_key_eq(slot->key,key) || slot->tracker==tracker || slot->owner_address==(uintptr_t)owner) return NULL;
++    }
++    if (!free_slot) return NULL;
++    *free_slot=(UiWinCloseSlot){.self=free_slot,.phase=UI_WIN_CLOSE_RESERVED,.key=key,.tracker=tracker,.owner_address=(uintptr_t)owner};
++    tracker->close_reserved=true;
++    return free_slot;
++}
++static inline bool ui_win_close_transfer(UiWinCloseSlot *slot, UiWinRetireKey key,
++        UiWinRetirement *tracker, void **source) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_RESERVED || !ui_win_retire_key_eq(slot->key,key) ||
++        !ui_win_retire_matches(tracker,key) || slot->tracker!=tracker || !source || !*source ||
++        slot->owner_address!=(uintptr_t)*source || !tracker->close_reserved || tracker->closing) return false;
++    tracker->closing=true;
++    slot->payload=*source;*source=NULL;
++    slot->phase=UI_WIN_CLOSE_OWNED;
++    return true;
++}
++static inline void *ui_win_close_take_ready(UiWinCloseSlot *slot, UiWinRetireKey key) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_OWNED || !ui_win_retire_key_eq(slot->key,key) ||
++        !ui_win_retire_matches(slot->tracker,key) || !slot->tracker->closing || !slot->payload) return NULL;
++    UiWinRetireStatus status=ui_win_retire_status(slot->tracker);
++    if (status!=UI_WIN_RETIRE_RETIRED && status!=UI_WIN_RETIRE_REMOVED) return NULL;
++    void *owner=slot->payload;
++    slot->payload=NULL;slot->tracker=NULL;slot->phase=UI_WIN_CLOSE_RELEASING;
++    return owner;
++}
++/* Acknowledge only AFTER the exact released owner destructor returned. */
++static inline bool ui_win_close_finish(UiWinCloseSlot *slot, UiWinRetireKey key) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_RELEASING || !ui_win_retire_key_eq(slot->key,key)) return false;
++    *slot=(UiWinCloseSlot){0};
++    return true;
 +}
 +#endif
