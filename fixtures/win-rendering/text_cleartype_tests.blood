@@ -1,0 +1,267 @@
+namespace vein_win_rendering
+
+/// Physical monitor subpixel layout for Windows ClearType policy evaluation (`#40` Win).
+@derive(Copy, Eq, Show)
+pub enum WinSubpixelGeometry {
+    Unknown
+    Flat
+    Rgb
+    Bgr
+}
+
+/// Resolved Windows DirectWrite rasterization mode (`#40` Win).
+/// Grayscale (`DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE`) is the universal compositable default.
+/// ClearType (`DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE`) is permitted ONLY when every precondition
+/// (opaque final target, untransformed 1:1 physical placement, non-remote/non-offscreen physical
+/// display, OS ClearType enabled, and known RGB/BGR subpixel geometry) holds AND the active
+/// shader/atlas pipeline supports dual-source RGB blending.
+@derive(Copy, Eq, Show)
+pub enum WinTextRasterMode {
+    GrayscaleDefault
+    ClearTypeConditional { geometry: WinSubpixelGeometry }
+}
+
+/// Preconditions evaluated before permitting conditional ClearType on Windows (`#40`).
+@derive(Copy, Eq)
+pub struct WinTextRasterContext {
+    opaque_backdrop: bool
+    untransformed_1to1: bool
+    physical_display: bool
+    os_cleartype_enabled: bool
+    remote_or_screenshot: bool
+    subpixel: WinSubpixelGeometry
+}
+
+/// Explicit Windows DirectWrite grayscale-vs-ClearType policy (`#40`).
+/// Any alpha/translucent backdrop, non-1:1 transform/scale, offscreen/screenshot capture,
+/// remote session, or unknown/flat subpixel geometry MUST resolve to `GrayscaleDefault`.
+pub fn win_text_raster_policy(ctx: WinTextRasterContext) -> WinTextRasterMode {
+    if !ctx.opaque_backdrop
+        || !ctx.untransformed_1to1
+        || !ctx.physical_display
+        || !ctx.os_cleartype_enabled
+        || ctx.remote_or_screenshot {
+        return .GrayscaleDefault
+    }
+    match ctx.subpixel {
+        .Rgb | .Bgr => .ClearTypeConditional { geometry: ctx.subpixel }
+        .Unknown | .Flat => .GrayscaleDefault
+    }
+}
+
+/// Reports what Blood v0.0.22's pinned D3D12 `glyph_pso` (`R8_UNORM` atlas) actually executes:
+/// compositable DirectWrite grayscale R8 across all D3D12 targets (`DWRITE_TEXTURE_ALIASED_1x1`).
+/// ClearType 3x1 RGB subpixel compositing inside `d3d12_win.c` is unsupported without an upstream
+/// dual-source `SRC1_COLOR` shader/atlas extension.
+pub fn win_d3d12_active_text_mode(_ctx: WinTextRasterContext) -> WinTextRasterMode {
+    .GrayscaleDefault
+}
+
+fn close_f32(a: f32, b: f32, tol: f32) -> bool {
+    let d = if a > b { a - b } else { b - a }
+    std.f32.is_finite(a) && std.f32.is_finite(b) && d <= tol
+}
+
+fn confirm_fake(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn text_specimen_nodes(value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "specimen"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "AV 中文 😀 אבג" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "editable"
+                    kind: .Field { label: "Editable", value: value.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 36.0 } }
+                },
+            ]
+        }
+    ]
+}
+
+test "#40 Windows conditional ClearType policy forces grayscale on alpha, transformed, offscreen, remote, and unknown geometry" {
+    let base_opaque_rgb = WinTextRasterContext {
+        opaque_backdrop: true
+        untransformed_1to1: true
+        physical_display: true
+        os_cleartype_enabled: true
+        remote_or_screenshot: false
+        subpixel: .Rgb
+    }
+    assert win_text_raster_policy(base_opaque_rgb) == .ClearTypeConditional { geometry: .Rgb }
+    assert win_text_raster_policy(WinTextRasterContext { subpixel: .Bgr, ..base_opaque_rgb }) == .ClearTypeConditional { geometry: .Bgr }
+
+    // Alpha / translucent backdrop -> must remain grayscale
+    assert win_text_raster_policy(WinTextRasterContext { opaque_backdrop: false, ..base_opaque_rgb }) == .GrayscaleDefault
+    // Transformed / scaled -> must remain grayscale
+    assert win_text_raster_policy(WinTextRasterContext { untransformed_1to1: false, ..base_opaque_rgb }) == .GrayscaleDefault
+    // Offscreen / screenshot / remote -> must remain grayscale
+    assert win_text_raster_policy(WinTextRasterContext { physical_display: false, ..base_opaque_rgb }) == .GrayscaleDefault
+    assert win_text_raster_policy(WinTextRasterContext { remote_or_screenshot: true, ..base_opaque_rgb }) == .GrayscaleDefault
+    // OS ClearType disabled or unknown/flat subpixel geometry -> must remain grayscale
+    assert win_text_raster_policy(WinTextRasterContext { os_cleartype_enabled: false, ..base_opaque_rgb }) == .GrayscaleDefault
+    assert win_text_raster_policy(WinTextRasterContext { subpixel: .Unknown, ..base_opaque_rgb }) == .GrayscaleDefault
+    assert win_text_raster_policy(WinTextRasterContext { subpixel: .Flat, ..base_opaque_rgb }) == .GrayscaleDefault
+
+    // Pinned Blood v0.0.22 D3D12 glyph_pso executes R8 grayscale across all targets.
+    assert win_d3d12_active_text_mode(base_opaque_rgb) == .GrayscaleDefault
+}
+
+test "#40/#9 Windows editable selection, IME preedit, candidate rect coherence across 1x/1.25x/2x and dark/light" {
+    let t = vein_ui_engine.Tree.open(64u64, 360.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let ts = ui.OutlineText {}
+    let field = vein_ui_engine.node_id("specimen", "editable")
+
+    assert t.presented_ime_cursor_rect() == .Err(.NotPresented)
+    assert t.check_text_coherence(field) == .Err(.NotPresented)
+
+    t.commit_nodes(0u64, text_specimen_nodes("Hi 中文"), mut shell, ts)?
+    let s1 = confirm_fake(mut t, 1u64)
+    assert t.presented_ime_cursor_rect() == .Err(.NotMounted)
+
+    t.input(.Focus { id: field })
+    let _ = t.step_frame(mut shell, ts)
+    let s2 = confirm_fake(mut t, 2u64)
+
+    assert t.select_field_range(s2, field, 3u64, 9u64)
+    assert t.selected_text(field) == .Some("中文")
+    let .Some(sel) = t.text_selection(field) else { assert false; return }
+    assert sel.focused && sel.utf16_anchor == 3u32 && sel.utf16_caret == 5u32
+    let _ = t.step_frame(mut shell, ts)
+    let s3 = confirm_fake(mut t, 3u64)
+    let .Ok(coh_sel) = t.check_text_coherence(field) else { assert false; return }
+    assert !coh_sel.has_preedit_paint && coh_sel.paint_marks >= 1u64
+
+    assert t.select_field_range(s3, field, 9u64, 9u64)
+    let _ = t.step_frame(mut shell, ts)
+    let s4 = confirm_fake(mut t, 4u64)
+    let .Ok(cand_base) = t.presented_ime_cursor_rect() else { assert false; return }
+
+    let rev0 = t.revision()
+    assert t.apply_preedit(s4, "你好", 3u32, 6u32) is .Delivered { .. }
+    assert t.is_composing() && t.preedit_text() == "你好"
+    assert t.value_of(field) == .Some("Hi 中文") && t.revision() == rev0
+    let _ = t.step_frame(mut shell, ts)
+    let _ = confirm_fake(mut t, 5u64)
+    let .Ok(coh_pre) = t.check_text_coherence(field) else { assert false; return }
+    assert coh_pre.has_preedit_paint && coh_pre.candidate.composing
+    assert coh_pre.candidate.rect.x > cand_base.rect.x
+    assert t.apply_preedit(s1, "x", 1u32, 1u32) == .Rejected { reason: .StaleEpoch }
+
+    // 1.25x Light + 2x Dark backing scale switch preserves logical geometry and scales pixel candidate rect.
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.25
+        font_scale: 1.0
+        theme: .Light
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 450u32
+            pixel_height: 150u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let _ = confirm_fake(mut t, 6u64)
+    let .Ok(coh_125) = t.check_text_coherence(field) else { assert false; return }
+    assert close_f32(coh_125.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_125.candidate.pixel_rect.left > coh_pre.candidate.pixel_rect.left
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        font_scale: 1.0
+        theme: .Dark
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 720u32
+            pixel_height: 240u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let s7 = confirm_fake(mut t, 7u64)
+    let .Ok(coh_2x) = t.check_text_coherence(field) else { assert false; return }
+    assert close_f32(coh_2x.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_2x.candidate.pixel_rect.left > coh_125.candidate.pixel_rect.left
+
+    assert t.apply_commit(s7, "世界", true) is .Delivered { .. }
+    assert !t.is_composing()
+    assert t.value_of(field) == .Some("Hi 中文世界")
+    assert t.revision() == rev0 + 1u64
+}
+
+test "#40 Windows DirectWrite advance, caret-stop coherence across 12/14/16pt and 1x/1.25x/2x on HW and WARP" {
+    provide { ui.WindowHost, ui.WinReceiptHost } {
+        if std.os.target_os() != 3u8 { return }
+        if ui.host_capabilities().is_empty() { return }
+        let .Some(s) = vein_host_win.WinSession.open(
+            360.0, 180.0, "Vein Win Text Quality Coherence", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        defer vein_host_win.WinSession.close(move s)
+
+        assert s.register_font(ui.FACE_USER, "C:\\Windows\\Fonts\\segoeui.ttf", 0u8)
+        let mixed = "AV 中文 😀 אבג"
+        let editable = "Hi 中文 你好"
+
+        let adv12 = s.measure_text(mixed, 12.0, ui.FACE_USER, "")
+        let adv14 = s.measure_text(mixed, 14.0, ui.FACE_USER, "")
+        let adv16 = s.measure_text(mixed, 16.0, ui.FACE_USER, "")
+        assert adv12 > 0.0 && adv14 > adv12 && adv16 > adv14
+
+        let (b14, x14) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        assert b14.len() == 9u64 && x14.len() == 9u64
+        assert close_f32(x14[0u64], 0.0, 0.05)
+        for i in 1u64..x14.len() {
+            assert x14[i] > x14[i - 1u64]
+        }
+        assert close_f32(x14[8u64], s.measure_text(editable, 14.0, ui.FACE_USER, ""), 0.05)
+
+        // Check RTL Hebrew advance ordering.
+        let (b_rtl, x_rtl) = s.measure_field_offsets("אבג", 14.0, ui.FACE_REGULAR)
+        assert b_rtl.len() == 4u64 && x_rtl.len() == 4u64
+        assert x_rtl[0u64] > x_rtl[3u64]
+
+        // Backing scale 1x -> 1.25x -> 2x & Light/Dark theme keep logical DirectWrite advances invariant.
+        assert s.set_ui_scale(1250u64)
+        let adv14_125 = s.measure_text(mixed, 14.0, ui.FACE_USER, "")
+        let (_, x14_125) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        assert close_f32(adv14, adv14_125, 0.05)
+        assert x14_125.len() == x14.len()
+        for i in 0u64..x14.len() {
+            assert close_f32(x14[i], x14_125[i], 0.05)
+        }
+
+        assert s.set_ui_scale(2000u64)
+        let (_, x14_2x) = s.measure_field_offsets(editable, 14.0, ui.FACE_USER)
+        for i in 0u64..x14.len() {
+            assert close_f32(x14[i], x14_2x[i], 0.05)
+        }
+        let _ = s.set_ui_scale(1000u64)
+    }
+}

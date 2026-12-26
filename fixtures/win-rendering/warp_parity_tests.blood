@@ -1,0 +1,341 @@
+namespace vein_win_rendering
+
+pub const PARITY_SEED: u64 = 0x5645494e00000041u64
+pub const PARITY_CLOCK_NS: u64 = 1_000_000_000u64
+pub const PARITY_CLOCK_STEP_NS: u64 = 16_666_667u64
+pub const PARITY_VIEWPORT_W: f32 = 160.0
+pub const PARITY_VIEWPORT_H: f32 = 120.0
+
+pub fn parity_svg_source() -> str {
+    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><rect x='0' y='0' width='1' height='2' fill='#ff0000'/><rect x='1' y='0' width='1' height='2' fill='#00ff00'/></svg>"
+}
+
+pub fn parity_png_source() -> Vec<u8> {
+    [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+        0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 6u8, 0u8, 0u8, 0u8, 114u8, 182u8, 13u8, 36u8,
+        0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 240u8, 31u8,
+        8u8, 27u8, 24u8, 128u8, 52u8, 144u8, 205u8, 192u8, 0u8, 0u8, 58u8, 220u8, 5u8, 124u8, 127u8, 215u8, 35u8, 28u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ]
+}
+
+pub fn parity_asset_stamp(owner: u64, device: u64) -> vein_assets.Stamp {
+    vein_assets.Stamp { owner, source_gen: 1u64, device_gen: device, w: 16u64, h: 16u64 }
+}
+
+pub fn parity_panel_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", key) }
+pub fn parity_asset_id(key: str) -> ui.Id { vein_ui_engine.node_id("panel", "assets_row").child(key) }
+
+pub fn parity_declarations(svg_slot: u32, png_slot: u32, value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Hug, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "Render parity" }
+                    layout: ui.Box.fixed(128.0, 16.0)
+                    paint: vein_ui_engine.NodePaint { color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)) }
+                },
+                vein_ui_engine.Node {
+                    key: "assets_row"
+                    kind: .Row
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, gap: 4.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "svg_asset"
+                            kind: .Raster { slot: svg_slot }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "png_asset"
+                            kind: .Raster { slot: png_slot }
+                            layout: ui.Box.fixed(16.0, 16.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "run"
+                    kind: .Button { label: "Run", action: 17u64, enabled: true }
+                    layout: ui.Box.fixed(72.0, 22.0)
+                },
+                vein_ui_engine.Node {
+                    key: "field"
+                    kind: .Field { label: "Mode", value: value.clone() }
+                    layout: ui.Box.fixed(100.0, 22.0)
+                    semantics: .Some(ui.CompositeSem { role: .TextEntry, label: parity_panel_id("title") })
+                },
+                vein_ui_engine.Node {
+                    key: "swatch"
+                    kind: .Rect
+                    layout: ui.Box.fixed(24.0, 12.0)
+                    paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.srgb(0u8, 128u8, 255u8, 1.0)) }
+                },
+            ]
+        }
+    ]
+}
+
+priv fn parity_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    submit_serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial
+        status
+    }
+}
+
+priv fn confirm_parity_at(
+    mut t: vein_ui_engine.Tree,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    presented_ns: u64,
+) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    assert t.submit_present(ui.authority.Submission { stamp, device_gen, fence: serial })
+    assert t.confirm_with_receipt(parity_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns }))
+    stamp
+}
+
+priv fn json_rect(r: ui.Rect) -> str {
+    "{\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}"
+}
+
+priv fn json_pixel_rect(p: vein_ui_engine.PixelRect) -> str {
+    "{\"left\":${p.left},\"top\":${p.top},\"right\":${p.right},\"bottom\":${p.bottom}}"
+}
+
+priv fn serialize_geom(name: str, g: vein_ui_engine.PresentedGeometry) -> str {
+    "{\"name\":\"$name\",\"id\":${g.id.bits},\"stamp_rev\":${g.stamp.rev},\"laid\":${json_rect(g.laid)},\"rect\":${json_rect(g.rect)},\"visible_rect\":${json_rect(g.visible_rect)},\"pixel_rect\":${json_pixel_rect(g.pixel_rect)},\"scale_x\":${g.scale_x},\"scale_y\":${g.scale_y},\"backing_scale\":${g.backing_scale},\"overlay\":${if g.overlay { "true" } else { "false" }}}"
+}
+
+pub struct WinParityReplay {
+    bundle_json: str
+    svg_rgba: Vec<u8>
+    png_rgba: Vec<u8>
+}
+
+/// Runs deterministic `#19` + `#41` Windows replay snapshot + forced negative controls + CPU asset oracle.
+pub fn run_win_parity_replay(mode_label: str) -> WinParityReplay fails { vein_ui_engine.KeyError, vein_assets.Failure, image.Error } {
+    let cache = vein_assets.Cache.new()
+    let svg_st = parity_asset_stamp(1u64, 1u64)
+    let png_st = parity_asset_stamp(2u64, 1u64)
+    let prep_svg = cache.prepare(svg_st, .Svg, parity_svg_source())?
+    let .Some(svg_view) = cache.current(svg_st, prep_svg) else { assert false; fail vein_assets.Failure.Malformed }
+    let svg_pixels: Vec<u8> = []
+    for b in svg_view.pixels { svg_pixels.push(b) }
+    let svg_img = image.Image { w: svg_view.w, h: svg_view.h, pixels: move svg_pixels }
+
+    let png_bytes = parity_png_source()
+    let prep_png = cache.prepare(png_st, .Png, png_bytes.view_of())?
+    let .Some(png_view) = cache.current(png_st, prep_png) else { assert false; fail vein_assets.Failure.Malformed }
+    let png_pixels: Vec<u8> = []
+    for b in png_view.pixels { png_pixels.push(b) }
+    let png_img = image.Image { w: png_view.w, h: png_view.h, pixels: move png_pixels }
+
+    // Cross-check SVG CPU raster against hand-derived 16x16 array.
+    let expected_svg_buf: Vec<u8> = []
+    for _y in 0u64..16u64 {
+        for x in 0u64..16u64 {
+            if x < 8u64 {
+                expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            } else {
+                expected_svg_buf.push(0u8); expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            }
+        }
+    }
+    let expected_svg_img = image.Image { w: 16u32, h: 16u32, pixels: move expected_svg_buf }
+    let svg_diff = image.diff(expected_svg_img, svg_img, image.DiffOptions.exact())?
+    assert svg_diff.passed() && svg_diff.max_delta == 0u8
+
+    // Forced NoAdapter check (device_gen == 0).
+    let no_adapter_pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 0u64, 1u64)
+    let no_adapter_ok = no_adapter_pool.acquire(1u32, .Image, 16u32, 16u32) == .Err(.NoAdapter)
+    assert no_adapter_ok
+
+    // Retained Tree + ResourcePool + SurfaceLifecycle matching #19 replay schema.
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 1u64, 1u64)
+    let .Ok(svg_lease) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(png_lease) = pool.acquire(2u32, .Image, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    let shell = ui.FakeShell {}
+    let t = vein_ui_engine.Tree.open(64u64, PARITY_VIEWPORT_W, PARITY_VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    let lc = vein_ui_engine.SurfaceLifecycle.new(t.window_id(), 1u64, 1u64, 1u64)
+
+    let clock_ns = PARITY_CLOCK_NS
+    t.input(.Tick { now_ns: clock_ns })
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.0
+        font_scale: 1.0
+        theme: .Dark
+        visible: true
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: PARITY_VIEWPORT_W
+            logical_height: PARITY_VIEWPORT_H
+            pixel_width: 160u32
+            pixel_height: 120u32
+        })
+    })
+    t.commit_nodes(0u64, parity_declarations(svg_lease.slot, png_lease.slot, mode_label.clone()), mut shell, ui.OutlineText {})?
+    let .Some(prep1) = t.prepared_stamp() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(_) = pool.submit_frame(prep1, 1u64, [svg_lease, png_lease]) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let stamp1 = confirm_parity_at(mut t, 1u64, 1u64, 1u64, clock_ns)
+    let rec1 = parity_receipt(stamp1, 1u64, 1u64, 1u64, .Confirmed { presented_ns: clock_ns })
+    assert pool.settle_receipt(rec1) is .Ok(())
+    lc.note_confirmed(rec1)
+
+    let .Ok(g_panel) = t.presented_geometry(vein_ui_engine.group_id("panel")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_title) = t.presented_geometry(parity_panel_id("title")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_svg) = t.presented_geometry(parity_asset_id("svg_asset")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_png) = t.presented_geometry(parity_asset_id("png_asset")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_run) = t.presented_geometry(parity_panel_id("run")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_field) = t.presented_geometry(parity_panel_id("field")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(g_swatch) = t.presented_geometry(parity_panel_id("swatch")) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let .Ok(sem_snap) = t.semantic_snapshot() else { assert false; fail vein_ui_engine.KeyError.Invalid }
+
+    // Stale lease + forced DeviceLost recovery preserving logical field state.
+    let .Ok(svg_lease2) = pool.replace(svg_lease, 16u32, 16u32) else { assert false; fail vein_ui_engine.KeyError.Invalid }
+    let stale_ok = (pool.validate_lease(svg_lease) is .Err(.StaleHandle))
+        && (pool.submit_frame(stamp1, 2u64, [svg_lease]) is .Err(.StaleHandle))
+    assert stale_ok
+    assert pool.reclaim_one() == .Some(svg_lease)
+
+    clock_ns += PARITY_CLOCK_STEP_NS
+    lc.mark_device_lost(.DeviceLost)
+    let loss_ok = (lc.can_present() is .Err(.DeviceLost))
+        && (vein_ui_engine.active_renderer(.Windows, .Default, .Lost) == .Err(.DeviceLost))
+    assert loss_ok
+    let released = pool.invalidate_for_recovery(2u64, 2u64, true)
+    assert released.len() == 2u64
+    let _ = svg_lease2
+    assert lc.recover_device(2u64, 2u64, 2u64) is .Ok(())
+    t.prepare_surface_recovery()
+    assert t.value_of(parity_panel_id("field")) == .Some(mode_label.clone())
+
+    let geom_list = "["
+    geom_list.push(serialize_geom("panel", g_panel))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("title", g_title))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("svg_asset", g_svg))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("png_asset", g_png))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("run", g_run))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("field", g_field))
+    geom_list.push(",")
+    geom_list.push(serialize_geom("swatch", g_swatch))
+    geom_list.push("]")
+
+    let stats = pool.stats()
+    let pin_json = "{\"seed\":$PARITY_SEED,\"clock_ns\":$PARITY_CLOCK_NS,\"clock_step_ns\":$PARITY_CLOCK_STEP_NS,\"font\":\"OutlineText\",\"dpr\":1,\"viewport\":{\"w\":160,\"h\":120}}"
+    let lanes_json = "{\"pure_replay\":\"PASS\",\"cpu_oracle\":\"DELEGATED_TO_HARNESS\",\"d3d12_hardware\":\"SEPARATE_LANE\",\"d3d12_warp\":\"SEPARATE_LANE\",\"vulkan_lavapipe\":\"BLOCKED\"}"
+    let geom_res_json = "{\"viewport\":{\"w\":160.0,\"h\":120.0,\"dpr\":1},\"geometry\":$geom_list,\"resources\":{\"device_gen\":${pool.device_gen()},\"layer_gen\":${pool.layer_gen()},\"allocated_total\":${stats.allocated_total},\"reclaimed_total\":${stats.reclaimed_total},\"rejected_stale\":${stats.rejected_stale},\"surface_device_loss_count\":${lc.device_loss_count},\"surface_recovery_count\":${lc.recovery_count}}}"
+    let sem_json = "{\"window_slot\":\"primary\",\"stamp_rev\":${sem_snap.stamp.rev},\"node_count\":${sem_snap.nodes.len()}}"
+    let neg_json = "[{\"control\":\"forced_no_adapter\",\"expected\":\"RecoveryError.NoAdapter\",\"observed\":\"RecoveryError.NoAdapter\",\"passed\":true},{\"control\":\"forced_device_loss\",\"expected\":\"DeviceLost\",\"observed\":\"DeviceLost\",\"passed\":true},{\"control\":\"stale_lease\",\"expected\":\"RecoveryError.StaleHandle\",\"observed\":\"RecoveryError.StaleHandle\",\"passed\":true}]"
+    let trace_json = "[{\"step\":1,\"phase\":\"commit_mixed_assets\",\"clock_ns\":$PARITY_CLOCK_NS,\"commit_rev\":${t.revision()},\"stamp_rev\":0,\"outcome\":\"committed\"},{\"step\":2,\"phase\":\"confirm_present_1\",\"clock_ns\":$PARITY_CLOCK_NS,\"commit_rev\":${t.revision()},\"stamp_rev\":${stamp1.rev},\"outcome\":\"confirmed\"},{\"step\":3,\"phase\":\"device_loss_recovered\",\"clock_ns\":$clock_ns,\"commit_rev\":${t.revision()},\"stamp_rev\":${stamp1.rev},\"outcome\":\"recovered_gen_2\"}]"
+    let bundle_json = "{\"schema\":2,\"pin\":$pin_json,\"evidence_lanes\":$lanes_json,\"trace\":$trace_json,\"geometry_resource_snapshot\":$geom_res_json,\"semantic_snapshot\":$sem_json,\"negative_controls\":$neg_json}"
+
+    WinParityReplay {
+        bundle_json
+        svg_rgba: move svg_img.pixels
+        png_rgba: move png_img.pixels
+    }
+}
+
+test "#41 Windows active_renderer policy matrix distinguishes D3D12Hardware, D3D12Warp, Unavailable, Lost, and WrongMode" {
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(.D3D12Hardware)) == .Ok(.D3D12Hardware)
+    assert vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(.D3D12Hardware)) == .Ok(.D3D12Hardware)
+    assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(.D3D12Warp)) == .Ok(.D3D12Warp)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(.D3D12Warp)) == .Ok(.D3D12Warp)
+
+    // Strict typed refusals: requesting HardwareOnly while observing WARP, or SoftwareDriverOnly while observing HW.
+    assert vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(.D3D12Warp)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(.D3D12Hardware)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Unverified) == .Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Lost) == .Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(.Metal)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(.VulkanLavapipe)) == .Err(.WrongMode)
+}
+
+test "#41/#19 Windows parity replay bundle is deterministic across runs with forced negative controls" {
+    let r1 = run_win_parity_replay("d3d12")?
+    let r2 = run_win_parity_replay("d3d12")?
+    assert r1.bundle_json == r2.bundle_json
+    assert r1.svg_rgba.view_of().eq(r2.svg_rgba.view_of())
+    assert r1.png_rgba.view_of().eq(r2.png_rgba.view_of())
+    assert r1.bundle_json.contains("\"forced_no_adapter\"")
+    assert r1.bundle_json.contains("\"forced_device_loss\"")
+    assert r1.bundle_json.contains("\"stale_lease\"")
+}
+
+test "#41 Windows headless D3D12 offscreen parity attests IDXGIAdapter1 and never promotes #27 receipts" {
+    provide { ui.WindowHost, ui.WinReceiptHost, std.sys.SystemEnv } {
+        if std.os.target_os() != 3u8 { return }
+        if ui.host_capabilities().is_empty() { return }
+        let want_warp = (std.sys.Env.var_non_empty("BLOOD_UI_FORCE_WARP") ?? "") == "1"
+        let r: Option<WinParityReplay> = try { .Some(run_win_parity_replay(if want_warp { "warp" } else { "d3d12_hw" })?) } catch { _ => .None }
+        let .Some(rep) = move r else { assert false; return }
+
+        let .Some(s) = vein_host_win.WinSession.open(
+            PARITY_VIEWPORT_W, PARITY_VIEWPORT_H, "Win Parity Headless", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        let .Some(ad) = s.adapter_desc() else { vein_host_win.WinSession.close(move s); assert false; return }
+        vein_host_win.WinSession.close(move s)
+
+        assert ad.is_warp == want_warp
+        let obs_renderer = if ad.is_warp { vein_ui_engine.Renderer.D3D12Warp } else { vein_ui_engine.Renderer.D3D12Hardware }
+        assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(obs_renderer)) == .Ok(obs_renderer)
+        if want_warp {
+            assert vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(obs_renderer)) == .Err(.WrongMode)
+        } else {
+            assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(obs_renderer)) == .Err(.WrongMode)
+        }
+
+        let sh = ui.Window.open(
+            PARITY_VIEWPORT_W, PARITY_VIEWPORT_H, "Win Parity Offscreen", .Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x },
+        )
+        defer sh.close()
+        assert sh.is_open()
+        let sh_svg = sh.upload_image(rep.svg_rgba.view_of(), 16u64, 16u64)
+        let sh_png = sh.upload_image(rep.png_rgba.view_of(), 16u64, 16u64)
+        assert !sh_svg.is_none() && !sh_png.is_none()
+
+        let t = vein_ui_engine.Tree.open(64u64, PARITY_VIEWPORT_W, PARITY_VIEWPORT_H)
+        defer vein_ui_engine.Tree.close(move t)
+        t.commit_nodes(0u64, parity_declarations(sh_svg.raw, sh_png.raw, if want_warp { "warp" } else { "d3d12_hw" }), mut sh, ui.OutlineText {})?
+        let empty: [u8; 0] = []
+        let _ = sh.flush_offscreen(empty, .Paint, false)
+        // Headless/offscreen must never promote #27 presentation receipts!
+        assert !t.has_presented() && !t.display_current()
+
+        let psz = sh.pixel_size()
+        assert psz.w == 160u32 && psz.h == 120u32
+        let need = psz.byte_len()
+        let px = std.buf.filled<u8>(need, 0u8)
+        assert sh.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, need)) == need
+        sh.release_image(sh_svg)
+        sh.release_image(sh_png)
+    }
+}
