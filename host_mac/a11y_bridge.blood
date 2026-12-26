@@ -109,7 +109,8 @@ pub fn MacSession.invoke_semantic_action(
     id: ui.Id,
     expected_owner: Option<ui.authority.Owner>,
     kind: vein_ui_engine.SemanticActionKind,
-) -> Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError> {
+) -> Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError> needs { ui.MacReceiptHost } {
+    s.sync_identity()
     s.tree.invoke_semantic_action(expected_stamp, id, expected_owner, kind)
 }
 
@@ -264,11 +265,13 @@ priv fn node_flags_byte(st: vein_ui_engine.SemanticState) -> u8 {
 /// (`a11y_mac.m`) via `WindowHost.a11y_update`, encoding composite roles/checked/ranges
 /// into `UiA11yNode.reserved` and parent-relative bounds.
 pub fn MacSession.sync_confirmed_a11y(
-    s: MacSession,
+    mut s: MacSession,
     mut bridge: MacA11yBridge,
-) -> bool needs { ui.WindowHost } {
+) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
     if s.closed || !s.window.is_open() || s.host_handle == 0u64 { return false }
     if !s.window.has_cap(ui.CAP_A11Y) { return false }
+    s.sync_identity()
+    if !s.tree.display_current() { return false }
     let .Ok(snap) = s.tree.semantic_snapshot() else { return false }
 
     let removed: Vec<u64> = []
@@ -345,8 +348,9 @@ pub fn MacSession.sync_confirmed_a11y(
 pub fn MacSession.route_a11y_host_event(
     mut s: MacSession,
     ev: ui.engine.HostEvent,
-) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> {
+) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> needs { ui.MacReceiptHost } {
     if ev.kind != ui.engine.EV_A11Y_ACTION { return .None }
+    s.sync_identity()
     let id = ui.engine.a11y_event_id(ev)
     let act: Option<vein_ui_engine.SemanticActionKind> = if ev.mods == MAC_A11Y_ACT_PRESS {
         .Some(.Press)

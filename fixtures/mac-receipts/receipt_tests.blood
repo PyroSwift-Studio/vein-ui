@@ -300,6 +300,10 @@ test "MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknow
             if ReceiptTestSeam.test_inject(handle, p5.host_handle, p5.device_gen, p5.layer_gen, p5.window_id, p5.stamp.rev, p5.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 99999999u64) != 1u64 && step == 0u64 { step = 61u64 }
             if !(s2.poll_receipts() is .RejectedStale) && step == 0u64 { step = 62u64 }
             if s2.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 63u64 }
+            // The old frame remains inspectable, but a new native layer cannot
+            // inherit its route authority before its own displayed receipt.
+            if !(s2.route_normalized(s2.presented_stamp(), .Cancel) is .Rejected { reason: .Unconfirmed }) && step == 0u64 { step = 67u64 }
+            if !(s2.invoke_semantic_action(s2.presented_stamp(), a_id, .None, .Press) is .Err(.NotPresented)) && step == 0u64 { step = 68u64 }
 
             // Bounded mailbox overflow (> 64 records): oldest evicted, newest drained cleanly, snapshot intact.
             for k: u64 in 0u64..80u64 {
@@ -307,6 +311,22 @@ test "MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknow
             }
             let _ = s2.poll_receipts()
             if s2.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 65u64 }
+
+            // Fresh injected receipt restores authority. Bypass MacSession's
+            // resize helper to simulate the native layer changing before a
+            // resize event or receipt has been polled by the consumer.
+            if !s2.step_and_present() && step == 0u64 { step = 69u64 }
+            if s2.pending_receipt() is .Some(p6) {
+                if ReceiptTestSeam.test_inject(handle, p6.host_handle, p6.device_gen, p6.layer_gen, p6.window_id, p6.stamp.rev, p6.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 999999999u64) != 1u64 && step == 0u64 { step = 70u64 }
+                if !(s2.poll_receipts() is .Promoted { .. }) && step == 0u64 { step = 71u64 }
+                let fresh = s2.presented_stamp()
+                if !(s2.route_normalized(fresh, .Cancel) is .Delivered { .. }) && step == 0u64 { step = 72u64 }
+                ui.WindowHost.set_logical_size(handle, 360u32, 240u32)
+                let actual: [ui.MacReceiptIdentity; 1] = [ui.MacReceiptIdentity.default()]
+                if (ui.MacReceiptHost.identity(handle, mut actual) != 1u64 || actual[0u64].layer_gen == p6.layer_gen) && step == 0u64 { step = 73u64 }
+                if !(s2.route_normalized(fresh, .Cancel) is .Rejected { reason: .Unconfirmed }) && step == 0u64 { step = 74u64 }
+                if !(s2.invoke_semantic_action(fresh, a_id, .None, .Press) is .Err(.NotPresented)) && step == 0u64 { step = 75u64 }
+            } else if step == 0u64 { step = 76u64 }
         } else {
             if step == 0u64 { step = 66u64 }
         }

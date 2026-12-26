@@ -257,17 +257,23 @@ priv fn MacSession.retire_pending_as_dropped(mut s: MacSession) {
     }
 }
 
-fn MacSession.sync_identity(mut s: MacSession) needs { ui.MacReceiptHost } {
-    let .Some(ident) = query_identity(s.host_handle) else {
-        s.device_gen = 0u64
-        s.layer_gen = 0u64
+/// A new native target (including a scale transition) cannot inherit the
+/// displayed route authority of the old target. Preserve the last snapshot
+/// for inspection, but require a new confirmed frame before accepting input.
+priv fn MacSession.observe_identity(mut s: MacSession, device: u64, layer: u64) {
+    if device != s.device_gen || layer != s.layer_gen {
+        s.device_gen = device
+        s.layer_gen = layer
         s.retire_pending_as_dropped()
-        return
+        s.tree.revoke_presentation_authority()
     }
-    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
-        s.device_gen = ident.device_gen
-        s.layer_gen = ident.layer_gen
-        s.retire_pending_as_dropped()
+}
+
+fn MacSession.sync_identity(mut s: MacSession) needs { ui.MacReceiptHost } {
+    if query_identity(s.host_handle) is .Some(ident) {
+        s.observe_identity(ident.device_gen, ident.layer_gen)
+    } else {
+        s.observe_identity(0u64, 0u64)
     }
 }
 
@@ -351,15 +357,12 @@ priv fn MacSession.validate_record(mut s: MacSession, rec: ui.MacReceiptRecord) 
         return s.last_outcome
     }
     let .Some(ident) = query_identity(s.host_handle) else {
+        s.observe_identity(0u64, 0u64)
         s.stats.rejected_closed += 1u64
         s.last_outcome = .RejectedClosed
         return s.last_outcome
     }
-    if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
-        s.device_gen = ident.device_gen
-        s.layer_gen = ident.layer_gen
-        s.retire_pending_as_dropped()
-    }
+    s.observe_identity(ident.device_gen, ident.layer_gen)
     if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen {
         s.stats.rejected_stale += 1u64
         s.last_outcome = .RejectedStale
@@ -452,6 +455,7 @@ priv fn ReceiptOutcome.is_settlement(o: ReceiptOutcome) -> bool {
 
 pub fn MacSession.poll_receipts(mut s: MacSession) -> ReceiptOutcome needs { ui.WindowHost, ui.MacReceiptHost } {
     if s.closed || s.host_handle == 0u64 { return .RejectedClosed }
+    s.sync_identity()
     let empty_rec = ui.MacReceiptRecord.default()
     let buf: [ui.MacReceiptRecord; 64] = [empty_rec; 64]
     let n = ui.MacReceiptHost.poll(s.host_handle, mut buf)

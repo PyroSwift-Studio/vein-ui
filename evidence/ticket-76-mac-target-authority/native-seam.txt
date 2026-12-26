@@ -1,0 +1,12 @@
+query-v2 test scope=reaching
+vein_mac_receipts.MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknown, offscreen, adopt, and overflow receipts (depth 0, Direct) native
+  fail cases=1: 2026-12-26 16:13:20.428 b6fa4e94208a2985ea75357e07a095db8b326cc8d7bf1dbe54322ff974a685dd.bin[25610:51607493] Failure on line 688 in function id scheduleApplicationNotification(LSNotificationCode, NSWorkspaceNotificationCenter *): noErr == _LSModifyNotification(notificationID, 1, &code, 0, NULL, NULL, NULL)
+2026-12-26 16:13:20.453 b6fa4e94208a2985ea75357e07a095db8b326cc8d7bf1dbe54322ff974a685dd.bin[25610:51607493] IOSurfaceSharedEventAddEventListener failed: 10000003
+blood failure: assert failed in vein_mac_receipts:vein_mac_receipts.MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknown, offscreen, adopt, and overflow receipts#a1ff80d06355 (fixtures/mac-receipts/receipt_tests.blood:184)
+
+2026-12-26 16:13:20.428 b6fa4e94208a2985ea75357e07a095db8b326cc8d7bf1dbe54322ff974a685dd.bin[25610:51607493] Failure on line 688 in function id scheduleApplicationNotification(LSNotificationCode, NSWorkspaceNotificationCenter *): noErr == _LSModifyNotification(notificationID, 1, &code, 0, NULL, NULL, NULL)
+2026-12-26 16:13:20.453 b6fa4e94208a2985ea75357e07a095db8b326cc8d7bf1dbe54322ff974a685dd.bin[25610:51607493] IOSurfaceSharedEventAddEventListener failed: 10000003
+blood failure: assert failed in vein_mac_receipts:vein_mac_receipts.MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknown, offscreen, adopt, and overflow receipts#a1ff80d06355 (fixtures/mac-receipts/receipt_tests.blood:184)
+
+  rerun: blood test 'vein_mac_receipts.MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknown, offscreen, adopt, and overflow receipts' --engine native
+listed=0 picked=1 executed=1 passed=0 failed=1 skipped=0 refused=0

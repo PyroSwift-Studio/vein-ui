@@ -143,7 +143,8 @@ pub fn MacSession.route_normalized(
     mut s: MacSession,
     stamp: ui.authority.Stamp,
     ev: vein_ui_engine.NormalizedInput,
-) -> vein_ui_engine.RoutedInput {
+) -> vein_ui_engine.RoutedInput needs { ui.MacReceiptHost } {
+    s.sync_identity()
     s.tree.route_input(stamp, ev)
 }
 
@@ -156,10 +157,10 @@ pub fn MacSession.route_host_event_displayed(
     ev: ui.engine.HostEvent,
 ) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.MacReceiptHost } {
     if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
+    s.sync_identity()
     if ev.kind == ui.engine.EV_RESIZE {
         s.logical_w = ev.a.to_f32() / 16.0
         s.logical_h = ev.b.to_f32() / 16.0
-        s.sync_identity()
         s.tree.input(.Resize { width: s.logical_w, height: s.logical_h })
         return .None
     }
