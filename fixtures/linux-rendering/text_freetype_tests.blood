@@ -1,0 +1,310 @@
+namespace vein_linux_rendering
+
+fn confirm_text_tree(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn editable_specimen_nodes(value: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "specimen"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: "AV fi I1l אבג" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "editable"
+                    kind: .Field { label: "Editable", value: value.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 36.0 } }
+                },
+            ]
+        }
+    ]
+}
+
+@derive(Copy)
+struct SpecimenText {}
+
+priv fn specimen_span_w(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> f32 {
+    let sc = font.effective_scale()
+    let from = at.to_u64()
+    let to = std.num.min<u64>(from + len.to_u64(), bytes.len())
+    let w: f32 = 0.0
+    for k in from..to {
+        let b = bytes[k]
+        if b == 'i' || b == 'l' || b == ' ' { w += 4.0 * sc }
+        else if b == 'W' || b == 'M' { w += 13.0 * sc }
+        else if ui.utf8_is_lead(b) { w += 8.5 * sc }
+    }
+    w
+}
+
+impl ui.engine.TextSystem for SpecimenText {
+    fn line(_t: SpecimenText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: specimen_span_w(font, bytes, at, len), h: 16.0 * sc, base: 12.0 * sc }
+    }
+    fn wrap(_t: SpecimenText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, _width: f32) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: specimen_span_w(font, bytes, at, len), h: 16.0 * sc, base: 12.0 * sc }
+    }
+    fn empty(_t: SpecimenText, font: ui.Font) -> ui.engine.GlyphMetrics {
+        let sc = font.effective_scale()
+        ui.engine.GlyphMetrics { w: 0.0, h: 16.0 * sc, base: 12.0 * sc }
+    }
+}
+
+fn check_grayscale_no_rgb_fringing(px: [u8], total_bytes: u64, bg_g: u8, max_ch_diff: u64) -> (u64, u64) {
+    let ink: u64 = 0u64
+    let partial: u64 = 0u64
+    let i: u64 = 0u64
+    while i + 3u64 < total_bytes {
+        let b = px[i]
+        let g = px[i + 1u64]
+        let r = px[i + 2u64]
+        let a = px[i + 3u64]
+        if abs_diff_u8(b, g) > max_ch_diff || abs_diff_u8(g, r) > 1u64 || abs_diff_u8(b, r) > max_ch_diff {
+            assert b == g
+            assert g == r
+            assert b == r
+        }
+        assert a == 255u8
+        let diff = abs_diff_u8(g, bg_g)
+        if diff > 2u64 {
+            ink += 1u64
+            if diff < 120u64 { partial += 1u64 }
+        }
+        i += 4u64
+    }
+    (ink, partial)
+}
+
+fn horizontal_luma_centroid_x(px: [u8], w: u32, h: u32) -> f64 {
+    let sum_wx: f64 = 0.0
+    let sum_w: f64 = 0.0
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let idx = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            let lum = px[idx + 1u64].to_f64()
+            if lum > 0.0 {
+                sum_wx += x.to_f64() * lum
+                sum_w += lum
+            }
+        }
+    }
+    if sum_w > 0.0 { sum_wx / sum_w } else { 0.0 }
+}
+
+test "#40 portable editable selection, preedit, candidate rect, and geometry coherence across 1x/1.25x/2x" {
+    let t = vein_ui_engine.Tree.open(64u64, 360.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let ts = SpecimenText {}
+    let field = vein_ui_engine.node_id("specimen", "editable")
+
+    assert t.presented_ime_cursor_rect() == .Err(.NotPresented)
+    assert t.check_text_coherence(field) == .Err(.NotPresented)
+
+    t.commit_nodes(0u64, editable_specimen_nodes("Hi אב"), mut shell, ts)?
+    let s1 = confirm_text_tree(mut t, 1u64)
+    assert t.presented_ime_cursor_rect() == .Err(.NotMounted)
+
+    t.input(.Focus { id: field })
+    let _ = t.step_frame(mut shell, ts)
+    let s2 = confirm_text_tree(mut t, 2u64)
+
+    assert t.select_field_range(s2, field, 3u64, 7u64)
+    assert t.selected_text(field) == .Some("אב")
+    let .Some(sel_info) = t.text_selection(field) else { assert false; return }
+    assert sel_info.focused && sel_info.utf16_anchor == 3u32 && sel_info.utf16_caret == 5u32
+    let _ = t.step_frame(mut shell, ts)
+    let s3 = confirm_text_tree(mut t, 3u64)
+    let .Ok(coh_sel) = t.check_text_coherence(field) else { assert false; return }
+    assert !coh_sel.has_preedit_paint && coh_sel.paint_marks >= 1u64
+
+    assert t.select_field_range(s3, field, 7u64, 7u64)
+    let _ = t.step_frame(mut shell, ts)
+    let s4 = confirm_text_tree(mut t, 4u64)
+    let .Ok(cand_base) = t.presented_ime_cursor_rect() else { assert false; return }
+
+    let rev_before = t.revision()
+    assert t.apply_preedit(s4, "ג", 2u32, 2u32) is .Delivered { .. }
+    assert t.is_composing() && t.preedit_text() == "ג"
+    assert t.value_of(field) == .Some("Hi אב") && t.revision() == rev_before
+    let _ = t.step_frame(mut shell, ts)
+    let _ = confirm_text_tree(mut t, 5u64)
+    let .Ok(coh_pre) = t.check_text_coherence(field) else { assert false; return }
+    assert coh_pre.has_preedit_paint && coh_pre.candidate.composing
+    assert coh_pre.candidate.rect.x > cand_base.rect.x
+    assert t.apply_preedit(s1, "x", 1u32, 1u32) == .Rejected { reason: .StaleEpoch }
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.25
+        font_scale: 1.0
+        theme: .Light
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 450u32
+            pixel_height: 150u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let _ = confirm_text_tree(mut t, 6u64)
+    let .Ok(coh_125) = t.check_text_coherence(field) else { assert false; return }
+    assert coh_125.has_preedit_paint
+    assert close_f32(coh_125.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_125.candidate.pixel_rect.left > coh_pre.candidate.pixel_rect.left
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        font_scale: 1.0
+        theme: .Dark
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 360.0
+            logical_height: 120.0
+            pixel_width: 720u32
+            pixel_height: 240u32
+        })
+    })
+    let _ = t.step_frame(mut shell, ts)
+    let s7 = confirm_text_tree(mut t, 7u64)
+    let .Ok(coh_2x) = t.check_text_coherence(field) else { assert false; return }
+    assert close_f32(coh_2x.candidate.rect.x, coh_pre.candidate.rect.x, 0.01)
+    assert coh_2x.candidate.pixel_rect.left > coh_125.candidate.pixel_rect.left
+
+    assert t.apply_commit(s7, "ג", true) is .Delivered { .. }
+    assert !t.is_composing()
+    assert t.value_of(field) == .Some("Hi אבג")
+    assert t.revision() == rev_before + 1u64
+}
+
+test "#40 Linux FreeType/HarfBuzz advances, RTL caret stops, grayscale AA, translucent safety, and subpixel shift" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(ls) = vein_host_linux.LinuxSession.open(
+            TEXT_SPEC_W, TEXT_SPEC_H, "Vein Linux Text Metrics",
+            ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move ls)
+        assert ls.register_font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8)
+        assert ls.register_font(ui.FACE_USER + 1u8, DEJAVU_MONO_PATH, 0u8)
+
+        let adv12 = ls.measure_text(TEXT_SAMPLE_MIXED, 12.0, ui.FACE_USER, "")
+        let adv14 = ls.measure_text(TEXT_SAMPLE_MIXED, 14.0, ui.FACE_USER, "")
+        let adv16 = ls.measure_text(TEXT_SAMPLE_MIXED, 16.0, ui.FACE_USER, "")
+        assert adv12 > 0.0 && adv14 > adv12 && adv16 > adv14
+
+        let .Some(fm14) = ls.font_metrics(14.0, ui.FACE_USER) else { assert false; return }
+        assert fm14.valid() && fm14.ascent > 0.0 && fm14.descent > 0.0
+
+        let (b_ltr, x_ltr) = ls.measure_field_offsets("AV fi I1l", 14.0, ui.FACE_USER)
+        assert b_ltr.len() == 10u64 && x_ltr.len() == 10u64
+        assert close_f32(x_ltr[0u64], 0.0, 0.05)
+        for k in 1u64..x_ltr.len() {
+            assert x_ltr[k] > x_ltr[k - 1u64]
+        }
+
+        let (b_rtl, x_rtl) = ls.measure_field_offsets(TEXT_SAMPLE_RTL, 14.0, ui.FACE_USER)
+        let adv_rtl = ls.measure_text(TEXT_SAMPLE_RTL, 14.0, ui.FACE_USER, "")
+        assert b_rtl.len() == 4u64 && x_rtl.len() == 4u64
+        assert close_f32(x_rtl[3u64], 0.0, 0.05) && close_f32(x_rtl[0u64], adv_rtl, 0.05)
+        for k in 1u64..x_rtl.len() {
+            assert x_rtl[k] < x_rtl[k - 1u64]
+        }
+
+        let (b_ed, x_ed) = ls.measure_field_offsets(TEXT_SAMPLE_EDIT, 14.0, ui.FACE_USER)
+        let adv_ed = ls.measure_text(TEXT_SAMPLE_EDIT, 14.0, ui.FACE_USER, "")
+        assert b_ed.len() == 7u64 && x_ed.len() == 7u64
+        assert close_f32(x_ed[0u64], 0.0, 0.05) && close_f32(x_ed[6u64], adv_ed, 0.05)
+        assert x_ed[1u64] > x_ed[0u64] && x_ed[2u64] > x_ed[1u64] && x_ed[3u64] > x_ed[2u64]
+        assert x_ed[4u64] > x_ed[5u64] && x_ed[4u64] > x_ed[3u64] && x_ed[5u64] > x_ed[3u64]
+
+        assert ls.set_ui_scale(1250u64)
+        let adv14_125 = ls.measure_text(TEXT_SAMPLE_MIXED, 14.0, ui.FACE_USER, "")
+        assert close_f32(adv14, adv14_125, 0.05)
+        assert ls.set_ui_scale(1000u64)
+
+        let sh = ui.Window.open(
+            TEXT_SPEC_W, TEXT_SPEC_H, "Vein Linux Text Quality",
+            ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x },
+        )
+        defer sh.close()
+        assert sh.is_open()
+        assert sh.font(ui.FACE_USER, DEJAVU_SANS_PATH, 0u8)
+        assert sh.font(ui.FACE_USER + 1u8, DEJAVU_MONO_PATH, 0u8)
+
+        let scales: [u64; 3] = [1000u64, 1250u64, 2000u64]
+        for sc_milli in scales {
+            assert sh.set_ui_scale(sc_milli)
+            let .Some(surf_dark) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 0u8) else {
+                assert false; return
+            }
+            let .Some(dark) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 1u8) else {
+                assert false; return
+            }
+            let .Some(half_on_mid) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 2u8) else {
+                assert false; return
+            }
+            let .Some(light) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 3u8) else {
+                assert false; return
+            }
+            let .Some(half_on_surf) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 4u8) else {
+                assert false; return
+            }
+
+            let total = surf_dark.w.to_u64() * surf_dark.h.to_u64() * 4u64
+            let (ink_s, part_s) = check_grayscale_no_rgb_fringing(surf_dark.bgra.view_of(), total, 22u8, 2u64)
+            let (ink_d, part_d) = check_grayscale_no_rgb_fringing(dark.bgra.view_of(), total, 0u8, 1u64)
+            let (ink_h, part_h) = check_grayscale_no_rgb_fringing(half_on_mid.bgra.view_of(), total, half_on_mid.bgra[1u64], 1u64)
+            let (ink_l, part_l) = check_grayscale_no_rgb_fringing(light.bgra.view_of(), total, 255u8, 1u64)
+            let (ink_hs, _) = check_grayscale_no_rgb_fringing(half_on_surf.bgra.view_of(), total, half_on_surf.bgra[1u64], 2u64)
+            assert ink_s > 40u64 && part_s > 10u64
+            assert ink_d > 40u64 && part_d > 10u64
+            assert ink_h > 40u64 && part_h > 10u64
+            assert ink_l > 40u64 && part_l > 10u64
+            assert ink_hs > 40u64
+            assert surf_dark.bgra[0u64] == 24u8 && surf_dark.bgra[1u64] == 22u8 && surf_dark.bgra[2u64] == 22u8
+            assert dark.bgra[1u64] == 0u8 && light.bgra[1u64] == 255u8
+            assert half_on_mid.bgra[1u64] >= 85u8 && half_on_mid.bgra[1u64] <= 102u8
+        }
+
+        assert sh.set_ui_scale(1000u64)
+        let .Some(rest) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.0, 1u8) else {
+            assert false; return
+        }
+        let .Some(shifted) = render_linux_text_specimen(mut sh, TEXT_SAMPLE_NEUTRAL, 14.0, ui.FACE_USER, 0.5, 1u8) else {
+            assert false; return
+        }
+        assert !std.bytes.eq(rest.bgra.view_of(), shifted.bgra.view_of())
+        let c0 = horizontal_luma_centroid_x(rest.bgra.view_of(), rest.w, rest.h)
+        let c1 = horizontal_luma_centroid_x(shifted.bgra.view_of(), shifted.w, shifted.h)
+        assert c1 > c0 + 0.15 && c1 < c0 + 0.85
+
+        let tree = vein_ui_engine.Tree.open(64u64, TEXT_SPEC_W, TEXT_SPEC_H)
+        defer vein_ui_engine.Tree.close(move tree)
+        let ft = vein_host_linux.LinuxFreeTypeTextSystem.capture(sh, tree)
+        tree.commit_nodes(0u64, editable_specimen_nodes("Hi"), mut sh, ft)?
+        let _ = sh.flush_offscreen([], .Paint, false)
+        assert !tree.has_presented() && !tree.display_current()
+    }
+}

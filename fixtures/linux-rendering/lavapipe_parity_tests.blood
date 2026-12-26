@@ -1,0 +1,51 @@
+namespace vein_linux_rendering
+
+test "#41 Linux VulkanLavapipe policy matrix and live Mesa llvmpipe adapter classification" {
+    assert vein_ui_engine.active_renderer(.Linux, .SoftwareDriverOnly, .Active(.VulkanLavapipe)) == .Ok(.VulkanLavapipe)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Active(.VulkanLavapipe)) == .Ok(.VulkanLavapipe)
+    assert vein_ui_engine.active_renderer(.Linux, .HardwareOnly, .Active(.VulkanLavapipe)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Linux, .HardwareOnly, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Lost) == .Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Unverified) == .Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Active(.Metal)) == .Err(.WrongMode)
+
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            PARITY_VIEWPORT_W, PARITY_VIEWPORT_H, "Vein Linux Lavapipe Adapter",
+            ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+
+        let info = s.adapter_info()
+        assert info.backend_kind == .Headless
+        assert info.classification == .SoftwareLavapipe
+        assert info.adapter_type == ui.LINUX_ADAPTER_CPU
+        assert info.vendor_id == 0x10005u32
+        assert info.name.contains("llvmpipe")
+
+        let observed = vein_ui_engine.RendererObservation.Active(.VulkanLavapipe)
+        assert vein_ui_engine.active_renderer(.Linux, .SoftwareDriverOnly, observed) == .Ok(.VulkanLavapipe)
+        assert vein_ui_engine.active_renderer(.Linux, .HardwareOnly, observed) == .Err(.WrongMode)
+    }
+}
+
+test "#41 CPU pkg/svg and pkg/image oracle matches wgpu-native llvmpipe offscreen readback" {
+    let r1 = run_linux_parity_replay()?
+    let r2 = run_linux_parity_replay()?
+    assert r1.bundle_json == r2.bundle_json
+    assert r1.svg_rgba.view_of().eq(r2.svg_rgba.view_of())
+    assert r1.png_rgba.view_of().eq(r2.png_rgba.view_of())
+    assert r1.bundle_json.contains("\"vulkan_lavapipe\":\"SEPARATE_SOFTWARE_LANE\"")
+    assert r1.bundle_json.contains("\"vulkan_hardware\":\"BLOCKED\"")
+    assert r1.bundle_json.contains("\"vulkan_hardware_absent_refusal\"")
+    assert r1.bundle_json.contains("\"forced_no_adapter\"")
+    assert r1.bundle_json.contains("\"forced_device_loss\"")
+    assert r1.bundle_json.contains("\"stale_lease\"")
+
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost } {
+        let off = render_linux_parity_offscreen(r1.svg_rgba.view_of(), r1.png_rgba.view_of())?
+        assert off.code == 0u8 && off.bright > 0u64 && off.bgra_hex.len == 76800u64 * 2u64
+    }
+}
