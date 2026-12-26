@@ -1,0 +1,20 @@
+Evidence directory: <isolated-stage>\build\win-host-20261226_104500
+Staged patch flow cleanly.
+Staged patch anchors cleanly.
+Staged patch planned-grid cleanly.
+Staged patch composite cleanly.
+Staged patch environment cleanly.
+Staged patch wheel-residual cleanly.
+Staged patch win-host cleanly.
+Staged patch win-present-witness cleanly.
+Staged patch win-uia-ime cleanly.
+=== Exact patched D3D12 SDK syntax ===
+=== Blood headless WinHost fixture ===
+ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0
+=== Blood build WinHost native ===
+ok: built vein_win_host_native.main -> <isolated-stage>\build\win-host-20261226_104500\vein_win_host_native.exe
+EXACT_NATIVE_BINARY=<isolated-stage>\build\win-host-20261226_104500\vein_win_host_native.exe
+
+Algorithm       Hash                                                                   Path
+---------       ----                                                                   ----
+SHA256          E6BA4A54C2CE8127B4620E6F4A746CC3555E8CA41857A5569425C829A50B5DE0       C:\Users\tiany\AppData\Local\Te��

@@ -1,0 +1,4 @@
+WIN_ADAPTER_DESC mode=windowed desc=AMD Radeon RX 6900 XT vendor=4098 device=29631 flags=0 warp=false dgen=1 lgen=1 scgen=1 removed=0
+PRESENTED_1 serial=3 presented_ns=47912281250000 dgen=1 lgen=1 header_w=360.0 pixel_w=360
+PRESENT_AUTHORITY_PENDING_OK
+PRESENT_AUTHORITY_RECOVERY_OK

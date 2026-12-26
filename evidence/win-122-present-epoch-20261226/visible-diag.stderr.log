@@ -1,0 +1,52 @@
+D122_SUB serial=1 kind=1 before_hr=00000000 before=0 present_hr=00000000 after_hr=00000000 after=1 submitted_ns=47911028854100 witness=0
+D122_STAT serial=1 hr=887a000b expected=1 id=0 refresh=0 sync_refresh=0 sample_ns=0 now=47911038092300 submitted=47911028854100 state=2 fence=6 target=6
+D122_SUB serial=2 kind=1 before_hr=00000000 before=1 present_hr=00000000 after_hr=00000000 after=2 submitted_ns=47911120159000 witness=0
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911122199000 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911150352800 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911181391600 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911212900700 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911243572900 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911274074800 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911305227600 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911320847600 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911350611900 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911381408800 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911412426600 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911442808400 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911474260700 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911504458500 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911535760100 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911565480400 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911596448100 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911627901100 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911659048000 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911689178500 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911720546300 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911751485800 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911782734600 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911814117000 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911830141400 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911861117800 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911891842300 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911923051900 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911954589900 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47911985698100 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912016454900 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912046848300 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912077655200 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912108244200 submitted=47911120159000 state=0 fence=7 target=7
+D122_STAT serial=2 hr=00000000 expected=2 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912139144300 submitted=47911120159000 state=2 fence=7 target=7
+D122_SUB serial=3 kind=1 before_hr=00000000 before=2 present_hr=00000000 after_hr=00000000 after=3 submitted_ns=47912231292800 witness=0
+D122_STAT serial=3 hr=00000000 expected=3 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912231692700 submitted=47912231292800 state=0 fence=7 target=8
+D122_STAT serial=3 hr=00000000 expected=3 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912246900600 submitted=47912231292800 state=0 fence=8 target=8
+D122_STAT serial=3 hr=00000000 expected=3 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912263391400 submitted=47912231292800 state=0 fence=8 target=8
+D122_STAT serial=3 hr=00000000 expected=3 id=1 refresh=1533155 sync_refresh=1533155 sample_ns=47911093750000 now=47912279417000 submitted=47912231292800 state=0 fence=8 target=8
+D122_STAT serial=3 hr=00000000 expected=3 id=3 refresh=1533193 sync_refresh=1533193 sample_ns=47912281250000 now=47912296242400 submitted=47912231292800 state=1 fence=8 target=8
+D122_SUB serial=4 kind=1 before_hr=00000000 before=3 present_hr=00000000 after_hr=00000000 after=4 submitted_ns=47912298396500 witness=0
+D122_STAT serial=4 hr=00000000 expected=4 id=3 refresh=1533193 sync_refresh=1533193 sample_ns=47912281250000 now=47912301210300 submitted=47912298396500 state=0 fence=11 target=9
+D122_STAT serial=4 hr=00000000 expected=4 id=3 refresh=1533193 sync_refresh=1533193 sample_ns=47912281250000 now=47912317466600 submitted=47912298396500 state=0 fence=11 target=9
+D122_STAT serial=4 hr=00000000 expected=4 id=3 refresh=1533193 sync_refresh=1533193 sample_ns=47912281250000 now=47912333675100 submitted=47912298396500 state=0 fence=11 target=9
+D122_STAT serial=4 hr=00000000 expected=4 id=4 refresh=1533195 sync_refresh=1533195 sample_ns=47912343750000 now=47912349966400 submitted=47912298396500 state=1 fence=11 target=9
+D122_SUB serial=5 kind=1 before_hr=00000000 before=4 present_hr=00000000 after_hr=00000000 after=5 submitted_ns=47912427809700 witness=0
+D122_STAT serial=5 hr=887a000b expected=5 id=4 refresh=1533195 sync_refresh=1533195 sample_ns=47912343750000 now=47912428199700 submitted=47912427809700 state=2 fence=14 target=14
+WIN_HOST_NATIVE_FAIL code=39 armed=5 promoted=2 dropped=0 stale=1 active=0 pend=0
