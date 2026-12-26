@@ -51,3 +51,52 @@ The checked-in runner generalizes the tested isolated compile/run steps by requi
 **NO-GO**: production authority migration, WSI commit correlation, clock-domain conversion to engine MONOTONIC, physical output, X11 display proof, broad #125 closure.
 
 Primary protocol: [presentation-time XML exact project mirror revision](https://github.com/wayland-mirror/wayland-protocols/blob/18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95/stable/presentation-time/presentation-time.xml#L73-L137) and [presented/discarded fields](https://github.com/wayland-mirror/wayland-protocols/blob/18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95/stable/presentation-time/presentation-time.xml#L223-L294), plus [Wayland core protocol](https://wayland.freedesktop.org/docs/html/apa.html). Existing [Vein Linux host patch](https://github.com/pyro-swift/vein-ui/blob/43c7825189d410b6c4f193e3812726ea75f405d0/patches/blood-v0.0.22-linux-host.patch#L189-L205) currently labels successful render return as display; this fixture only establishes a path toward replacing that with real exact evidence.
+
+## Opt-in shared CPU packet witness (follow-up to #148 / #125)
+
+The existing direct surface transport can now accept an explicitly scoped
+CPU packet specimen before the exact content commit. This is not a new
+shell or a production renderer. Use the existing isolated Weston runner
+with an existing pinned Blood source checkout:
+
+```sh
+python3 fixtures/linux-presentation/run_fixture.py --out /tmp/vein125-CPU-NEW \
+  --cpu-core-source /path/to/already-pinned-blood-source
+```
+
+The optional mode stages the actual pinned Blood `QuadInst`/clip ABI and
+extracts only the exact shared `ui_cpu_raster.h` from #148, checking the
+known source UI tree and the patch header SHA. No downloads or extra
+dependencies. CPU source stage/pure tests and optional real Weston run
+remain independent of the Windows witness/CPU and Linux WGPU patch
+chains. The existing three solid-color receipt modes stay unchanged
+without this opt-in.
+
+The new `cpu-packet` native mode fills a fresh owned memfd-backed XRGB8888
+buffer using the shared CPU core, comparing every pixel to a simple
+scalar primary-color oracle and refusing the entire malformed last-quad
+packet before touching backing pixels. A second valid packet uses a
+different primary color. Only accepted bytes are attached and paired
+with the exact next-content-commit feedback via the existing receipt
+fixture. No unsupported packet type is silently ignored; this initial
+helper deliberately admits only opaque flat quads, direct or indexed
+clipping, one ordered layer/zero bands, little-endian output and bounded
+geometry/counts. No text, stroke, overlay, rounding or image support is
+implied. A known compositor feedback event proves that commit's
+presentation protocol, not physical pixels or engine MONOTONIC
+authority. Native compile/runner qualification and actual feedback
+remain to be verified on an approved isolated Linux lane.
+
+Production migration must retain the existing LinuxShell connection,
+surface, configure/hide/resume and input/IME/A11y owner. The pinned
+Wayland shell currently creates `UiGpu` unconditionally and has separate
+surface commits for initial configure, min-size and hide/remap. A
+future native CPU opt-in has to place the shared packet raster and
+bounded wl_shm buffers inside that exact shell's content-commit owner,
+with no intervening lifecycle commit between feedback request and
+content commit; surface/geometry generations invalidate pending receipts
+before each non-content transition. No WGPU submission, frame callback
+or buffer release may stand in for display. Keep Strict WSI Submitted/
+Unknown and the default renderer untouched until qualified. This
+specimen neither imports a second presentation owner into the product
+nor promotes a Tree or input route.

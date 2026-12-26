@@ -1,0 +1,19 @@
+{
+  "binary_sha256": "a736b8c958004bdef8c0a307b9bc18e5a01325dc53c5f0c5726f6f55003e6a43",
+  "protocol_sha256": {
+    "xdg-shell.xml": "9d9e27038ca722f159a361293f8c6cd270dab907ab52de5b8ecfbb8d6b9651c2",
+    "presentation-time.xml": "dffac93bcb2bb1d8c385e72b8a8c2c0d4d79a336866322f3ba886dce2b27b1e2"
+  },
+  "source_sha256": {
+    "receipt125.h": "95105f4b1a57f8cadccda1c949b4afc4eae91c96cbf95c80d6c3a2b9fba8f44f",
+    "receipt_test.c": "10eb04bbd45839554210eef06110122d29d85f689031400caa6809aa82141029",
+    "presentation_fixture.c": "2a9f2dd4259718237f1b2f35533029cb690da5f10037df28dfe2d316c2966a72",
+    "cpu_packet.h": "3f7f1bafbecabc974dcb829ca99d4b61a3872f8c079051d96eb99eca3a8083cd",
+    "cpu_packet_test.c": "b25eb8bc5e0d105ad3a979edab3fc715b21e4fd7605f6415d4b8be9995d9e8b7"
+  },
+  "cpu_core_headers_sha256": {
+    "mac/ui_types.h": "653f6a698ece2b21ea0c631c396ff56f465affcc02e362297194cc9c2af26426",
+    "ui_clips.h": "d24502cd826fe0b789783e8beb695506c5002dfd3d96841538759559f7a678d9",
+    "ui_cpu_raster.h": "aae8350eea0566b721a9db33686f732f557f27ff651d19562aa70c3ff9479ffd"
+  }
+}
