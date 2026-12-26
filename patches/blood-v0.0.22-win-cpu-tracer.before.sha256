@@ -1,0 +1,5 @@
+11909de8ba39a7bd09509fad43313c8a4202e412b213f3eaeb5c573742e92103  pkg/ui/package.blood
+82d0e082be137dcfa433aa33c618579ac51471d3f674eca9a313236d8f7d3a9f  pkg/ui/win/d3d12_win.c
+bf37bc32d39ab645cc65772dc77894aac509d60c505be9a1a78b3c55362da437  pkg/ui/win/shell_win.c
+efd2faac5a23bf44d4e5c5feca0bf2d3b5de528aa5b09f6864c0bc9569138722  pkg/ui/win/text_win.c
+25f4372fe0c129906211e9a9ecbb48d55ed75653a216476dc5c4bd10c6f1cfa0  pkg/ui/win/ui_win.h

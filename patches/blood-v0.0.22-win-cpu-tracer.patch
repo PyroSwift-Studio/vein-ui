@@ -1,0 +1,802 @@
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index ce00934..82fe22e 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -47,7 +47,7 @@ Package {
+         }
+         // Zero-external-DLL Windows native desktop shell: owned D3D12 + DirectWrite + Win32/DComp + UIA.
+         windows: Link {
+-            c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
++            c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/cpu_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
+             include_dirs: ["win", "mac"]
+             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+             libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
+diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
+new file mode 100644
+index 0000000..cb53093
+--- /dev/null
++++ b/pkg/ui/win/cpu_win.c
+@@ -0,0 +1,247 @@
++/* Test-only CPU packet adapter for the existing Windows shell.
++ * No HWND creation, DXGI, DComp, device or queue here.
++ * Bounded subset; strict rejection is atomic and never represents display authority. */
++#include <windows.h>
++#include <stdlib.h>
++#include "ui_win.h"
++#include "../ui_clips.h"
++#define GLYPH_CAP 16384u
++#define RASTER_CLIPS 1024u
++#define PIXEL_CAP (16u*1024u*1024u)
++typedef struct Pixel { uint8_t r,g,b,a; } Pixel;
++typedef struct Bitmap { Pixel *pixels; uint32_t *dib; int w,h; } Bitmap;
++struct UiCpu {
++    HWND hwnd;
++    UiText *text;
++    int w,h;
++    float scale;
++    Bitmap front,offscreen;
++    UiCpuResult last;
++    uint64_t sequence,front_sequence,paint_count;
++};
++
++static float clamp01(float x){return fminf(1,fmaxf(0,x));}
++static uint8_t byte(float x){return (uint8_t)lroundf(clamp01(x)*255);}
++static float enc(float x){return x<=.0031308f?12.92f*x:1.055f*powf(x,1.f/2.4f)-.055f;}
++static float dec(float x){return x<=.04045f?x/12.92f:powf((x+.055f)/1.055f,2.4f);}
++static bool finite4(blood_f32x4 v){for(int i=0;i<4;i++)if(!isfinite(v[i])||fabsf(v[i])>32768)return false;return true;}
++static bool zero4(blood_f32x4 v){return v[0]==0&&v[1]==0&&v[2]==0&&v[3]==0;}
++static bool halfzero(blood_f16x4 v){return v[0]==0&&v[1]==0&&v[2]==0&&v[3]==0;}
++static bool rectok(blood_f32x4 v){return finite4(v)&&v[2]>=0&&v[3]>=0;}
++static bool inkok(blood_f16x4 v){if(!isfinite((float)v[3])||v[3]<0||v[3]>1)return false;for(int i=0;i<3;i++)if(!isfinite((float)v[i])||v[i]<0||v[i]>v[3])return false;return true;}
++static uint32_t runclip(const TextRun*r){uint32_t n;memcpy(&n,&r->clip,sizeof(n));return n;}
++static bool goodclip(uint32_t n,const ClipRect*c,uint64_t cn){return n==UI_NO_CLIP||(n<cn&&rectok(c[n].rect)&&zero4(c[n].radii));}
++static bool inside(blood_f32x4 v,float x,float y){return x>=v[0]&&x<v[0]+v[2]&&y>=v[1]&&y<v[1]+v[3];}
++static bool inclip(uint32_t n,const ClipRect*c,float x,float y){return n==UI_NO_CLIP||inside(c[n].rect,x,y);}
++static int lower(float x,int cap){return (int)fmaxf(0,fminf((float)cap,floorf(x)));}
++static int upper(float x,int cap){return (int)fmaxf(0,fminf((float)cap,ceilf(x)));}
++static void blend(Pixel *d,blood_f16x4 ink,float coverage){
++    float a=(float)ink[3]*coverage, inv=1-a;
++    d->r=byte((float)ink[0]*coverage+(float)d->r/255*inv);
++    d->g=byte((float)ink[1]*coverage+(float)d->g/255*inv);
++    d->b=byte((float)ink[2]*coverage+(float)d->b/255*inv);
++    d->a=byte(a+(float)d->a/255*inv);
++}
++static void dispose(Bitmap*b){free(b->pixels);free(b->dib);memset(b,0,sizeof(*b));}
++static void draw_quad(Bitmap*b,const QuadInst*q,const ClipRect*c,float s){
++    uint32_t ix=(q->flags&UI_FLAG_CLIP_INDEX)?q->flags>>16:UI_NO_CLIP;
++    for(int y=lower(q->rect[1]*s,b->h);y<upper((q->rect[1]+q->rect[3])*s,b->h);y++)
++      for(int x=lower(q->rect[0]*s,b->w);x<upper((q->rect[0]+q->rect[2])*s,b->w);x++){
++        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
++        if(inside(q->rect,px,py)&&inclip(ix,c,px,py)&&((q->flags&UI_FLAG_CLIP_INDEX)||zero4(q->clip)||inside(q->clip,px,py)))
++          blend(&b->pixels[(size_t)y*b->w+x],q->fill,1);
++      }
++}
++static void draw_stroke(Bitmap*b,const StrokeInst*q,const ClipRect*c,float s){
++    float x0=q->ctrl[0],y0=q->ctrl[1],x1=q->end_w[0],y1=q->end_w[1],hw=q->end_w[2];
++    float dx=x1-x0,dy=y1-y0,len2=dx*dx+dy*dy,pad=hw+1/s;
++    bool roundcap=(q->meta[2]&1u)!=0;
++    if(len2<=0&&!roundcap)return;
++    for(int y=lower((fminf(y0,y1)-pad)*s,b->h);y<upper((fmaxf(y0,y1)+pad)*s,b->h);y++)
++      for(int x=lower((fminf(x0,x1)-pad)*s,b->w);x<upper((fmaxf(x0,x1)+pad)*s,b->w);x++){
++        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
++        if(!inclip(q->meta[0],c,px,py))continue;
++        float t=len2>0?((px-x0)*dx+(py-y0)*dy)/len2:0;
++        if(!roundcap&&(t<0||t>1))continue;
++        t=clamp01(t);
++        float d=hypotf(px-(x0+t*dx),py-(y0+t*dy));
++        float a=clamp01(.5f+(hw-d)*s);
++        if(a>0)blend(&b->pixels[(size_t)y*b->w+x],q->ink,a);
++      }
++}
++static float sample(const uint8_t*atlas,float u,float v){
++    int x=(int)floorf(u*UI_ATLAS_DIM),y=(int)floorf(v*UI_ATLAS_DIM);
++    if(x<0||y<0||x>=(int)UI_ATLAS_DIM||y>=(int)UI_ATLAS_DIM)return 0;
++    return (float)atlas[(size_t)y*UI_ATLAS_DIM+x]/255;
++}
++static float adjusted_cov(float a,float lum,float ink_srgb,float bg){
++    float bg_lin=dec(bg),den=lum-bg_lin;
++    return fabsf(den)<.02f?a:clamp01((dec(bg+(ink_srgb-bg)*a)-bg_lin)/den);
++}
++static float text_cov(float a,blood_f16x4 color,unsigned pol){
++    float lum=clamp01((.2126f*(float)color[0]+.7152f*(float)color[1]+.0722f*(float)color[2])/fmaxf((float)color[3],1e-6f));
++    float es=enc(lum);
++    if(pol==1)return adjusted_cov(a,lum,es,.94f);
++    if(pol==2)return adjusted_cov(a,lum,es,.06f);
++    float t=clamp01((es-.35f)/.30f);t=t*t*(3-2*t);
++    return adjusted_cov(a,lum,es,.94f)*(1-t)+adjusted_cov(a,lum,es,.06f)*t;
++}
++static void draw_glyph(Bitmap*b,const GlyphInst*g,const ClipRect*c,uint32_t cn,const uint8_t*atlas,float s){
++    float x0=floorf(g->pos[0]),y0=floorf(g->pos[1]),fx=g->pos[0]-x0,fy=g->pos[1]-y0;
++    float w=(float)g->size[0],h=(float)g->size[1],u0=(float)g->uv_pos[0],v0=(float)g->uv_pos[1];
++    float du=(float)g->uv_size[0]/fmaxf(w,1),dv=(float)g->uv_size[1]/fmaxf(h,1),tx=1.f/UI_ATLAS_DIM;
++    uint32_t clip=g->clip_ix&0xffffu,pol=g->clip_ix>>30u;
++    if(clip>=cn||w<=0||h<=0)return;
++    for(int y=lower(y0,b->h);y<upper(y0+h+ceilf(fy),b->h);y++)
++      for(int x=lower(x0,b->w);x<upper(x0+w+ceilf(fx),b->w);x++){
++        float px=(float)x+.5f,py=(float)y+.5f,cx=px-x0,cy=py-y0;
++        if(!inside(c[clip].rect,px/s,py/s))continue;
++        float u=u0+cx*du,v=v0+cy*dv;
++        float a=(cx<=w&&cy<=h)?sample(atlas,u,v):0;
++        float b10=(cx>=1&&cy<=h)?sample(atlas,u-tx,v):0;
++        float b01=(cy>=1&&cx<=w)?sample(atlas,u,v-tx):0;
++        float b11=(cx>=1&&cy>=1)?sample(atlas,u-tx,v-tx):0;
++        float cov=(a*(1-fx)+b10*fx)*(1-fy)+(b01*(1-fx)+b11*fx)*fy;
++        if(cov>.002f)blend(&b->pixels[(size_t)y*b->w+x],g->color,text_cov(cov,g->color,pol));
++      }
++}
++
++UiCpu *ui_cpu_create(void *hwnd,UiText *text,uint32_t width,uint32_t height,float scale){
++    if(!text)return NULL;
++    UiCpu *cpu=calloc(1,sizeof(*cpu));if(!cpu)return NULL;
++    cpu->hwnd=(HWND)hwnd;cpu->text=text;
++    if(!ui_cpu_resize(cpu,width,height,scale)){ui_cpu_destroy(cpu);return NULL;}
++    return cpu;
++}
++void ui_cpu_destroy(UiCpu *cpu){if(cpu){dispose(&cpu->front);dispose(&cpu->offscreen);free(cpu);}}
++bool ui_cpu_resize(UiCpu *cpu,uint32_t width,uint32_t height,float scale){
++    if(!cpu)return false;
++    double w=(double)width*scale,h=(double)height*scale;
++    bool valid=isfinite(w)&&isfinite(h)&&scale>=.5f&&w>=1&&h>=1&&w<=8192&&h<=8192;
++    int pw=valid?(int)lround(w):0,ph=valid?(int)lround(h):0;
++    valid=valid&&(uint64_t)pw*(uint64_t)ph<=PIXEL_CAP;
++    if(!valid||pw!=cpu->w||ph!=cpu->h||scale!=cpu->scale){
++        dispose(&cpu->front);dispose(&cpu->offscreen);cpu->front_sequence=0;cpu->last=UI_CPU_HOST_MISMATCH;
++        if(cpu->hwnd)InvalidateRect(cpu->hwnd,NULL,FALSE);
++    }
++    cpu->w=valid?pw:0;cpu->h=valid?ph:0;cpu->scale=scale;
++    return valid;
++}
++static UiCpuResult submit_packet(UiCpu *cpu,bool display,const QuadInst*q,uint64_t qn,const TextRun*r,uint64_t rn,
++    const uint8_t*text,uint64_t tn,const StrokeInst*s,uint64_t sn,const ClipRect*clips,uint64_t cn,
++    uint64_t tris,uint64_t icons,uint64_t images,uint64_t glyphs){
++
++
++    if(!cpu || !cpu->text || cpu->w<=0 || cpu->h<=0 || (display&&!cpu->hwnd))return UI_CPU_HOST_MISMATCH;
++    float scale=cpu->scale;
++    UiText *text_engine=cpu->text;
++    if(display){RECT r;if(!GetClientRect(cpu->hwnd,&r)||r.right!=cpu->w||r.bottom!=cpu->h||IsIconic(cpu->hwnd))return UI_CPU_HOST_MISMATCH;}
++    if(qn>512||rn>128||sn>512||cn>RASTER_CLIPS||rn>RASTER_CLIPS-cn||tn>65536)return UI_CPU_MALFORMED;
++    if((qn&&!q)||(rn&&!r)||(sn&&!s)||(cn&&!clips)||(tn&&!text))return UI_CPU_MALFORMED;
++    if(tris||icons||images||glyphs)return UI_CPU_UNSUPPORTED;
++    for(uint64_t i=0;i<qn;i++){
++        const QuadInst*a=&q[i];
++        if(a->kind||!halfzero(a->radii)||!halfzero(a->border)||!halfzero(a->shadow)||(a->flags&~(UI_FLAG_OVERLAY|UI_FLAG_CLIP_INDEX|UI_FLAG_DRAW_BAND_MASK|0xffff0000u)))return UI_CPU_UNSUPPORTED;
++        if(!rectok(a->rect)||!inkok(a->fill))return UI_CPU_MALFORMED;
++        if(a->flags&UI_FLAG_CLIP_INDEX){if(!goodclip(a->flags>>16,clips,cn))return UI_CPU_UNSUPPORTED;}
++        else if((a->flags>>16)||!rectok(a->clip))return UI_CPU_MALFORMED;
++    }
++    ui_text_set_scale(text_engine,(float)scale);ui_text_begin_frame(text_engine);
++    for(uint64_t i=0;i<rn;i++){
++        const TextRun*a=&r[i];
++        if(a->face!=0||(a->align&UI_RUN_TRIM_CAP)||(a->align&3)==3||a->shift[0]!=0||a->shift[1]!=0||a->loose!=0||a->fade_y!=0)return UI_CPU_UNSUPPORTED;
++        if(!a->size_milli||!rectok(a->rect)||a->byte_off>tn||a->byte_len>tn-a->byte_off)return UI_CPU_MALFORMED;
++        if(a->rect[3]>a->size_milli/16.f*2.2f)return UI_CPU_UNSUPPORTED;
++        if((a->align&UI_RUN_BANDED)&&!(a->align&UI_RUN_CLIP_INDEX))return UI_CPU_MALFORMED;
++        if(a->align&UI_RUN_CLIP_INDEX){if(!goodclip(runclip(a),clips,cn))return UI_CPU_UNSUPPORTED;}
++        else if(!rectok(a->clip))return UI_CPU_MALFORMED;
++        if(a->byte_len){
++            if(memchr(text+a->byte_off,'\n',a->byte_len)||memchr(text+a->byte_off,'\r',a->byte_len))return UI_CPU_UNSUPPORTED;
++            for(uint32_t j=0;j<a->byte_len;j++)if(text[a->byte_off+j]<32||text[a->byte_off+j]>126)return UI_CPU_UNSUPPORTED;
++            float width=ui_text_measure(text_engine,(float)scale,text+a->byte_off,a->byte_len,a->size_milli/16.f,0,NULL,0);
++            if(!isfinite(width)||width<=0||!ui_text_frame_ok(text_engine))return UI_CPU_MALFORMED;
++            if(width>a->rect[2])return UI_CPU_UNSUPPORTED;
++        }
++    }
++    for(uint64_t i=0;i<sn;i++){
++        const StrokeInst*a=&s[i];
++        if(a->meta[3]!=0||a->meta[1]!=255||(a->meta[2]&~(1u|UI_STROKE_OVERLAY|UI_STROKE_BAND_MASK))||a->arc[0]!=0||a->arc[2]!=0||a->arc[3]!=0||a->arc[1]!=1)return UI_CPU_UNSUPPORTED;
++        if(!finite4(a->ctrl)||!finite4(a->end_w)||a->end_w[2]<=0||!inkok(a->ink))return UI_CPU_MALFORMED;
++        if(!goodclip(a->meta[0],clips,cn))return UI_CPU_UNSUPPORTED;
++    }
++    ClipRect *cs=calloc(RASTER_CLIPS,sizeof(*cs));GlyphInst *gs=calloc(GLYPH_CAP,sizeof(*gs));
++    Bitmap out={.w=cpu->w,.h=cpu->h};
++    size_t count=(size_t)out.w*out.h;
++    out.pixels=malloc(count*sizeof(Pixel));out.dib=malloc(count*4);
++    if(!cs||!gs||!out.pixels||!out.dib){free(cs);free(gs);dispose(&out);return UI_CPU_ALLOCATION_FAILED;}
++    Pixel bg={byte(dec(22.f/255)),byte(dec(22.f/255)),byte(dec(24.f/255)),255};for(size_t k=0;k<count;k++)out.pixels[k]=bg;
++    if(cn)memcpy(cs,clips,(size_t)cn*sizeof(*cs));uint32_t nclip=(uint32_t)cn,ng=0,starts[2][256]={0},ends[2][256]={0};
++    uint32_t mask[2][UI_BAND_MASK_WORDS]={{0}};
++    for(uint64_t i=0;i<qn;i++)ui_band_mask_set(mask[!!(q[i].flags&UI_FLAG_OVERLAY)],ui_draw_band(q[i].flags));
++    for(uint64_t i=0;i<sn;i++)ui_band_mask_set(mask[!!(s[i].meta[2]&UI_STROKE_OVERLAY)],ui_stroke_band(&s[i]));
++    for(uint64_t i=0;i<rn;i++)ui_band_mask_set(mask[!!(r[i].align&UI_RUN_OVERLAY)],ui_run_band(&r[i]));
++    for(unsigned layer=0;layer<2;layer++)for(unsigned band=0;band<256;band++){
++        if(!ui_band_mask_has(mask[layer],band))continue;
++        starts[layer][band]=ng;
++        for(uint64_t i=0;i<rn;i++){
++            if((unsigned)!!(r[i].align&UI_RUN_OVERLAY)!=layer||ui_run_band(&r[i])!=band||!r[i].byte_len||!r[i].rgba[3])continue;
++            uint32_t added=ui_text_shape_band(text_engine,&r[i],1,text,tn,layer!=0,band,gs,ng,GLYPH_CAP,cs,&nclip,RASTER_CLIPS,(uint32_t)cn);
++            uint32_t nonspace=0;for(uint32_t j=0;j<r[i].byte_len;j++)if(text[r[i].byte_off+j]!=' ')nonspace++;
++            // Strict bounded Latin lane: no partial glyphs or unqualified clusters.
++            if(added!=nonspace||!ui_text_frame_ok(text_engine)){free(cs);free(gs);dispose(&out);return UI_CPU_UNSUPPORTED;}
++            ng+=added;
++            if(ng>=GLYPH_CAP){free(cs);free(gs);dispose(&out);return UI_CPU_UNSUPPORTED;}
++        }
++        if(ng>=GLYPH_CAP){free(cs);free(gs);dispose(&out);return UI_CPU_UNSUPPORTED;}
++        ends[layer][band]=ng;
++    }
++    if(!ui_text_frame_ok(text_engine)){free(cs);free(gs);dispose(&out);return UI_CPU_UNSUPPORTED;}
++    const uint8_t*atlas=ui_text_atlas(text_engine);
++    if(ng&&!atlas){free(cs);free(gs);dispose(&out);return UI_CPU_ALLOCATION_FAILED;}
++    for(unsigned layer=0;layer<2;layer++)for(unsigned band=0;band<256;band++){
++        if(!ui_band_mask_has(mask[layer],band))continue;
++        for(uint64_t i=0;i<qn;i++)if((unsigned)!!(q[i].flags&UI_FLAG_OVERLAY)==layer&&ui_draw_band(q[i].flags)==band)draw_quad(&out,&q[i],cs,(float)scale);
++        for(uint64_t i=0;i<sn;i++)if((unsigned)!!(s[i].meta[2]&UI_STROKE_OVERLAY)==layer&&ui_stroke_band(&s[i])==band)draw_stroke(&out,&s[i],cs,(float)scale);
++        for(uint32_t i=starts[layer][band];i<ends[layer][band];i++)draw_glyph(&out,&gs[i],cs,nclip,atlas,(float)scale);
++    }
++    free(cs);free(gs);
++
++    uint8_t lut[256];for(unsigned i=0;i<256;i++)lut[i]=byte(enc((float)i/255));
++    for(size_t i=0;i<count;i++){Pixel v=out.pixels[i];out.dib[i]=0xff000000u|((uint32_t)lut[v.r]<<16)|((uint32_t)lut[v.g]<<8)|lut[v.b];}
++    if(cpu->sequence==UINT64_MAX){dispose(&out);return UI_CPU_HOST_MISMATCH;}
++    if(display){
++        if(!InvalidateRect(cpu->hwnd,NULL,FALSE)){dispose(&out);return UI_CPU_HOST_MISMATCH;}
++        dispose(&cpu->front);cpu->front=out;cpu->front_sequence=++cpu->sequence;
++    }else{dispose(&cpu->offscreen);cpu->offscreen=out;cpu->sequence++;}
++    return UI_CPU_PACKET_ACCEPTED;
++
++}
++UiCpuResult ui_cpu_submit(UiCpu *cpu,bool display,const QuadInst*q,uint32_t qn,const TextRun*r,uint32_t rn,
++    const uint8_t*text,uint64_t tn,const StrokeInst*s,uint32_t sn,const ClipRect*clips,uint32_t cn,
++    uint32_t tris,uint32_t icons,uint32_t images){
++    if(!cpu)return UI_CPU_HOST_MISMATCH;
++    cpu->last=submit_packet(cpu,display,q,qn,r,rn,text,tn,s,sn,clips,cn,tris,icons,images,0);
++    return cpu->last;
++}
++void ui_cpu_refuse(UiCpu *cpu,UiCpuResult reason){if(cpu)cpu->last=reason;}
++UiCpuResult ui_cpu_status(const UiCpu *cpu){return cpu?cpu->last:UI_CPU_NOT_SELECTED;}
++uint64_t ui_cpu_paints(const UiCpu *cpu){return cpu?cpu->paint_count:0;}
++bool ui_cpu_paint(UiCpu *cpu,void *paint_dc){
++    if(!cpu||!paint_dc||!cpu->hwnd||!cpu->front.dib)return false;
++    RECT r;if(!GetClientRect(cpu->hwnd,&r)||r.right!=cpu->w||r.bottom!=cpu->h||cpu->front.w!=cpu->w||cpu->front.h!=cpu->h)return false;
++    BITMAPINFO bi={0};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=cpu->w;bi.bmiHeader.biHeight=-cpu->h;
++    bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
++    int rc=StretchDIBits((HDC)paint_dc,0,0,cpu->w,cpu->h,0,0,cpu->w,cpu->h,cpu->front.dib,&bi,DIB_RGB_COLORS,SRCCOPY);
++    if(rc<=0)return false;
++    cpu->paint_count++;
++    if(cpu->front_sequence==cpu->sequence&&cpu->last==UI_CPU_PACKET_ACCEPTED)cpu->last=UI_CPU_PAINT_ACCEPTED;
++    return true;
++}
++uint64_t ui_cpu_read_pixels(UiCpu *cpu,uint8_t *dst,uint64_t cap){
++    if(!cpu||cpu->w<=0||cpu->h<=0)return 0;
++    if(!dst||!cap)return ((uint64_t)cpu->w<<32)|(uint32_t)cpu->h;
++    if(!cpu->offscreen.dib)return 0;
++    uint64_t n=(uint64_t)cpu->w*cpu->h*4;
++    if(cap<n)return 0;
++    memcpy(dst,cpu->offscreen.dib,(size_t)n);return n;
++}
+diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
+index 805dcce..39bc262 100644
+--- a/pkg/ui/win/d3d12_win.c
++++ b/pkg/ui/win/d3d12_win.c
+@@ -456,6 +456,7 @@ typedef struct TexSlot {
+ } TexSlot;
+ 
+ struct UiGpu {
++    UiCpu                       *cpu;
+     UiWinShared                *shared;
+     uint64_t                    dev_gen;
+     UiWinSurface                surf;
+@@ -1025,11 +1026,17 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+     if (surf) g->surf = *surf;
+-    g->headless = (!surf || surf->kind == UI_WIN_SURFACE_HEADLESS);
++    g->headless = (!surf || surf->kind == UI_WIN_SURFACE_HEADLESS || (surf->kind == UI_WIN_SURFACE_CPU && !surf->hwnd));
+     g->width_pt = width_pt > 0u ? width_pt : 1u;
+     g->height_pt = height_pt > 0u ? height_pt : 1u;
+     g->scale = (isfinite(scale) && scale >= 0.5f) ? scale : 1.0f;
+ 
++    if (g->surf.kind == UI_WIN_SURFACE_CPU) {
++        g->text=ui_text_create(g->scale);
++        if(g->text)g->cpu=ui_cpu_create(g->surf.hwnd,g->text,g->width_pt,g->height_pt,g->scale);
++        if(!g->cpu){if(g->text)ui_text_destroy(g->text);free(g);return NULL;}
++        return g;
++    }
+     g->fence_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+     g->quads    = calloc(MAX_QUADS, sizeof(QuadInst));
+     g->tris     = calloc(MAX_TRIS, sizeof(TriInst));
+@@ -1052,6 +1059,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+ 
+ void ui_gpu_destroy(UiGpu *g) {
+     if (!g) return;
++    if(g->cpu){ui_cpu_destroy(g->cpu);ui_text_destroy(g->text);free(g);return;}
+     release_gpu_objects(g, false);
+     if (g->shared) {
+         shared_release(g->shared, g->surf.prefer_warp);
+@@ -1082,6 +1090,7 @@ bool ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
+         g->scale = scale;
+         ui_text_set_scale(g->text, scale);
+     }
++    if(g->cpu)return ui_cpu_resize(g->cpu,g->width_pt,g->height_pt,g->scale);
+     return configure_targets(g);
+ }
+ 
+@@ -1105,6 +1114,7 @@ static void note_recover_failed(UiGpu *g) {
+ }
+ 
+ bool ui_gpu_recover_device_removed(UiGpu *g) {
++    if(g&&g->cpu)return false;
+     if (!g) return false;
+     g->device_removed_count++;
+     g->healthy_presents = 0u;
+@@ -1395,6 +1405,15 @@ uint64_t ui_gpu_render(
+     uint32_t ic_prefix = g->icon_run_prefix;
+     g->icon_run_prefix = 0u;
+     if (ic_prefix > run_count) ic_prefix = run_count;
++    if(g->cpu){
++        uint64_t begin=now_us();
++        if(sidebar_w_pt!=0.f){ui_cpu_refuse(g->cpu,UI_CPU_UNSUPPORTED);return 0;}
++        UiCpuResult result=ui_cpu_submit(g->cpu,!g->headless&&!(flags&UI_PRESENT_OFFSCREEN),
++            quads,quad_count,runs,run_count,text_bytes,text_len,strokes,stroke_count,clips,clip_count,
++            tri_count,ic_prefix,image_count);
++        if(result!=UI_CPU_PACKET_ACCEPTED)return 0;
++        uint64_t elapsed=now_us()-begin;return elapsed?elapsed:1;
++    }
+     if (!check_device_ok(g) || !configure_targets(g)) return 0uLL;
+     bool use_offscreen = g->headless || ((flags & UI_PRESENT_OFFSCREEN) != 0u);
+     if (!use_offscreen) {
+@@ -1742,7 +1761,7 @@ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t
+ }
+ 
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+-    if (!g || !rgba || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0u;
++    if (!g || g->cpu || !rgba || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0u;
+     uint64_t need = (uint64_t)w * (uint64_t)h * 4uLL;
+     if (len < need) return 0u;
+     uint32_t slot = 0u;
+@@ -1767,7 +1786,7 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+ }
+ 
+ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+-    if (!g || image == 0u || image > MAX_IMAGES) return;
++    if (!g || g->cpu || image == 0u || image > MAX_IMAGES) return;
+     wait_gpu_idle(g);
+     COM_RELEASE(g->images[image - 1u].tex);
+     memset(&g->images[image - 1u], 0, sizeof(g->images[image - 1u]));
+@@ -1778,7 +1797,7 @@ bool ui_gpu_upload_external_pixels(
+     const uint8_t *pixels, uint64_t pixels_len,
+     uint32_t w, uint32_t h, uint32_t row_bytes, uint32_t order
+ ) {
+-    if (!g || slot == 0u || slot > UI_MAX_EXTERNAL || !pixels || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) {
++    if (!g || g->cpu || slot == 0u || slot > UI_MAX_EXTERNAL || !pixels || w == 0u || h == 0u || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) {
+         return false;
+     }
+     uint32_t rb = row_bytes >= w * 4u ? row_bytes : w * 4u;
+@@ -1794,7 +1813,7 @@ bool ui_gpu_upload_external_pixels(
+ }
+ 
+ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
+-    if (!g || slot == 0u || slot > UI_MAX_EXTERNAL) return false;
++    if (!g || g->cpu || slot == 0u || slot > UI_MAX_EXTERNAL) return false;
+     wait_gpu_idle(g);
+     COM_RELEASE(g->externals[slot - 1u].tex);
+     memset(&g->externals[slot - 1u], 0, sizeof(g->externals[slot - 1u]));
+@@ -1805,6 +1824,7 @@ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
+ // Odd-width BGRA Readback (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT = 256) & PNG
+ // -----------------------------------------------------------------------------
+ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
++    if(g&&g->cpu)return ui_cpu_read_pixels(g->cpu,dst,dst_cap);
+     if (!g || g->px_w == 0u || g->px_h == 0u) return 0uLL;
+     if (dst == NULL || dst_cap == 0uLL) {
+         return ((uint64_t)g->px_w << 32) | (uint64_t)g->px_h;
+@@ -2093,7 +2113,7 @@ static bool write_png_rgba(const char *path, const uint8_t *rgba, uint32_t w, ui
+ }
+ 
+ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+-    if (!g || !path || !g->target_tex) return false;
++    if (!g || !path || (!g->cpu&&!g->target_tex)) return false;
+     uint64_t dims = ui_gpu_read_pixels(g, NULL, 0uLL);
+     uint32_t w = (uint32_t)(dims >> 32), h = (uint32_t)(dims & 0xFFFFFFFFuLL);
+     if (w == 0u || h == 0u) return false;
+@@ -2114,6 +2134,11 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+     return ok;
+ }
+ 
++bool ui_gpu_is_cpu(const UiGpu *g){return g&&g->cpu;}
++UiCpuResult ui_gpu_cpu_status(const UiGpu *g){return g?ui_cpu_status(g->cpu):UI_CPU_NOT_SELECTED;}
++void ui_gpu_cpu_refuse(UiGpu *g,UiCpuResult reason){if(g)ui_cpu_refuse(g->cpu,reason);}
++bool ui_gpu_cpu_paint(UiGpu *g,void*dc){return g&&ui_cpu_paint(g->cpu,dc);}
++uint64_t ui_gpu_cpu_paints(const UiGpu *g){return g?ui_cpu_paints(g->cpu):0;}
+ UiText *ui_gpu_text(UiGpu *g) { return g ? g->text : NULL; }
+ void   *ui_gpu_swapchain(UiGpu *g) { return g ? (void *)g->swapchain : NULL; }
+ uint64_t ui_gpu_swapchain_gen(const UiGpu *g) { return g ? g->swapchain_gen : 0uLL; }
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index d1e0ae4..b41f0bc 100644
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -308,6 +308,7 @@ typedef struct WinShell {
+     void             *bound_swapchain;
+     uint64_t          bound_swapchain_gen;
+     UiGpu            *gpu;
++    bool              cpu_tracer;
+     UiWinA11y        *a11y;
+     bool              com_init;
+ 
+@@ -502,6 +503,9 @@ static void inbox_drop_resize_locked(WinShell *s) {
+ }
+ 
+ static bool push_event_shell(WinShell *s, HostEvent ev) {
++    // This opt-in diagnostic is intentionally read-only per host. Packet/PaintAccepted
++    // cannot grant displayed input authority. Keep lifecycle events, never user actions.
++    if(s&&s->cpu_tracer&&ev.kind!=EV_TICK&&ev.kind!=EV_RESIZE&&ev.kind!=EV_QUIT)return false;
+     AcquireSRWLockExclusive(&s->mu);
+     bool ok = push_locked(s, ev);
+     ReleaseSRWLockExclusive(&s->mu);
+@@ -1026,6 +1030,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+     }
+ 
+     switch (msg) {
++        case WM_ERASEBKGND:
++            if(s->cpu_tracer)return 1;
++            return def_window_proc_unborrowed(&wb,hwnd,msg,wp,lp);
++        case WM_PAINT:
++            if(s->cpu_tracer){
++                PAINTSTRUCT p;HDC dc=BeginPaint(hwnd,&p);
++                if(dc&&!ui_gpu_cpu_paint(s->gpu,dc))FillRect(dc,&p.rcPaint,(HBRUSH)(INT_PTR)(COLOR_WINDOW+1));
++                EndPaint(hwnd,&p);return 0;
++            }
++            return def_window_proc_unborrowed(&wb,hwnd,msg,wp,lp);
+         case WM_APP_WAKE:
+             ui_shell_wake_clear(&s->core.wake);
+             return 0;
+@@ -1456,6 +1470,18 @@ static bool env_flag_set(const wchar_t *name) {
+     return n > 0u && n < 16u && buf[0] != L'0' && buf[0] != L'\0';
+ }
+ 
++static INIT_ONCE cpu_tracer_once=INIT_ONCE_STATIC_INIT;
++static bool cpu_tracer_mode;
++static BOOL CALLBACK cpu_tracer_init(PINIT_ONCE once,PVOID arg,PVOID *context){
++    (void)once;(void)arg;(void)context;
++    wchar_t value[4]={0};
++    cpu_tracer_mode=GetEnvironmentVariableW(L"BLOOD_UI_CPU_TRACER",value,4)==1&&value[0]==L'1';
++    return TRUE;
++}
++static bool cpu_tracer_enabled(void){
++    InitOnceExecuteOnce(&cpu_tracer_once,cpu_tracer_init,NULL,NULL);return cpu_tracer_mode;
++}
++
+ static void parse_win_cmdline(WinShell *s) {
+     const wchar_t *cmd = GetCommandLineW();
+     if (!cmd) return;
+@@ -1644,6 +1670,7 @@ static void clamp_window_to_work(
+ 
+ static bool init_windowed_surface(WinShell *s) {
+     if (!g_wndclass_ready) return false;
++    if(s->cpu_tracer&&(s->is_panel||s->is_overlay||s->no_key||s->ignores_mouse))return false;
+ 
+     wchar_t wtitle[256];
+     int tn = MultiByteToWideChar(CP_UTF8, 0u, s->title, -1, wtitle, 255);
+@@ -1657,7 +1684,7 @@ static bool init_windowed_surface(WinShell *s) {
+ 
+     // Try DirectComposition first for tear-free SwapChainForComposition + vibrancy.
+     BloodDCompDevice *dcomp_dev = NULL;
+-    bool try_dcomp = SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dcomp_dev)) && dcomp_dev != NULL;
++    bool try_dcomp = !s->cpu_tracer && SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dcomp_dev)) && dcomp_dev != NULL;
+ 
+     for (int attempt = 0; attempt < 2; attempt++) {
+         bool use_dcomp = (attempt == 0) && try_dcomp;
+@@ -1751,7 +1778,7 @@ static bool init_windowed_surface(WinShell *s) {
+             continue;
+         } else {
+             UiWinSurface surf = {
+-                .kind = UI_WIN_SURFACE_HWND,
++                .kind = s->cpu_tracer?UI_WIN_SURFACE_CPU:UI_WIN_SURFACE_HWND,
+                 .hwnd = hwnd,
+                 .prefer_warp = s->prefer_warp,
+             };
+@@ -1764,6 +1791,7 @@ static bool init_windowed_surface(WinShell *s) {
+             tl_win_creating_hwnd = NULL;
+             DestroyWindow(hwnd);
+             s->hwnd = NULL;
++            if(s->cpu_tracer)break;
+         }
+     }
+ 
+@@ -2001,9 +2029,15 @@ void *ui_win_hwnd_for_host(uint64_t host) {
+ // ALL 58 Unified WindowHost ABI Exports (pkg/ui/ui_host_abi.h)
+ // -----------------------------------------------------------------------------
+ 
++UiCpuResult ui_win_cpu_host_status(uint64_t host){BORROW_SHELL(s,host);return s?ui_gpu_cpu_status(s->gpu):UI_CPU_NOT_SELECTED;}
++#ifdef UI_WIN_CPU_TEST
++void ui_win_cpu_test_fail_raster(uint64_t host,uint32_t n){BORROW_SHELL(s,host);if(s&&s->cpu_tracer)ui_text_test_fail_raster(ui_gpu_text(s->gpu),n);}
++#endif
++uint64_t ui_win_cpu_host_paints(uint64_t host){BORROW_SHELL(s,host);return s?ui_gpu_cpu_paints(s->gpu):0;}
++
+ // 1. blood_ui_capabilities
+ uint64_t blood_ui_capabilities(void) {
+-    return UI_CAP_WIN_ALL;
++    return cpu_tracer_enabled() ? (UI_CAP_WIN_ALL & ~(UI_CAP_TRIS|UI_CAP_EXTERNAL_TEX|UI_CAP_HOTKEYS)) : UI_CAP_WIN_ALL;
+ }
+ 
+ static bool match_scripted_headless(void *ptr, void *ctx) {
+@@ -2051,7 +2085,8 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+     s->scale = 1.0f;
+     s->script_len = 240;
+     s->hcursor = LoadCursorW(NULL, IDC_ARROW);
+-    s->prefer_warp = env_flag_set(L"BLOOD_UI_PREFER_WARP");
++    s->cpu_tracer = cpu_tracer_enabled();
++    s->prefer_warp = !s->cpu_tracer && env_flag_set(L"BLOOD_UI_PREFER_WARP");
+ 
+     size_t tl = 0u;
+     if (title && title_len > 0uLL) {
+@@ -2081,7 +2116,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         s->headless = true;
+         s->scale = (kind & UI_WINDOW_SCALE_1X) != 0uLL ? 1.0f : 2.0f;
+         UiWinSurface surf = {
+-            .kind = UI_WIN_SURFACE_HEADLESS,
++            .kind = s->cpu_tracer?UI_WIN_SURFACE_CPU:UI_WIN_SURFACE_HEADLESS,
+             .hwnd = NULL,
+             .prefer_warp = s->prefer_warp,
+         };
+@@ -3112,6 +3147,9 @@ uint64_t blood_ui_present_frame(
+ ) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu) return 0uLL;
++    if(s->cpu_tracer&&(icon_count||quad_count>UINT32_MAX||run_count>UINT32_MAX||stroke_count>UINT32_MAX||clip_count>UINT32_MAX||tri_count>UINT32_MAX||image_count>UINT32_MAX)){
++        ui_gpu_cpu_refuse(s->gpu,UI_CPU_UNSUPPORTED);s->animating=false;return 0;
++    }
+     bool offscreen_only = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
+     if (s->hidden && !s->headless && !offscreen_only) {
+         if ((flags & 1uLL) == 0uLL) s->animating = false;
+@@ -3188,6 +3226,7 @@ uint64_t blood_ui_present_frame(
+         flags
+     );
+     win_oob_filter_free(&oob_owned);
++    if(s->cpu_tracer&&!us){if(!offscreen_only)s->animating=false;return 0;}
+     if (!offscreen_only && s->uses_dcomp) {
+         (void)sync_dcomp_swapchain(s);
+     }
+@@ -3631,8 +3670,10 @@ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len
+ }
+ 
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
++    if(cpu_tracer_enabled())return 0;
+     return ui_win_clipboard_get_utf8(host, out, cap);
+ }
+ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
++    if(cpu_tracer_enabled())return 0;
+     return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
+ }
+diff --git a/pkg/ui/win/text_win.c b/pkg/ui/win/text_win.c
+index aa87c84..b5d97f8 100644
+--- a/pkg/ui/win/text_win.c
++++ b/pkg/ui/win/text_win.c
+@@ -74,7 +74,7 @@ typedef struct GlyphEntry {
+     uint64_t key;
+     uint16_t x, y, w, h;
+     int16_t  bx, by;
+-    bool     used;
++    bool     used, failed;
+ } GlyphEntry;
+ 
+ typedef struct ShapedGlyph {
+@@ -98,7 +98,7 @@ typedef struct ShapeCacheEntry {
+     uint32_t glyph_off;
+     uint32_t glyph_count;
+     float    width_px;
+-    bool     used;
++    bool     used, failed;
+ } ShapeCacheEntry;
+ 
+ _Static_assert(
+@@ -130,7 +130,10 @@ struct UiText {
+     uint8_t               *scratch; // GLYPH_MAX_PX * GLYPH_MAX_PX
+     uint32_t               shelf_x, shelf_y, shelf_h;
+     uint32_t               dirty_y0, dirty_y1;
+-    bool                   atlas_full;
++    bool                   atlas_full, strict_failed;
++#ifdef UI_WIN_CPU_TEST
++    uint32_t               fail_raster_countdown;
++#endif
+     ShapedGlyph            shaped[SHAPE_CAP];
+ 
+     // Reusable UTF-16 & shaping scratch buffers (0 per-frame calloc/free churn).
+@@ -676,7 +679,7 @@ void ui_text_set_scale(UiText *t, float scale) {
+ }
+ 
+ void ui_text_begin_frame(UiText *t) {
+-    if (t && t->atlas_full) forget_glyphs(t);
++    if (t) { if (t->atlas_full) forget_glyphs(t); t->strict_failed = false; }
+ }
+ 
+ static bool utf8_to_utf16_buf(const uint8_t *s, uint64_t len, WCHAR *out, uint32_t out_cap, uint32_t *out_len) {
+@@ -742,6 +745,9 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+ // -----------------------------------------------------------------------------
+ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, uint32_t subbin) {
+     if (!t || !face || face_id == 0u) return NULL;
++#ifdef UI_WIN_CPU_TEST
++    if(t->fail_raster_countdown&&!--t->fail_raster_countdown)return NULL;
++#endif
+     // Key layout (64 bits): face_id (14) | em_q4 (16) | gid (16) | subbin (2) = 48 bits unique.
+     uint64_t key = ((uint64_t)face_id << 34) | ((uint64_t)(em_q4 & 0xFFFFu) << 18) |
+                    ((uint64_t)gid << 2) | (uint64_t)(subbin & 3u);
+@@ -787,7 +793,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
+         &analysis
+     );
+     if (FAILED(hr) || !analysis) {
+-        *e = (GlyphEntry){ .key = key, .used = true };
++        *e = (GlyphEntry){ .key = key, .used = true, .failed = true };
+         return e;
+     }
+ 
+@@ -797,7 +803,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
+     int32_t bh = bounds.bottom - bounds.top;
+     if (FAILED(hr) || bw <= 0 || bh <= 0 || (uint32_t)bw > GLYPH_MAX_PX || (uint32_t)bh > GLYPH_MAX_PX) {
+         DW_RELEASE(analysis);
+-        *e = (GlyphEntry){ .key = key, .used = true };
++        *e = (GlyphEntry){ .key = key, .used = true, .failed = FAILED(hr) || bw > (int32_t)GLYPH_MAX_PX || bh > (int32_t)GLYPH_MAX_PX };
+         return e;
+     }
+     uint32_t gw = (uint32_t)bw;
+@@ -805,7 +811,7 @@ static const GlyphEntry *raster_glyph(UiText *t, IDWriteFontFace *face, uint16_t
+     hr = analysis->lpVtbl->CreateAlphaTexture(analysis, DWRITE_TEXTURE_ALIASED_1x1, &bounds, t->scratch, gw * gh);
+     DW_RELEASE(analysis);
+     if (FAILED(hr)) {
+-        *e = (GlyphEntry){ .key = key, .used = true };
++        *e = (GlyphEntry){ .key = key, .used = true, .failed = true };
+         return e;
+     }
+ 
+@@ -903,7 +909,7 @@ static uint32_t shape_utf16(
+         }
+ 
+         uint16_t run_face_id = intern_faces ? intern_face(t, run_face, NULL) : 0u;
+-        if (intern_faces && run_face_id == 0u) all_interned = false;
++        if (intern_faces && run_face_id == 0u) { all_interned = false; t->strict_failed = true; }
+         float run_em = base_em_px * (isfinite(mapped_scale) && mapped_scale > 0.1f ? mapped_scale : 1.0f);
+         uint32_t run_em_q4 = quantize_em_q4(run_em);
+         float run_em_quant = (float)run_em_q4 * 0.25f;
+@@ -917,6 +923,7 @@ static uint32_t shape_utf16(
+             memset(&sink, 0, sizeof(sink));
+             sink.iface.lpVtbl = &g_sink_vtbl;
+             HRESULT hr_sa = t->analyzer->lpVtbl->AnalyzeScript(t->analyzer, &src.iface, seg_pos, seg_end - seg_pos, &sink.iface);
++            if (FAILED(hr_sa)) t->strict_failed = true;
+             uint32_t covered = seg_end;
+             if (sink.overflow && sink.count > 0u) {
+                 uint32_t cur = seg_pos;
+@@ -964,7 +971,7 @@ static uint32_t shape_utf16(
+                         );
+                         if (SUCCEEDED(hrp)) {
+                             uint32_t ng = actual;
+-                            if (ng > SHAPE_CAP - out_n) ng = SHAPE_CAP - out_n;
++                            if (ng > SHAPE_CAP - out_n) { ng = SHAPE_CAP - out_n; t->strict_failed = true; }
+                             uint32_t glyph_cl[SHAPE_CAP];
+                             memset(glyph_cl, 0xFF, (size_t)ng * sizeof(glyph_cl[0]));
+                             for (uint32_t ci = 0u; ci < rlen; ci++) {
+@@ -988,10 +995,11 @@ static uint32_t shape_utf16(
+                                     .dy = t->sh_offs[gi].ascenderOffset,
+                                 };
+                                 total_w += t->sh_advs[gi];
++                                if (!t->sh_gids[gi] || !isfinite(t->sh_advs[gi])) t->strict_failed = true;
+                             }
+-                        }
+-                    }
+-                }
++                        } else t->strict_failed = true;
++                    } else t->strict_failed = true;
++                } else t->strict_failed = true;
+             }
+             seg_pos = covered;
+         }
+@@ -1003,6 +1011,7 @@ static uint32_t shape_utf16(
+         pos += mapped_len;
+     }
+ 
++    if (pos < wlen || out_n >= SHAPE_CAP) t->strict_failed = true;
+     *out_width_px = total_w;
+     if (out_all_interned) *out_all_interned = all_interned;
+     return out_n;
+@@ -1041,6 +1050,7 @@ static uint32_t shape_cached(
+             && e->em_q4 == em_q4 && e->text_len == utf8_len
+             && memcmp(t->sc_text + e->text_off, utf8, utf8_len) == 0) {
+             t->shape_cache_hits++;
++            if (e->failed) t->strict_failed = true;
+             *out_glyphs = t->sc_glyphs + e->glyph_off;
+             *out_width_px = e->width_px;
+             return e->glyph_count;
+@@ -1055,7 +1065,11 @@ static uint32_t shape_cached(
+ 
+     float tw = 0.0f;
+     bool all_interned = false;
++    bool prior_failure = t->strict_failed;
++    t->strict_failed = false;
+     uint32_t n = shape_utf16(t, &t->slots[face_slot], t->u16_buf, wlen, em_px, true, &tw, &all_interned);
++    bool failed = t->strict_failed || n == 0u;
++    t->strict_failed = prior_failure || failed;
+     *out_width_px = tw;
+     *out_glyphs = t->shaped;
+ 
+@@ -1083,6 +1097,7 @@ static uint32_t shape_cached(
+             .glyph_count = n,
+             .width_px = tw,
+             .used = true,
++            .failed = failed,
+         };
+         *out_glyphs = t->sc_glyphs + g_off;
+     }
+@@ -1099,11 +1114,12 @@ typedef struct EmitCtx {
+ } EmitCtx;
+ 
+ static void emit_glyph(UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t face_id, uint32_t em_q4, uint16_t gid, float gx, float base_px, float dy) {
+-    if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
++    if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) { t->strict_failed = true; return; }
+     float fl = floorf(gx);
+     uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
+     const GlyphEntry *e = raster_glyph(t, face, face_id, em_q4, gid, subbin);
+-    if (!e || e->w == 0u || e->h == 0u) return;
++    if (!e || e->failed) { t->strict_failed = true; return; }
++    if (e->w == 0u || e->h == 0u) return;
+     float inv = 1.0f / (float)UI_ATLAS_DIM;
+     GlyphInst *g = &em->out[em->n++];
+     float snap_y = roundf(base_px - dy);
+@@ -1373,6 +1389,11 @@ static uint32_t text_shape_impl(
+     return em.n - start;
+ }
+ 
++#ifdef UI_WIN_CPU_TEST
++void ui_text_test_fail_raster(UiText *t,uint32_t n){if(t)t->fail_raster_countdown=n;}
++#endif
++bool ui_text_frame_ok(const UiText *t) { return t && !t->strict_failed && !t->atlas_full; }
++
+ bool ui_text_take_dirty(UiText *t, uint32_t *y0, uint32_t *y1) {
+     if (!t || t->dirty_y1 <= t->dirty_y0) return false;
+     *y0 = t->dirty_y0;
+diff --git a/pkg/ui/win/ui_win.h b/pkg/ui/win/ui_win.h
+index 8f3c323..13b67d5 100644
+--- a/pkg/ui/win/ui_win.h
++++ b/pkg/ui/win/ui_win.h
+@@ -92,6 +92,10 @@ UiText        *ui_text_create(float scale);
+ void           ui_text_destroy(UiText *t);
+ void           ui_text_set_scale(UiText *t, float scale);
+ void           ui_text_begin_frame(UiText *t);
++bool           ui_text_frame_ok(const UiText *t);
++#ifdef UI_WIN_CPU_TEST
++void ui_text_test_fail_raster(UiText *t,uint32_t n);
++#endif
+ bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ bool           ui_text_has_icon_face(const UiText *t);
+ uint32_t       ui_text_shape(
+@@ -133,7 +137,8 @@ void           ui_text_shape_stats(const UiText *t, uint64_t *hits, uint64_t *mi
+ typedef enum UiWinSurfaceKind {
+     UI_WIN_SURFACE_HEADLESS = 0, // Offscreen B8G8R8A8_UNORM_SRGB render target + readback
+     UI_WIN_SURFACE_DCOMP    = 1, // SwapChainForComposition (premultiplied alpha, ready for DirectComposition)
+-    UI_WIN_SURFACE_HWND     = 2  // SwapChainForHwnd (flip-discard)
++    UI_WIN_SURFACE_HWND     = 2, // SwapChainForHwnd (flip-discard)
++    UI_WIN_SURFACE_CPU      = 3  // Diagnostic-only CPU bitmap, same HWND
+ } UiWinSurfaceKind;
+ 
+ typedef struct UiWinSurface {
+@@ -142,7 +147,33 @@ typedef struct UiWinSurface {
+     bool             prefer_warp; // Force WARP software rasterizer (deterministic headless CI)
+ } UiWinSurface;
+ 
++typedef enum UiCpuResult {
++    UI_CPU_NOT_SELECTED=0, UI_CPU_PACKET_ACCEPTED=1, UI_CPU_PAINT_ACCEPTED=2,
++    UI_CPU_UNSUPPORTED=3, UI_CPU_MALFORMED=4, UI_CPU_ALLOCATION_FAILED=5, UI_CPU_HOST_MISMATCH=6
++} UiCpuResult;
++typedef struct UiCpu UiCpu;
++UiCpu *ui_cpu_create(void *hwnd,UiText *text,uint32_t width,uint32_t height,float scale);
++void ui_cpu_destroy(UiCpu *cpu);
++bool ui_cpu_resize(UiCpu *cpu,uint32_t width,uint32_t height,float scale);
++UiCpuResult ui_cpu_submit(UiCpu *cpu,bool display,const QuadInst*q,uint32_t qn,const TextRun*r,uint32_t rn,
++    const uint8_t*text,uint64_t tn,const StrokeInst*s,uint32_t sn,const ClipRect*clips,uint32_t cn,
++    uint32_t tris,uint32_t icons,uint32_t images);
++void ui_cpu_refuse(UiCpu *cpu,UiCpuResult reason);
++UiCpuResult ui_cpu_status(const UiCpu *cpu);
++uint64_t ui_cpu_paints(const UiCpu *cpu);
++bool ui_cpu_paint(UiCpu *cpu,void *paint_dc);
++uint64_t ui_cpu_read_pixels(UiCpu *cpu,uint8_t *dst,uint64_t cap);
+ typedef struct UiGpu UiGpu;
++bool ui_gpu_is_cpu(const UiGpu *g);
++UiCpuResult ui_gpu_cpu_status(const UiGpu *g);
++void ui_gpu_cpu_refuse(UiGpu *g,UiCpuResult reason);
++bool ui_gpu_cpu_paint(UiGpu *g,void *dc);
++uint64_t ui_gpu_cpu_paints(const UiGpu *g);
++UiCpuResult ui_win_cpu_host_status(uint64_t host);
++uint64_t ui_win_cpu_host_paints(uint64_t host);
++#ifdef UI_WIN_CPU_TEST
++void ui_win_cpu_test_fail_raster(uint64_t host,uint32_t n);
++#endif
+ 
+ UiGpu   *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
+ void     ui_gpu_destroy(UiGpu *g);
