@@ -11,12 +11,84 @@ index ce00934..82fe22e 100644
              include_dirs: ["win", "mac"]
              c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
+diff --git a/pkg/ui/ui_cpu_raster.h b/pkg/ui/ui_cpu_raster.h
+new file mode 100644
+index 0000000..1bfed05
+--- /dev/null
++++ b/pkg/ui/ui_cpu_raster.h
+@@ -0,0 +1,66 @@
++/* Portable CPU raster primitives shared by native renderers.
++ * All rect coordinates are logical points. Callers validate finite packet
++ * geometry, premultiplied ink and bounded backing storage before entry.
++ * This header owns neither native surfaces nor presentation authority. */
++#ifndef BLOOD_UI_CPU_RASTER_H
++#define BLOOD_UI_CPU_RASTER_H
++#include <math.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct UiCpuPixel { uint8_t r,g,b,a; } UiCpuPixel;
++typedef struct UiCpuRect { float x,y,w,h; } UiCpuRect;
++typedef struct UiCpuFillSpan { int x0,x1,y0,y1; } UiCpuFillSpan;
++
++static inline float ui_cpu_clamp01(float x){return fminf(1,fmaxf(0,x));}
++static inline uint8_t ui_cpu_byte(float x){return (uint8_t)lroundf(ui_cpu_clamp01(x)*255);}
++static inline int ui_cpu_lower(float x,int cap){return (int)fmaxf(0,fminf((float)cap,floorf(x)));}
++static inline int ui_cpu_upper(float x,int cap){return (int)fmaxf(0,fminf((float)cap,ceilf(x)));}
++static inline void ui_cpu_blend_linear(UiCpuPixel *d,const float rgba[4]){
++    float inv=1-ui_cpu_clamp01(rgba[3]);
++    d->r=ui_cpu_byte(rgba[0]+(float)d->r/255*inv);
++    d->g=ui_cpu_byte(rgba[1]+(float)d->g/255*inv);
++    d->b=ui_cpu_byte(rgba[2]+(float)d->b/255*inv);
++    d->a=ui_cpu_byte(rgba[3]+(float)d->a/255*inv);
++}
++static inline bool ui_cpu_rect_valid(UiCpuRect r){
++    return isfinite(r.x)&&fabsf(r.x)<=32768&&isfinite(r.y)&&fabsf(r.y)<=32768&&
++        isfinite(r.w)&&fabsf(r.w)<=32768&&isfinite(r.h)&&fabsf(r.h)<=32768&&r.w>=0&&r.h>=0;
++}
++// Conservative exact pixel-center rectangle. Keep identical float comparisons
++// at the boundary, so fractional DPI and inclusive shader clipping cannot drift.
++static inline UiCpuFillSpan ui_cpu_opaque_span(int w,int h,UiCpuRect rect,UiCpuRect clip,float scale,float shrink){
++    float hx=rect.w*.5f-shrink,hy=rect.h*.5f-shrink;
++    float cx=rect.x+rect.w*.5f,cy=rect.y+rect.h*.5f;
++    UiCpuFillSpan span={0};
++    bool clipped=clip.x!=0||clip.y!=0||clip.w!=0||clip.h!=0;
++    if(hx<=0||hy<=0||(clipped&&(clip.w<=0||clip.h<=0)))return span;
++    span.x0=ui_cpu_lower(rect.x*scale,w);span.x1=ui_cpu_upper((rect.x+rect.w)*scale,w);
++    span.y0=ui_cpu_lower(rect.y*scale,h);span.y1=ui_cpu_upper((rect.y+rect.h)*scale,h);
++    if(clipped){
++        int a=ui_cpu_lower(clip.x*scale,w),z=ui_cpu_upper((clip.x+clip.w)*scale,w);
++        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
++        a=ui_cpu_lower(clip.y*scale,h);z=ui_cpu_upper((clip.y+clip.h)*scale,h);
++        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
++    }
++    if(shrink>0){
++        int a=ui_cpu_lower((cx-hx)*scale,w),z=ui_cpu_upper((cx+hx)*scale,w);
++        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
++        a=ui_cpu_lower((cy-hy)*scale,h);z=ui_cpu_upper((cy+hy)*scale,h);
++        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
++    }
++    while(span.x0<span.x1){float x=((float)span.x0+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip.x&&x<=clip.x+clip.w)))break;span.x0++;}
++    while(span.x0<span.x1){float x=((float)(span.x1-1)+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip.x&&x<=clip.x+clip.w)))break;span.x1--;}
++    while(span.y0<span.y1){float y=((float)span.y0+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip.y&&y<=clip.y+clip.h)))break;span.y0++;}
++    while(span.y0<span.y1){float y=((float)(span.y1-1)+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip.y&&y<=clip.y+clip.h)))break;span.y1--;}
++    return span;
++}
++static inline void ui_cpu_fill_span(UiCpuPixel *pixels,int w,UiCpuFillSpan span,UiCpuPixel ink){
++    if(span.x0>=span.x1||span.y0>=span.y1)return;
++    for(int y=span.y0;y<span.y1;y++){
++        UiCpuPixel *row=pixels+(size_t)y*w;
++        for(int x=span.x0;x<span.x1;x++)row[x]=ink;
++    }
++}
++#endif
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..4f77f9b
+index 0000000..867bec2
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,310 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -24,10 +96,11 @@ index 0000000..4f77f9b
 +#include <stdlib.h>
 +#include "ui_win.h"
 +#include "../ui_clips.h"
++#include "../ui_cpu_raster.h"
 +#define GLYPH_CAP 16384u
 +#define RASTER_CLIPS 1024u
 +#define PIXEL_CAP (16u*1024u*1024u)
-+typedef struct Pixel { uint8_t r,g,b,a; } Pixel;
++typedef UiCpuPixel Pixel;
 +typedef struct Bitmap { Pixel *pixels; uint32_t *dib; int w,h; } Bitmap;
 +struct UiCpu {
 +    HWND hwnd;
@@ -39,31 +112,21 @@ index 0000000..4f77f9b
 +    uint64_t sequence,front_sequence,paint_count;
 +};
 +
-+static float clamp01(float x){return fminf(1,fmaxf(0,x));}
-+static uint8_t byte(float x){return (uint8_t)lroundf(clamp01(x)*255);}
 +static float enc(float x){return x<=.0031308f?12.92f*x:1.055f*powf(x,1.f/2.4f)-.055f;}
 +static float dec(float x){return x<=.04045f?x/12.92f:powf((x+.055f)/1.055f,2.4f);}
 +static bool finite4(blood_f32x4 v){for(int i=0;i<4;i++)if(!isfinite(v[i])||fabsf(v[i])>32768)return false;return true;}
 +static bool zero4(blood_f32x4 v){return v[0]==0&&v[1]==0&&v[2]==0&&v[3]==0;}
 +static bool halfzero(blood_f16x4 v){return v[0]==0&&v[1]==0&&v[2]==0&&v[3]==0;}
-+static bool rectok(blood_f32x4 v){return finite4(v)&&v[2]>=0&&v[3]>=0;}
++static UiCpuRect cpu_rect(blood_f32x4 v){return (UiCpuRect){v[0],v[1],v[2],v[3]};}
++static bool rectok(blood_f32x4 v){return ui_cpu_rect_valid(cpu_rect(v));}
 +static bool inkok(blood_f16x4 v){if(!isfinite((float)v[3])||v[3]<0||v[3]>1)return false;for(int i=0;i<3;i++)if(!isfinite((float)v[i])||v[i]<0||v[i]>v[3])return false;return true;}
 +static uint32_t runclip(const TextRun*r){uint32_t n;memcpy(&n,&r->clip,sizeof(n));return n;}
 +static bool goodclip(uint32_t n,const ClipRect*c,uint64_t cn){return n==UI_NO_CLIP||(n<cn&&rectok(c[n].rect)&&zero4(c[n].radii));}
 +static bool inside(blood_f32x4 v,float x,float y){return x>=v[0]&&x<v[0]+v[2]&&y>=v[1]&&y<v[1]+v[3];}
 +static bool inclip(uint32_t n,const ClipRect*c,float x,float y){return n==UI_NO_CLIP||inside(c[n].rect,x,y);}
-+static int lower(float x,int cap){return (int)fmaxf(0,fminf((float)cap,floorf(x)));}
-+static int upper(float x,int cap){return (int)fmaxf(0,fminf((float)cap,ceilf(x)));}
-+static void blend_linear(Pixel *d,const float rgba[4]){
-+    float inv=1-clamp01(rgba[3]);
-+    d->r=byte(rgba[0]+(float)d->r/255*inv);
-+    d->g=byte(rgba[1]+(float)d->g/255*inv);
-+    d->b=byte(rgba[2]+(float)d->b/255*inv);
-+    d->a=byte(rgba[3]+(float)d->a/255*inv);
-+}
 +static void blend(Pixel *d,blood_f16x4 ink,float coverage){
 +    float rgba[4];for(int i=0;i<4;i++)rgba[i]=(float)ink[i]*coverage;
-+    blend_linear(d,rgba);
++    ui_cpu_blend_linear(d,rgba);
 +}
 +static void dispose(Bitmap*b){free(b->pixels);free(b->dib);memset(b,0,sizeof(*b));}
 +// Port of pinned shaders.hlsl:sdf_rrect, quad_corner_radius and the solid
@@ -73,7 +136,7 @@ index 0000000..4f77f9b
 +    float qx=fabsf(px)-(hx-rad),qy=fabsf(py)-(hy-rad);
 +    float ax=fmaxf(qx,0),ay=fmaxf(qy,0),outer;
 +    if(squircle&&rad>1.5f&&rad<half_min*.95f&&ax>0&&ay>0){
-+        float t=clamp01((rad/fmaxf(half_min,1e-4f)-.55f)/.40f);
++        float t=ui_cpu_clamp01((rad/fmaxf(half_min,1e-4f)-.55f)/.40f);
 +        t=t*t*(3-2*t);float exp=2.7f+(2.f-2.7f)*t;
 +        outer=powf(powf(ax/rad,exp)+powf(ay/rad,exp),1.f/exp)*rad;
 +    }else if(ax==0||ay==0){outer=ax+ay;}else{outer=sqrtf(ax*ax+ay*ay);}
@@ -82,48 +145,13 @@ index 0000000..4f77f9b
 +static bool shader_rect_clip(blood_f32x4 v,float x,float y){
 +    return zero4(v)||(v[2]>0&&v[3]>0&&x>=v[0]&&x<=v[0]+v[2]&&y>=v[1]&&y<=v[1]+v[3]);
 +}
-+typedef struct FillSpan {int x0,x1,y0,y1;} FillSpan;
++typedef UiCpuFillSpan FillSpan;
 +#ifdef UI_WIN_CPU_TEST
 +static bool fast_quads_enabled=true;
 +void ui_cpu_test_set_fast_quads(bool enabled){fast_quads_enabled=enabled;}
 +#else
 +#define fast_quads_enabled true
 +#endif
-+// Conservative exact pixel-center rectangle. Keep identical float comparisons
-+// at the boundary, so fractional DPI and inclusive shader clipping cannot drift.
-+static FillSpan opaque_span(Bitmap*b,const QuadInst*q,blood_f32x4 clip,float scale,float shrink){
-+    float hx=q->rect[2]*.5f-shrink,hy=q->rect[3]*.5f-shrink;
-+    float cx=q->rect[0]+q->rect[2]*.5f,cy=q->rect[1]+q->rect[3]*.5f;
-+    FillSpan span={0};
-+    bool clipped=!zero4(clip);
-+    if(hx<=0||hy<=0||(clipped&&(clip[2]<=0||clip[3]<=0)))return span;
-+    span.x0=lower(q->rect[0]*scale,b->w);span.x1=upper((q->rect[0]+q->rect[2])*scale,b->w);
-+    span.y0=lower(q->rect[1]*scale,b->h);span.y1=upper((q->rect[1]+q->rect[3])*scale,b->h);
-+    if(clipped){
-+        int a=lower(clip[0]*scale,b->w),z=upper((clip[0]+clip[2])*scale,b->w);
-+        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
-+        a=lower(clip[1]*scale,b->h);z=upper((clip[1]+clip[3])*scale,b->h);
-+        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
-+    }
-+    if(shrink>0){
-+        int a=lower((cx-hx)*scale,b->w),z=upper((cx+hx)*scale,b->w);
-+        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
-+        a=lower((cy-hy)*scale,b->h);z=upper((cy+hy)*scale,b->h);
-+        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
-+    }
-+    while(span.x0<span.x1){float x=((float)span.x0+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip[0]&&x<=clip[0]+clip[2])))break;span.x0++;}
-+    while(span.x0<span.x1){float x=((float)(span.x1-1)+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip[0]&&x<=clip[0]+clip[2])))break;span.x1--;}
-+    while(span.y0<span.y1){float y=((float)span.y0+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip[1]&&y<=clip[1]+clip[3])))break;span.y0++;}
-+    while(span.y0<span.y1){float y=((float)(span.y1-1)+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip[1]&&y<=clip[1]+clip[3])))break;span.y1--;}
-+    return span;
-+}
-+static void fill_span(Bitmap*b,FillSpan span,Pixel ink){
-+    if(span.x0>=span.x1||span.y0>=span.y1)return;
-+    for(int y=span.y0;y<span.y1;y++){
-+        Pixel *row=b->pixels+(size_t)y*b->w;
-+        for(int x=span.x0;x<span.x1;x++)row[x]=ink;
-+    }
-+}
 +static void draw_quad(Bitmap*b,const QuadInst*q,const ClipRect*c,float s){
 +    bool indexed=(q->flags&UI_FLAG_CLIP_INDEX)!=0;
 +    uint32_t ix=q->flags>>16;
@@ -135,22 +163,22 @@ index 0000000..4f77f9b
 +    bool square=maxrad<=.01f,squircle=(q->flags&1u)!=0;
 +    blood_f32x4 clip=indexed?c[ix].rect:q->clip;
 +    bool opaque=fast_quads_enabled&&(float)q->fill[3]==1;
-+    Pixel fill_px={byte((float)q->fill[0]),byte((float)q->fill[1]),byte((float)q->fill[2]),255};
-+    Pixel border_px={byte((float)q->second_ink[0]),byte((float)q->second_ink[1]),byte((float)q->second_ink[2]),255};
++    Pixel fill_px={ui_cpu_byte((float)q->fill[0]),ui_cpu_byte((float)q->fill[1]),ui_cpu_byte((float)q->fill[2]),255};
++    Pixel border_px={ui_cpu_byte((float)q->second_ink[0]),ui_cpu_byte((float)q->second_ink[1]),ui_cpu_byte((float)q->second_ink[2]),255};
 +    FillSpan core={0};
 +    if(opaque){
-+        if(square&&!border){fill_span(b,opaque_span(b,q,clip,s,0),fill_px);return;}
++        if(square&&!border){ui_cpu_fill_span(b->pixels,b->w,ui_cpu_opaque_span(b->w,b->h,cpu_rect(q->rect),cpu_rect(clip),s,0),fill_px);return;}
 +        // Far enough from both rounded corners and border AA: d <= -(bw+aa)
 +        // and both SDF outer axes <= 0, therefore exact fill_cov=1/ring=0.
 +        // One extra pixel margin absorbs floating edge roundoff conservatively.
 +        float margin=fmaxf(maxrad,border?bw+aa:aa)+1.f/s;
-+        core=opaque_span(b,q,clip,s,margin);
-+        fill_span(b,core,fill_px);
++        core=ui_cpu_opaque_span(b->w,b->h,cpu_rect(q->rect),cpu_rect(clip),s,margin);
++        ui_cpu_fill_span(b->pixels,b->w,core,fill_px);
 +    }
 +    // Pinned vertex shader pads ordinary quads by 1.5pt for AA.
 +    float pad=square?0:1.5f;
-+    for(int y=lower((q->rect[1]-pad)*s,b->h);y<upper((q->rect[1]+q->rect[3]+pad)*s,b->h);y++)
-+      for(int x=lower((q->rect[0]-pad)*s,b->w);x<upper((q->rect[0]+q->rect[2]+pad)*s,b->w);x++){
++    for(int y=ui_cpu_lower((q->rect[1]-pad)*s,b->h);y<ui_cpu_upper((q->rect[1]+q->rect[3]+pad)*s,b->h);y++)
++      for(int x=ui_cpu_lower((q->rect[0]-pad)*s,b->w);x<ui_cpu_upper((q->rect[0]+q->rect[2]+pad)*s,b->w);x++){
 +        if(y>=core.y0&&y<core.y1&&x>=core.x0&&x<core.x1){x=core.x1-1;continue;}
 +        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
 +        if(!shader_rect_clip(clip,px,py))continue;
@@ -158,15 +186,15 @@ index 0000000..4f77f9b
 +        if(square&&(fabsf(dx)>hx||fabsf(dy)>hy))continue;
 +        unsigned corner=dx>0?(dy>0?2u:1u):(dy>0?3u:0u);
 +        float d=(!square||border)?quad_sdf(dx,dy,hx,hy,(float)q->radii[corner],squircle):0;
-+        float fill_cov=square?1:clamp01(.5f-d/(2*aa));
-+        float ring=border?clamp01(fill_cov-clamp01(.5f-(d+bw)/(2*aa))):0;
++        float fill_cov=square?1:ui_cpu_clamp01(.5f-d/(2*aa));
++        float ring=border?ui_cpu_clamp01(fill_cov-ui_cpu_clamp01(.5f-(d+bw)/(2*aa))):0;
 +        float border_alpha=(float)q->second_ink[3]*ring;
 +        Pixel *dest=&b->pixels[(size_t)y*b->w+x];
 +        if(opaque&&fill_cov==1&&ring==0){*dest=fill_px;continue;}
 +        if(fast_quads_enabled&&ring==1&&(float)q->second_ink[3]==1){*dest=border_px;continue;}
 +        float fill_weight=fmaxf(fill_cov-border_alpha,0),rgba[4];
 +        for(int i=0;i<4;i++)rgba[i]=(float)q->second_ink[i]*ring+(float)q->fill[i]*fill_weight;
-+        if(rgba[3]>.0005f)blend_linear(dest,rgba);
++        if(rgba[3]>.0005f)ui_cpu_blend_linear(dest,rgba);
 +      }
 +}
 +static void draw_stroke(Bitmap*b,const StrokeInst*q,const ClipRect*c,float s){
@@ -174,15 +202,15 @@ index 0000000..4f77f9b
 +    float dx=x1-x0,dy=y1-y0,len2=dx*dx+dy*dy,pad=hw+1/s;
 +    bool roundcap=(q->meta[2]&1u)!=0;
 +    if(len2<=0&&!roundcap)return;
-+    for(int y=lower((fminf(y0,y1)-pad)*s,b->h);y<upper((fmaxf(y0,y1)+pad)*s,b->h);y++)
-+      for(int x=lower((fminf(x0,x1)-pad)*s,b->w);x<upper((fmaxf(x0,x1)+pad)*s,b->w);x++){
++    for(int y=ui_cpu_lower((fminf(y0,y1)-pad)*s,b->h);y<ui_cpu_upper((fmaxf(y0,y1)+pad)*s,b->h);y++)
++      for(int x=ui_cpu_lower((fminf(x0,x1)-pad)*s,b->w);x<ui_cpu_upper((fmaxf(x0,x1)+pad)*s,b->w);x++){
 +        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
 +        if(!inclip(q->meta[0],c,px,py))continue;
 +        float t=len2>0?((px-x0)*dx+(py-y0)*dy)/len2:0;
 +        if(!roundcap&&(t<0||t>1))continue;
-+        t=clamp01(t);
++        t=ui_cpu_clamp01(t);
 +        float d=hypotf(px-(x0+t*dx),py-(y0+t*dy));
-+        float a=clamp01(.5f+(hw-d)*s);
++        float a=ui_cpu_clamp01(.5f+(hw-d)*s);
 +        if(a>0)blend(&b->pixels[(size_t)y*b->w+x],q->ink,a);
 +      }
 +}
@@ -193,14 +221,14 @@ index 0000000..4f77f9b
 +}
 +static float adjusted_cov(float a,float lum,float ink_srgb,float bg){
 +    float bg_lin=dec(bg),den=lum-bg_lin;
-+    return fabsf(den)<.02f?a:clamp01((dec(bg+(ink_srgb-bg)*a)-bg_lin)/den);
++    return fabsf(den)<.02f?a:ui_cpu_clamp01((dec(bg+(ink_srgb-bg)*a)-bg_lin)/den);
 +}
 +static float text_cov(float a,blood_f16x4 color,unsigned pol){
-+    float lum=clamp01((.2126f*(float)color[0]+.7152f*(float)color[1]+.0722f*(float)color[2])/fmaxf((float)color[3],1e-6f));
++    float lum=ui_cpu_clamp01((.2126f*(float)color[0]+.7152f*(float)color[1]+.0722f*(float)color[2])/fmaxf((float)color[3],1e-6f));
 +    float es=enc(lum);
 +    if(pol==1)return adjusted_cov(a,lum,es,.94f);
 +    if(pol==2)return adjusted_cov(a,lum,es,.06f);
-+    float t=clamp01((es-.35f)/.30f);t=t*t*(3-2*t);
++    float t=ui_cpu_clamp01((es-.35f)/.30f);t=t*t*(3-2*t);
 +    return adjusted_cov(a,lum,es,.94f)*(1-t)+adjusted_cov(a,lum,es,.06f)*t;
 +}
 +static void draw_glyph(Bitmap*b,const GlyphInst*g,const ClipRect*c,uint32_t cn,const uint8_t*atlas,float s){
@@ -209,8 +237,8 @@ index 0000000..4f77f9b
 +    float du=(float)g->uv_size[0]/fmaxf(w,1),dv=(float)g->uv_size[1]/fmaxf(h,1),tx=1.f/UI_ATLAS_DIM;
 +    uint32_t clip=g->clip_ix&0xffffu,pol=g->clip_ix>>30u;
 +    if(clip>=cn||w<=0||h<=0)return;
-+    for(int y=lower(y0,b->h);y<upper(y0+h+ceilf(fy),b->h);y++)
-+      for(int x=lower(x0,b->w);x<upper(x0+w+ceilf(fx),b->w);x++){
++    for(int y=ui_cpu_lower(y0,b->h);y<ui_cpu_upper(y0+h+ceilf(fy),b->h);y++)
++      for(int x=ui_cpu_lower(x0,b->w);x<ui_cpu_upper(x0+w+ceilf(fx),b->w);x++){
 +        float px=(float)x+.5f,py=(float)y+.5f,cx=px-x0,cy=py-y0;
 +        if(!inside(c[clip].rect,px/s,py/s))continue;
 +        float u=u0+cx*du,v=v0+cy*dv;
@@ -299,7 +327,7 @@ index 0000000..4f77f9b
 +    size_t count=(size_t)out.w*out.h;
 +    out.pixels=malloc(count*sizeof(Pixel));out.dib=malloc(count*4);
 +    if(!cs||!gs||!out.pixels||!out.dib){free(cs);free(gs);dispose(&out);return UI_CPU_ALLOCATION_FAILED;}
-+    Pixel bg={byte(dec(22.f/255)),byte(dec(22.f/255)),byte(dec(24.f/255)),255};for(size_t k=0;k<count;k++)out.pixels[k]=bg;
++    Pixel bg={ui_cpu_byte(dec(22.f/255)),ui_cpu_byte(dec(22.f/255)),ui_cpu_byte(dec(24.f/255)),255};for(size_t k=0;k<count;k++)out.pixels[k]=bg;
 +    if(cn)memcpy(cs,clips,(size_t)cn*sizeof(*cs));uint32_t nclip=(uint32_t)cn,ng=0,starts[2][256]={0},ends[2][256]={0};
 +    uint32_t mask[2][UI_BAND_MASK_WORDS]={{0}};
 +    for(uint64_t i=0;i<qn;i++)ui_band_mask_set(mask[!!(q[i].flags&UI_FLAG_OVERLAY)],ui_draw_band(q[i].flags));
@@ -332,7 +360,7 @@ index 0000000..4f77f9b
 +    }
 +    free(cs);free(gs);
 +
-+    uint8_t lut[256];for(unsigned i=0;i<256;i++)lut[i]=byte(enc((float)i/255));
++    uint8_t lut[256];for(unsigned i=0;i<256;i++)lut[i]=ui_cpu_byte(enc((float)i/255));
 +    for(size_t i=0;i<count;i++){Pixel v=out.pixels[i];out.dib[i]=0xff000000u|((uint32_t)lut[v.r]<<16)|((uint32_t)lut[v.g]<<8)|lut[v.b];}
 +    if(cpu->sequence==UINT64_MAX){dispose(&out);return UI_CPU_HOST_MISMATCH;}
 +    if(display){
