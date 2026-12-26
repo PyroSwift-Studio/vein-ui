@@ -1,0 +1,275 @@
+namespace vein_ui_engine
+
+/// Host-independent presentation acknowledgment status.
+/// Only `.Confirmed { presented_ns }` with `presented_ns > 0` may promote a snapshot.
+@derive(Copy, Eq, Show)
+pub enum ReceiptStatus {
+    Pending
+    Confirmed { presented_ns: u64 }
+    Dropped
+    Unknown
+}
+
+/// Generation-bound frame presentation receipt.
+@derive(Copy, Eq)
+pub struct FrameReceipt {
+    host_handle: u64
+    device_gen: u64
+    layer_gen: u64
+    stamp: ui.authority.Stamp
+    submit_serial: u64
+    status: ReceiptStatus
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameReceipt.pending(
+    host_handle: u64,
+    device_gen: u64,
+    layer_gen: u64,
+    stamp: ui.authority.Stamp,
+    submit_serial: u64,
+) -> FrameReceipt {
+    FrameReceipt {
+        host_handle
+        device_gen
+        layer_gen
+        stamp
+        submit_serial
+        status: .Pending
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameReceipt.is_confirmed(r: FrameReceipt) -> bool {
+    if r.host_handle == 0u64 || r.device_gen == 0u64 || r.layer_gen == 0u64
+        || r.stamp.window == 0u64 || r.stamp.rev == 0u64 || r.submit_serial == 0u64 {
+        return false
+    }
+    match r.status {
+        .Confirmed { presented_ns } => presented_ns > 0u64
+        _ => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameReceipt.presented_ns(r: FrameReceipt) -> Option<u64> {
+    if !r.is_confirmed() { return .None }
+    match r.status {
+        .Confirmed { presented_ns } => .Some(presented_ns)
+        _ => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameReceipt.submission(r: FrameReceipt) -> ui.authority.Submission {
+    ui.authority.Submission {
+        stamp: r.stamp
+        device_gen: r.device_gen
+        fence: r.submit_serial
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FrameReceipt.presentation(r: FrameReceipt) -> Option<ui.authority.Presentation> {
+    if r.is_confirmed() { return .Some(.Displayed) }
+    match r.status {
+        .Dropped => .Some(.Dropped)
+        .Confirmed { presented_ns: _ } => .Some(.Dropped)
+        .Pending | .Unknown => .None
+    }
+}
+
+@derive(Copy)
+pub struct PresentedNode {
+    id: ui.Id
+    kind: ui.engine.Kind
+    laid: ui.Rect
+    rect: ui.Rect
+    clip: ui.Rect
+    clip_radii: [f32; 4]
+    alpha: f32
+    enter_dy: f32
+    state: u8
+    overlay: bool
+    has_sem: bool
+    sem_parent: ui.Id
+    composite: Option<ui.CompositeSem>
+}
+
+pub struct PresentedSnapshot {
+    stamp: ui.authority.Stamp
+    receipt: Option<FrameReceipt> = .None
+    focus: ui.Id = ui.Id.none()
+    nodes: Vec<PresentedNode> = []
+    labels: Vec<str> = []
+    scroll_keys: Vec<u64> = []
+    scroll_offsets: Vec<f32> = []
+    index: std.Map<u64, u64> = std.Map.new<u64, u64>()
+}
+
+pub fn PresentedSnapshot.empty(window: u64) -> PresentedSnapshot {
+    PresentedSnapshot {
+        stamp: ui.authority.Stamp { window, rev: 0u64 }
+    }
+}
+
+pub fn PresentedSnapshot.is_confirmed(s: PresentedSnapshot) -> bool {
+    s.stamp.rev != 0u64
+}
+
+pub fn PresentedSnapshot.node(s: PresentedSnapshot, id: ui.Id) -> Option<PresentedNode> {
+    if s.stamp.rev == 0u64 || id.is_none() { return .None }
+    let .Some(ix) = s.index.get_cloned(id.bits) else { return .None }
+    if ix >= s.nodes.len() { return .None }
+    .Some(s.nodes[ix])
+}
+
+pub fn PresentedSnapshot.rect_of(s: PresentedSnapshot, id: ui.Id) -> Option<ui.Rect> {
+    if s.node(id) is .Some(n) { .Some(n.rect) } else { .None }
+}
+
+pub fn PresentedSnapshot.laid_of(s: PresentedSnapshot, id: ui.Id) -> Option<ui.Rect> {
+    if s.node(id) is .Some(n) { .Some(n.laid) } else { .None }
+}
+
+pub fn PresentedSnapshot.clip_of(s: PresentedSnapshot, id: ui.Id) -> Option<ui.Rect> {
+    if s.node(id) is .Some(n) { .Some(n.clip) } else { .None }
+}
+
+pub fn PresentedSnapshot.label(s: PresentedSnapshot, id: ui.Id) -> Option<str> {
+    if s.stamp.rev == 0u64 || id.is_none() { return .None }
+    let .Some(ix) = s.index.get_cloned(id.bits) else { return .None }
+    if ix >= s.labels.len() { return .None }
+    .Some(s.labels[ix].clone())
+}
+
+pub fn PresentedSnapshot.scroll_offset(s: PresentedSnapshot, id: ui.Id) -> Option<f32> {
+    if s.stamp.rev == 0u64 || id.is_none() { return .None }
+    for i in 0u64..s.scroll_keys.len() {
+        if s.scroll_keys[i] == id.bits { return .Some(s.scroll_offsets[i]) }
+    }
+    .None
+}
+
+fn capture_snapshot<Msg>(scene: ui.Scene<Msg>, stamp: ui.authority.Stamp) -> PresentedSnapshot {
+    let shown = scene.slab.shown
+    let live_n = std.num.min<u64>(shown.exiting_from.to_u64(), shown.id.len())
+    let nodes = Vec.with_capacity<PresentedNode>(live_n)
+    let labels = Vec.with_capacity<str>(live_n)
+    let scroll_keys: Vec<u64> = []
+    let scroll_offsets: Vec<f32> = []
+    let index = std.Map.new<u64, u64>()
+    for i in 0u64..live_n {
+        let id = shown.id[i]
+        let kind = shown.kind[i]
+        let laid = if i < shown.laid.len() { shown.laid[i] } else { ui.Rect.zero() }
+        let rect = if i < shown.presented.len() { shown.presented[i] } else { ui.Rect.zero() }
+        let clip = if i < shown.clip.len() { shown.clip[i] } else { ui.Rect.zero() }
+        let clip_radii = shown.clip_radii_at(i)
+        let alpha = if i < shown.alpha.len() { shown.alpha[i] } else { 1.0 }
+        let state = if i < shown.state.len() { shown.state[i] } else { 0u8 }
+        let enter_dy = if i < shown.style.len() { shown.style[i].enter_dy } else { 0.0 }
+        let overlay = if i < shown.style.len() { shown.style[i].overlay } else { false }
+        let sem = scene.a11y.node(id)
+        let has_sem = sem is .Some(_)
+        let sem_parent = if sem is .Some(s) { s.parent } else { ui.Id.none() }
+        let composite: Option<ui.CompositeSem> = if sem is .Some(s) { s.composite } else { .None }
+        let at = nodes.len()
+        nodes.push(PresentedNode {
+            id, kind, laid, rect, clip, clip_radii, alpha, enter_dy, state, overlay, has_sem, sem_parent, composite
+        })
+        labels.push(scene.a11y.speak(id))
+        index.insert(id.bits, at)
+        if kind is ui.engine.Kind.Scroll {
+            scroll_keys.push(id.bits)
+            scroll_offsets.push(scene.scroll_of(id))
+        }
+    }
+    PresentedSnapshot {
+        stamp
+        receipt: .None
+        focus: scene.focused()
+        nodes: move nodes
+        labels: move labels
+        scroll_keys: move scroll_keys
+        scroll_offsets: move scroll_offsets
+        index: move index
+    }
+}
+
+struct SnapshotLatch {
+    priv prepared: Option<PresentedSnapshot> = .None
+    priv submitted: Option<PresentedSnapshot> = .None
+    priv confirmed: PresentedSnapshot
+    priv confirmed_receipt: Option<FrameReceipt> = .None
+}
+
+fn SnapshotLatch.empty(window: u64) -> SnapshotLatch {
+    SnapshotLatch {
+        confirmed: PresentedSnapshot.empty(window)
+    }
+}
+
+fn SnapshotLatch.stage_prepared(mut l: SnapshotLatch, move snap: PresentedSnapshot) {
+    l.prepared = .Some(move snap)
+}
+
+fn SnapshotLatch.stage_submitted(mut l: SnapshotLatch, stamp: ui.authority.Stamp) -> bool {
+    if l.prepared is .Some(prep) && prep.stamp == stamp {
+        let taken = std.mem.replace(mut l.prepared, .None)
+        l.submitted = move taken
+        return true
+    }
+    false
+}
+
+fn SnapshotLatch.force_submitted(mut l: SnapshotLatch, move snap: PresentedSnapshot) {
+    l.submitted = .Some(move snap)
+}
+
+fn SnapshotLatch.drop_submitted(mut l: SnapshotLatch, stamp: ui.authority.Stamp) {
+    if l.submitted is .Some(sub) && sub.stamp == stamp {
+        l.submitted = .None
+    }
+}
+
+fn SnapshotLatch.promote_submitted(mut l: SnapshotLatch, stamp: ui.authority.Stamp) -> bool {
+    let taken = std.mem.replace(mut l.submitted, .None)
+    match move taken {
+        .Some(snap) => {
+            if snap.stamp == stamp {
+                l.confirmed = move snap
+                return true
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+pub fn Tree.window_id(t: Tree) -> u64 { t.window }
+pub fn Tree.presented_stamp(t: Tree) -> ui.authority.Stamp { t.snapshots.confirmed.stamp }
+pub fn Tree.has_presented(t: Tree) -> bool { t.snapshots.confirmed.is_confirmed() }
+pub fn Tree.confirmed_receipt(t: Tree) -> Option<FrameReceipt> { t.snapshots.confirmed_receipt }
+pub fn Tree.presented_node_count(t: Tree) -> u64 { t.snapshots.confirmed.nodes.len() }
+pub fn Tree.presented_node(t: Tree, id: ui.Id) -> Option<PresentedNode> { t.snapshots.confirmed.node(id) }
+pub fn Tree.presented_rect_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.snapshots.confirmed.rect_of(id) }
+pub fn Tree.presented_laid_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.snapshots.confirmed.laid_of(id) }
+pub fn Tree.presented_clip_of(t: Tree, id: ui.Id) -> Option<ui.Rect> { t.snapshots.confirmed.clip_of(id) }
+pub fn Tree.presented_label(t: Tree, id: ui.Id) -> Option<str> { t.snapshots.confirmed.label(id) }
+pub fn Tree.presented_scroll_offset(t: Tree, id: ui.Id) -> Option<f32> { t.snapshots.confirmed.scroll_offset(id) }
+
+/// Settles a pending submission using a verified `FrameReceipt`.
+/// Only `.Confirmed { presented_ns }` with `presented_ns > 0` promotes the snapshot.
+/// `.Pending` and `.Unknown` return `false` without altering the confirmed snapshot;
+/// `.Dropped` (and zero-time receipts) retire the submission and preserve the prior confirmed snapshot.
+pub fn Tree.confirm_with_receipt(mut t: Tree, receipt: FrameReceipt) -> bool {
+    let .Some(pres) = receipt.presentation() else { return false }
+    let sub = receipt.submission()
+    if !t.confirm_present(sub, pres) { return false }
+    if pres is .Displayed {
+        t.snapshots.confirmed.receipt = .Some(receipt)
+        t.snapshots.confirmed_receipt = .Some(receipt)
+    }
+    true
+}

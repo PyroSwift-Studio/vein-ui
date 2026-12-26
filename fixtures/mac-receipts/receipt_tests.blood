@@ -1,0 +1,331 @@
+namespace vein_mac_receipts
+
+priv extern service ReceiptTestSeam {
+    fn test_inject(
+        host: u64,
+        host_handle: u64,
+        device_gen: u64,
+        layer_gen: u64,
+        window_id: u64,
+        stamp_rev: u64,
+        submit_serial: u64,
+        status: u32,
+        presented_ns: u64,
+    ) -> u64 = "blood_mac_receipt_test_inject"
+}
+
+fn sample_nodes(order_swapped: bool, title: str) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+        layout: ui.Box.fixed(140.0, 28.0)
+    }
+    let b = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 102u64, enabled: true }
+        layout: ui.Box.fixed(140.0, 28.0)
+    }
+    let items: Vec<vein_ui_engine.Node> = if order_swapped { [move b, move a] } else { [move a, move b] }
+    [
+        vein_ui_engine.Node {
+            key: "header"
+            kind: .Text { label: title.clone() }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "scroller"
+            kind: .Scroll
+            layout: ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 120.0 }, gap: 4.0 }
+            children: move items
+        },
+    ]
+}
+
+test "portable PresentedSnapshot does not promote until confirmed Displayed receipt and preserves prior snapshot on drop/pending/unknown" {
+    let tree = vein_ui_engine.Tree.open(32u64, 320.0, 200.0)
+    defer vein_ui_engine.Tree.close(move tree)
+    let shell = ui.FakeShell {}
+    let h_id = vein_ui_engine.group_id("header")
+    let a_id = vein_ui_engine.node_id("scroller", "row_a")
+    let b_id = vein_ui_engine.node_id("scroller", "row_b")
+
+    tree.commit_nodes(0u64, sample_nodes(false, "Frame 1"), mut shell, ui.OutlineText {})?
+    assert !tree.has_presented()
+    assert tree.presented_stamp().rev == 0u64
+    assert tree.presented_rect_of(h_id) is .None
+    assert tree.presented_rect_of(a_id) is .None
+    assert tree.presented_label(a_id) is .None
+
+    let .Some(s1) = tree.prepared_stamp() else { assert false; return }
+    let r1 = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp: s1
+        submit_serial: 1u64
+        status: .Confirmed { presented_ns: 1000000000u64 }
+    }
+    assert tree.submit_present(r1.submission())
+    // Submitted but not yet confirmed: still absent.
+    assert !tree.has_presented()
+    assert tree.presented_rect_of(h_id) is .None
+    assert tree.presented_rect_of(a_id) is .None
+
+    // Zero presented_ns cannot confirm; Pending or Unknown return false and leave s1 armed.
+    let zero_r1 = vein_ui_engine.FrameReceipt {
+        status: .Confirmed { presented_ns: 0u64 }
+        ..r1
+    }
+    assert !zero_r1.is_confirmed()
+    assert zero_r1.presentation() is .Some(.Dropped)
+    let pending_r1 = vein_ui_engine.FrameReceipt.pending(1u64, 1u64, 1u64, s1, 1u64)
+    assert !tree.confirm_with_receipt(pending_r1)
+    let unknown_r1 = vein_ui_engine.FrameReceipt { status: .Unknown, ..r1 }
+    assert !tree.confirm_with_receipt(unknown_r1)
+    assert !tree.has_presented()
+
+    // Genuine confirmed receipt promotes Frame 1.
+    assert tree.confirm_with_receipt(r1)
+    assert tree.has_presented()
+    assert tree.presented_stamp() == s1
+    assert tree.confirmed_receipt() == .Some(r1)
+    let .Some(rh1) = tree.presented_rect_of(h_id) else { assert false; return }
+    let .Some(ra1) = tree.presented_rect_of(a_id) else { assert false; return }
+    let .Some(rb1) = tree.presented_rect_of(b_id) else { assert false; return }
+    assert rh1.w > 0.0 && ra1.y < rb1.y
+    assert tree.presented_label(h_id) == .Some("Frame 1, text")
+    assert tree.presented_label(a_id) == .Some("Alpha, button")
+
+    // Commit Frame 2 (reordered), submit, then drop: Frame 1 snapshot MUST be preserved!
+    tree.commit_nodes(1u64, sample_nodes(true, "Frame 2"), mut shell, ui.OutlineText {})?
+    let .Some(s2) = tree.prepared_stamp() else { assert false; return }
+    let r2_drop = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp: s2
+        submit_serial: 2u64
+        status: .Dropped
+    }
+    assert tree.submit_present(r2_drop.submission())
+    // While Frame 2 is pending, Frame 1 remains confirmed.
+    assert tree.presented_stamp() == s1
+    assert tree.presented_label(h_id) == .Some("Frame 1, text")
+    let .Some(ra_mid) = tree.presented_rect_of(a_id) else { assert false; return }
+    let .Some(rb_mid) = tree.presented_rect_of(b_id) else { assert false; return }
+    assert ra_mid.y < rb_mid.y
+
+    assert tree.confirm_with_receipt(r2_drop)
+    assert tree.presented_stamp() == s1
+    assert tree.presented_label(h_id) == .Some("Frame 1, text")
+    let .Some(ra_after_drop) = tree.presented_rect_of(a_id) else { assert false; return }
+    let .Some(rb_after_drop) = tree.presented_rect_of(b_id) else { assert false; return }
+    assert ra_after_drop == ra1 && rb_after_drop == rb1
+    assert tree.confirmed_receipt() == .Some(r1)
+
+    // Frame 3 settled with Confirmed { presented_ns: 0 } must retire as Dropped and preserve Frame 1!
+    tree.commit_nodes(2u64, sample_nodes(true, "Frame 3"), mut shell, ui.OutlineText {})?
+    let .Some(s3) = tree.prepared_stamp() else { assert false; return }
+    let r3_zero = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp: s3
+        submit_serial: 3u64
+        status: .Confirmed { presented_ns: 0u64 }
+    }
+    assert tree.submit_present(r3_zero.submission())
+    assert tree.confirm_with_receipt(r3_zero)
+    assert tree.presented_stamp() == s1
+    assert tree.presented_label(h_id) == .Some("Frame 1, text")
+    assert tree.confirmed_receipt() == .Some(r1)
+}
+
+fn commit_ok(mut s: vein_host_mac.MacSession, rev: u64, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(rev, move nodes)?
+        true
+    } catch { _ => false }
+}
+
+test "headless MacSession emits Unknown without promoting and rejects seam injection after close" {
+    provide { ui.WindowHost, ui.MacReceiptHost, ReceiptTestSeam } {
+        let caps = ui.host_capabilities()
+        if caps.is_empty() { return }
+        let .Some(s) = vein_host_mac.MacSession.open(
+            240.0, 160.0, "headless-receipts", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 32u64,
+        ) else { assert false; return }
+        let handle = s.host_handle()
+        let dgen = s.device_gen()
+        let lgen = s.layer_gen()
+        let wid = s.window_id()
+        let ok_open = s.is_open() && handle != 0u64 && dgen != 0u64 && lgen == 0u64
+        let ok_commit = commit_ok(mut s, 0u64, sample_nodes(false, "Headless"))
+        let presented = s.step_and_present()
+        let out_unk = s.last_outcome() is .Unknown { .. }
+        let stats_unk = s.stats().unknown == 1u64
+        let has_pres = s.has_presented()
+        vein_host_mac.MacSession.close(move s)
+
+        assert ok_open && ok_commit && !presented && out_unk && stats_unk && !has_pres
+        // Destroyed host handle must reject injection and never touch freed state.
+        assert ReceiptTestSeam.test_inject(handle, handle, dgen, 1u64, wid, 1u64, 1u64, ui.MAC_RECEIPT_DISPLAYED, 999u64) == 0u64
+    }
+}
+
+test "MacSession seam rejects foreign, stale, duplicate, zero-time, drop, unknown, offscreen, adopt, and overflow receipts" {
+    provide { ui.WindowHost, ui.MacReceiptHost, ReceiptTestSeam } {
+        let caps = ui.host_capabilities()
+        if caps.is_empty() { return }
+        let .Some(s) = vein_host_mac.MacSession.open(
+            320.0, 220.0, "seam-receipts", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.OverlayHud { start_hidden: false, ignores_mouse: true },
+            32u64,
+        ) else { assert false; return }
+        let handle = s.host_handle()
+        let dgen = s.device_gen()
+        let lgen = s.layer_gen()
+        let wid = s.window_id()
+        if handle == 0u64 || dgen == 0u64 || lgen == 0u64 {
+            vein_host_mac.MacSession.close(move s)
+            assert false
+            return
+        }
+
+        let h_id = vein_ui_engine.group_id("header")
+        let a_id = vein_ui_engine.node_id("scroller", "row_a")
+        let b_id = vein_ui_engine.node_id("scroller", "row_b")
+
+        let step = 0u64
+        // Offscreen submit emits Unknown and never promotes.
+        if !commit_ok(mut s, 0u64, sample_nodes(false, "Offscreen")) && step == 0u64 { step = 1u64 }
+        if !s.step_and_present_offscreen() && step == 0u64 { step = 2u64 }
+        if !(s.poll_receipts() is .Unknown { .. }) && step == 0u64 { step = 3u64 }
+        if s.stats().unknown != 1u64 && step == 0u64 { step = 4u64 }
+        if s.has_presented() && step == 0u64 { step = 5u64 }
+
+        // Frame 1 armed onscreen.
+        if !commit_ok(mut s, 1u64, sample_nodes(false, "Frame 1")) && step == 0u64 { step = 6u64 }
+        if !s.step_and_present() && step == 0u64 { step = 7u64 }
+        if s.pending_receipt() is .Some(p1) {
+            if ReceiptTestSeam.test_inject(handle, handle + 99u64, p1.device_gen, p1.layer_gen, p1.window_id, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 1111u64) != 1u64 && step == 0u64 { step = 8u64 }
+            if !(s.poll_receipts() is .RejectedForeign) && step == 0u64 { step = 9u64 }
+            if s.stats().rejected_foreign != 1u64 && step == 0u64 { step = 10u64 }
+            if !(s.pending_receipt() == .Some(p1) && !s.has_presented()) && step == 0u64 { step = 11u64 }
+
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen, p1.window_id + 1u64, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 2222u64) != 1u64 && step == 0u64 { step = 12u64 }
+            if !(s.poll_receipts() is .RejectedForeign) && step == 0u64 { step = 13u64 }
+            if s.stats().rejected_foreign != 2u64 && step == 0u64 { step = 14u64 }
+
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen + 1u64, p1.layer_gen, p1.window_id, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 3333u64) != 1u64 && step == 0u64 { step = 15u64 }
+            if !(s.poll_receipts() is .RejectedStale) && step == 0u64 { step = 16u64 }
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen + 1u64, p1.window_id, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 4444u64) != 1u64 && step == 0u64 { step = 17u64 }
+            if !(s.poll_receipts() is .RejectedStale) && step == 0u64 { step = 18u64 }
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen, p1.window_id, p1.stamp.rev + 7u64, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 5555u64) != 1u64 && step == 0u64 { step = 19u64 }
+            if !(s.poll_receipts() is .RejectedStale) && step == 0u64 { step = 20u64 }
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen, p1.window_id, p1.stamp.rev, p1.submit_serial + 7u64, ui.MAC_RECEIPT_DISPLAYED, 6666u64) != 1u64 && step == 0u64 { step = 21u64 }
+            if !(s.poll_receipts() is .RejectedStale) && step == 0u64 { step = 22u64 }
+            if s.stats().rejected_stale != 4u64 && step == 0u64 { step = 23u64 }
+
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen, p1.window_id, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 0u64) != 1u64 && step == 0u64 { step = 24u64 }
+            if !(s.poll_receipts() is .Dropped { .. }) && step == 0u64 { step = 25u64 }
+            if !(s.pending_receipt() is .None) && step == 0u64 { step = 26u64 }
+            if s.has_presented() && step == 0u64 { step = 27u64 }
+
+            if ReceiptTestSeam.test_inject(handle, p1.host_handle, p1.device_gen, p1.layer_gen, p1.window_id, p1.stamp.rev, p1.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 7777u64) != 1u64 && step == 0u64 { step = 28u64 }
+            if !(s.poll_receipts() is .RejectedDuplicate) && step == 0u64 { step = 29u64 }
+            if s.stats().rejected_duplicate != 1u64 && step == 0u64 { step = 30u64 }
+        } else {
+            if step == 0u64 { step = 31u64 }
+        }
+
+        // Frame 2 offscreen emits Unknown synchronously and clears pending on poll.
+        if !commit_ok(mut s, 2u64, sample_nodes(false, "Frame 2")) && step == 0u64 { step = 32u64 }
+        if !s.step_and_present_offscreen() && step == 0u64 { step = 33u64 }
+        if !(s.pending_receipt() is .Some(_)) && step == 0u64 { step = 34u64 }
+        if !(s.poll_receipts() is .Unknown { .. }) && step == 0u64 { step = 35u64 }
+        if s.has_presented() && step == 0u64 { step = 36u64 }
+
+        // Frame 3 genuine promotion.
+        if !commit_ok(mut s, 3u64, sample_nodes(false, "Frame 3")) && step == 0u64 { step = 37u64 }
+        if !s.step_and_present() && step == 0u64 { step = 38u64 }
+        let ra3 = ui.Rect.zero()
+        let rb3 = ui.Rect.zero()
+        if s.pending_receipt() is .Some(p3) {
+            if ReceiptTestSeam.test_inject(handle, p3.host_handle, p3.device_gen, p3.layer_gen, p3.window_id, p3.stamp.rev, p3.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 88888888u64) != 1u64 && step == 0u64 { step = 39u64 }
+            if !(s.poll_receipts() is .Promoted { .. }) && step == 0u64 { step = 40u64 }
+            if !s.has_presented() && step == 0u64 { step = 41u64 }
+            if s.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 42u64 }
+            if s.presented_rect_of(a_id) is .Some(r_a) && s.presented_rect_of(b_id) is .Some(r_b) {
+                ra3 = r_a
+                rb3 = r_b
+                if !(r_a.y < r_b.y) && step == 0u64 { step = 43u64 }
+            } else {
+                if step == 0u64 { step = 44u64 }
+            }
+            if s.last_confirmed_receipt() is .Some(r3) {
+                if r3.presented_ns() != .Some(88888888u64) && step == 0u64 { step = 45u64 }
+            } else {
+                if step == 0u64 { step = 46u64 }
+            }
+        } else {
+            if step == 0u64 { step = 47u64 }
+        }
+
+        // Frame 4 (reordered) dropped -> Frame 3 geometry & label preserved!
+        if !commit_ok(mut s, 4u64, sample_nodes(true, "Frame 4")) && step == 0u64 { step = 48u64 }
+        if !s.step_and_present() && step == 0u64 { step = 49u64 }
+        if s.pending_receipt() is .Some(p4) {
+            if ReceiptTestSeam.test_inject(handle, p4.host_handle, p4.device_gen, p4.layer_gen, p4.window_id, p4.stamp.rev, p4.submit_serial, ui.MAC_RECEIPT_DROPPED, 0u64) != 1u64 && step == 0u64 { step = 50u64 }
+            if !(s.poll_receipts() is .Dropped { .. }) && step == 0u64 { step = 51u64 }
+            if s.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 52u64 }
+            if s.presented_rect_of(a_id) != .Some(ra3) && step == 0u64 { step = 53u64 }
+            if s.presented_rect_of(b_id) != .Some(rb3) && step == 0u64 { step = 54u64 }
+        } else {
+            if step == 0u64 { step = 55u64 }
+        }
+
+        // Frame 5 (reordered) interrupted by adopt() -> layer_gen bumps, pending retired, old-layer callback rejected!
+        if !commit_ok(mut s, 5u64, sample_nodes(true, "Frame 5")) && step == 0u64 { step = 56u64 }
+        if !s.step_and_present() && step == 0u64 { step = 57u64 }
+        let p5_opt = s.pending_receipt()
+        let s2 = vein_host_mac.MacSession.adopt(
+            move s, ui.tokens.Theme.Dark, ui.SurfaceMode.OverlayHud { start_hidden: false, ignores_mouse: true },
+        )
+        let new_lgen = s2.layer_gen()
+        if p5_opt is .Some(p5) {
+            if !s2.is_open() && step == 0u64 { step = 58u64 }
+            if !(new_lgen != p5.layer_gen && new_lgen != 0u64) && step == 0u64 { step = 59u64 }
+            if !(s2.pending_receipt() is .None) && step == 0u64 { step = 60u64 }
+            if ReceiptTestSeam.test_inject(handle, p5.host_handle, p5.device_gen, p5.layer_gen, p5.window_id, p5.stamp.rev, p5.submit_serial, ui.MAC_RECEIPT_DISPLAYED, 99999999u64) != 1u64 && step == 0u64 { step = 61u64 }
+            if !(s2.poll_receipts() is .RejectedStale) && step == 0u64 { step = 62u64 }
+            if s2.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 63u64 }
+
+            // Bounded mailbox overflow (> 64 records): oldest evicted, newest drained cleanly, snapshot intact.
+            for k: u64 in 0u64..80u64 {
+                if ReceiptTestSeam.test_inject(handle, handle, dgen, new_lgen, wid, 99u64, p5.submit_serial + 100u64 + k, ui.MAC_RECEIPT_DISPLAYED, 123u64) != 1u64 && step == 0u64 { step = 64u64 }
+            }
+            let _ = s2.poll_receipts()
+            if s2.presented_label(h_id) != .Some("Frame 3, text") && step == 0u64 { step = 65u64 }
+        } else {
+            if step == 0u64 { step = 66u64 }
+        }
+
+        vein_host_mac.MacSession.close(move s2)
+        assert step != 1u64 && step != 2u64 && step != 3u64 && step != 4u64 && step != 5u64
+        assert step != 6u64 && step != 7u64 && step != 8u64 && step != 9u64 && step != 10u64
+        assert step != 11u64 && step != 12u64 && step != 13u64 && step != 14u64 && step != 15u64
+        assert step != 16u64 && step != 17u64 && step != 18u64 && step != 19u64 && step != 20u64
+        assert step != 21u64 && step != 22u64 && step != 23u64 && step != 24u64 && step != 25u64
+        assert step != 26u64 && step != 27u64 && step != 28u64 && step != 29u64 && step != 30u64
+        assert step != 31u64 && step != 32u64 && step != 33u64 && step != 34u64 && step != 35u64
+        assert step != 36u64 && step != 37u64 && step != 38u64 && step != 39u64 && step != 40u64
+        assert step != 41u64 && step != 42u64 && step != 43u64 && step != 44u64 && step != 45u64
+        assert step != 46u64 && step != 47u64 && step != 48u64 && step != 49u64 && step != 50u64
+        assert step != 51u64 && step != 52u64 && step != 53u64 && step != 54u64 && step != 55u64
+        assert step != 56u64 && step != 57u64 && step != 58u64 && step != 59u64 && step != 60u64
+        assert step != 61u64 && step != 62u64 && step != 63u64 && step != 64u64 && step != 65u64
+        assert step == 0u64
+        assert ReceiptTestSeam.test_inject(handle, handle, dgen, new_lgen, wid, 1u64, 1u64, ui.MAC_RECEIPT_DISPLAYED, 1u64) == 0u64
+    }
+}

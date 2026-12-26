@@ -368,6 +368,7 @@ pub linear struct Tree {
     priv env_stamp: Option<ui.authority.Stamp> = .None
     priv pending_backing: Option<BackingRequest> = .None
     priv backing_generation: u64 = 0u64
+    priv snapshots: SnapshotLatch = SnapshotLatch.empty(0u64)
 }
 /// Opaque observation request, valid once for the issuing Tree and resize.
 @derive(Copy, Eq)
@@ -387,7 +388,7 @@ pub fn Tree.open(cap: u64, w: f32, h: f32) -> Tree {
     let scene = ui.Scene.open_in<Message>(window, cap, w, h)
     scene.auto_confirm = false
     scene.prefer(.Instant)
-    Tree { scene: move scene, window }
+    Tree { scene: move scene, window, snapshots: SnapshotLatch.empty(window) }
 }
 
 pub fn Tree.close(move t: Tree) {
@@ -892,6 +893,11 @@ pub fn Tree.step_frame<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree
     if !t.model.environment.visible || (t.pending_backing is .Some(_)) { return .Idle }
     let kind = t.scene.step_with(t.model, mut shell, text, draw_model)
     if t.env_pending && !(kind is .Idle) { t.env_stamp = t.scene.prepared_stamp() }
+    if !(kind is .Idle) {
+        if t.scene.prepared_stamp() is .Some(stamp) {
+            t.snapshots.stage_prepared(capture_snapshot(t.scene, stamp))
+        }
+    }
     kind
 }
 
@@ -1011,19 +1017,25 @@ pub fn Tree.prepared_stamp(t: Tree) -> Option<ui.authority.Stamp> {
 }
 pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> bool {
     if !t.model.environment.visible || (t.pending_backing is .Some(_)) || (t.env_pending && t.env_stamp != .Some(receipt.stamp)) { return false }
-    t.scene.submit_present(receipt)
+    if !t.scene.submit_present(receipt) { return false }
+    if !t.snapshots.stage_submitted(receipt.stamp) {
+        t.snapshots.force_submitted(capture_snapshot(t.scene, receipt.stamp))
+    }
+    true
 }
 pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool {
     let before = t.scene.control(t.scene.focused())
     let ok = t.scene.confirm_present(receipt, result)
     if !ok { return false }
     if !(result is .Displayed) {
+        t.snapshots.drop_submitted(receipt.stamp)
         if t.env_pending && t.env_stamp == .Some(receipt.stamp) {
             t.env_stamp = .None
             if t.model.environment.visible { t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>()) }
         }
         return true
     }
+    let _ = t.snapshots.promote_submitted(receipt.stamp)
     if !t.model.environment.visible { return ok }
     if t.env_pending {
         if t.env_stamp != .Some(receipt.stamp) { return ok }
