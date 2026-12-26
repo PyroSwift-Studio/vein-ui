@@ -1,0 +1,1008 @@
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index 65ae3e5..638b0e0 100644
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -912,6 +912,24 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+             .b = (int32_t)byte_cur,
+             .t_ns = ts,
+         });
++    } else if (lp == 0) {
++        bool had_preedit = false;
++        AcquireSRWLockExclusive(&s->mu);
++        if (s->ime_preedit_len > 0u) {
++            s->ime_preedit_len = 0u;
++            s->ime_preedit[0] = '\0';
++            had_preedit = true;
++        }
++        ReleaseSRWLockExclusive(&s->mu);
++        if (had_preedit) {
++            (void)push_event_shell(s, (HostEvent){
++                .kind = UI_EV_PREEDIT,
++                .mods = 0u,
++                .a = 0,
++                .b = 0,
++                .t_ns = ts,
++            });
++        }
+     }
+ 
+     ImmReleaseContext(s->hwnd, himc);
+@@ -1099,6 +1117,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             AcquireSRWLockShared(&s->a11y_mu);
+             if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, ui_scale_of(s));
+             ReleaseSRWLockShared(&s->a11y_mu);
++            sync_ime_windows(s);
+             const RECT *suggested = (const RECT *)lp;
+             if (suggested) {
+                 s->resizing_programmatic_depth++;
+@@ -3348,6 +3367,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     resize_hwnd_for_shell(s);
+     if (!win_shell_alive(s)) return 0uLL;
+     resize_gpu_for_shell(s);
++    sync_ime_windows(s);
+     return 1uLL;
+ }
+ 
+diff --git a/pkg/ui/win/ui_win.h b/pkg/ui/win/ui_win.h
+index 3b80b15..a31070d 100644
+--- a/pkg/ui/win/ui_win.h
++++ b/pkg/ui/win/ui_win.h
+@@ -348,6 +348,29 @@ void    *ui_win_hwnd_for_host(uint64_t host);
+ // -----------------------------------------------------------------------------
+ // C23 UI Automation provider (uia_win.c)
+ // -----------------------------------------------------------------------------
++// Additive Windows composite accessibility constants encoded in UiA11yNode.reserved
++// (0 keeps legacy behavior unchanged; bits 0..3 = comp_role, bits 4..5 = check_state).
++#define UI_WIN_A11Y_COMP_NONE       0u
++#define UI_WIN_A11Y_COMP_LIST_BOX   1u
++#define UI_WIN_A11Y_COMP_OPTION     2u
++#define UI_WIN_A11Y_COMP_TAB_LIST   3u
++#define UI_WIN_A11Y_COMP_TAB        4u
++#define UI_WIN_A11Y_COMP_TAB_PANEL  5u
++#define UI_WIN_A11Y_COMP_RANGE      6u
++#define UI_WIN_A11Y_COMP_CHECKBOX   7u
++#define UI_WIN_A11Y_COMP_RADIO      8u
++#define UI_WIN_A11Y_COMP_ALERT      9u
++#define UI_WIN_A11Y_COMP_TEXT_ENTRY 10u
++
++#define UI_WIN_A11Y_CHECK_UNSET     0u
++#define UI_WIN_A11Y_CHECK_OFF       1u
++#define UI_WIN_A11Y_CHECK_ON        2u
++#define UI_WIN_A11Y_CHECK_MIXED     3u
++
++// Additive EV_A11Y_ACTION action codes beyond UI_A11Y_ACT_{PRESS,FOCUS,VOICE}.
++#define UI_WIN_A11Y_ACT_INCREMENT   4u
++#define UI_WIN_A11Y_ACT_DECREMENT   5u
++
+ typedef struct UiWinA11y UiWinA11y;
+ // Invoked while holding UiWinA11y's shared SRWLock so ui_win_a11y_destroy drains in-flight
+ // callbacks before teardown frees ctx. Must be non-blocking and never re-enter ui_win_a11y_*.
+diff --git a/pkg/ui/win/uia_win.c b/pkg/ui/win/uia_win.c
+index a31d20d..ab94c91 100644
+--- a/pkg/ui/win/uia_win.c
++++ b/pkg/ui/win/uia_win.c
+@@ -29,9 +29,12 @@
+ // Standard UIA numeric IDs (avoiding <uiautomationclient.h>'s C external-linkage const definitions).
+ #define UI_UIA_InvokePatternId                  10000
+ #define UI_UIA_ValuePatternId                   10002
++#define UI_UIA_RangeValuePatternId              10003
++#define UI_UIA_SelectionItemPatternId           10010
+ #define UI_UIA_TogglePatternId                  10015
+ #define UI_UIA_AutomationFocusChangedEventId    20005
+ #define UI_UIA_ControlTypePropertyId            30003
++#define UI_UIA_LocalizedControlTypePropertyId   30004
+ #define UI_UIA_NamePropertyId                   30005
+ #define UI_UIA_HasKeyboardFocusPropertyId       30008
+ #define UI_UIA_IsKeyboardFocusablePropertyId    30009
+@@ -41,6 +44,13 @@
+ #define UI_UIA_IsContentElementPropertyId       30017
+ #define UI_UIA_ValueValuePropertyId             30045
+ #define UI_UIA_ValueIsReadOnlyPropertyId        30046
++#define UI_UIA_RangeValueValuePropertyId        30047
++#define UI_UIA_RangeValueIsReadOnlyPropertyId   30048
++#define UI_UIA_RangeValueMinimumPropertyId      30049
++#define UI_UIA_RangeValueMaximumPropertyId      30050
++#define UI_UIA_RangeValueLargeChangePropertyId  30051
++#define UI_UIA_RangeValueSmallChangePropertyId  30052
++#define UI_UIA_SelectionItemIsSelectedPropertyId 30079
+ #define UI_UIA_ToggleStatePropertyId            30086
+ #define UI_UIA_ProviderDescriptionPropertyId    30107
+ #define UI_UIA_PositionInSetPropertyId          30152
+@@ -50,6 +60,10 @@
+ #define UI_UIA_CheckBoxControlTypeId            50002
+ #define UI_UIA_ListItemControlTypeId            50007
+ #define UI_UIA_ListControlTypeId                50008
++#define UI_UIA_RadioButtonControlTypeId         50013
++#define UI_UIA_SliderControlTypeId              50015
++#define UI_UIA_TabControlTypeId                 50018
++#define UI_UIA_TabItemControlTypeId             50019
+ #define UI_UIA_TextControlTypeId                50020
+ #define UI_UIA_GroupControlTypeId               50026
+ #define UI_UIA_DataGridControlTypeId            50028
+@@ -93,6 +107,10 @@ static const GUID UIA_IID_Value =
+     { 0xC7935180u, 0x6FB3u, 0x4201u, { 0xB1u, 0x74u, 0x7Du, 0xF7u, 0x3Au, 0xDBu, 0xF6u, 0x4Au } };
+ static const GUID UIA_IID_Toggle =
+     { 0x56D00BD0u, 0xC4F4u, 0x433Cu, { 0xA8u, 0x36u, 0x1Au, 0x52u, 0xA5u, 0x7Eu, 0x08u, 0x92u } };
++static const GUID UIA_IID_RangeValue =
++    { 0x36DC7AEFu, 0x33E6u, 0x4691u, { 0xAFu, 0xE1u, 0x2Bu, 0xE7u, 0x27u, 0x4Bu, 0x3Du, 0x33u } };
++static const GUID UIA_IID_SelectionItem =
++    { 0x2ACAD808u, 0xB2D4u, 0x452Du, { 0xA4u, 0x07u, 0x91u, 0xFFu, 0x1Au, 0xD1u, 0x67u, 0xB2u } };
+ 
+ // -----------------------------------------------------------------------------
+ // Dynamic uiautomationcore.dll loader (zero hard import on minimal Windows)
+@@ -358,7 +376,60 @@ static void a11y_abs_origin_locked(const UiWinA11y *a, int32_t ix, double *out_x
+     *out_y = ay;
+ }
+ 
+-static LONG role_to_uia_control_type(uint8_t role) {
++static uint8_t node_comp_role(const UiA11yNode *n) {
++    return (uint8_t)(n->reserved & 0x0Fu);
++}
++
++static uint8_t node_comp_checked(const UiA11yNode *n) {
++    return (uint8_t)((n->reserved >> 4u) & 0x03u);
++}
++
++static bool parse_range_tuple_w(const wchar_t *s, double *out_val, double *out_min, double *out_max, double *out_step) {
++    double v = 0.0, mn = 0.0, mx = 100.0, st = 1.0;
++    bool ok = false;
++    if (s && s[0] != L'\0') {
++        wchar_t *end = NULL;
++        v = wcstod(s, &end);
++        if (end && end != s) {
++            ok = true;
++            if (*end == L'|') {
++                wchar_t *p2 = NULL;
++                mn = wcstod(end + 1, &p2);
++                if (p2 && *p2 == L'|') {
++                    wchar_t *p3 = NULL;
++                    mx = wcstod(p2 + 1, &p3);
++                    if (p3 && *p3 == L'|') {
++                        st = wcstod(p3 + 1, NULL);
++                    }
++                }
++            }
++        }
++    }
++    if (!isfinite(v)) v = 0.0;
++    if (!isfinite(mn)) mn = 0.0;
++    if (!isfinite(mx) || mx < mn) mx = mn + 100.0;
++    if (!isfinite(st) || st <= 0.0) st = 1.0;
++    if (out_val) *out_val = v;
++    if (out_min) *out_min = mn;
++    if (out_max) *out_max = mx;
++    if (out_step) *out_step = st;
++    return ok;
++}
++
++static LONG role_to_uia_control_type_ex(uint8_t role, uint8_t comp_role) {
++    switch (comp_role) {
++        case UI_WIN_A11Y_COMP_LIST_BOX:   return UI_UIA_ListControlTypeId;
++        case UI_WIN_A11Y_COMP_OPTION:     return UI_UIA_ListItemControlTypeId;
++        case UI_WIN_A11Y_COMP_TAB_LIST:   return UI_UIA_TabControlTypeId;
++        case UI_WIN_A11Y_COMP_TAB:        return UI_UIA_TabItemControlTypeId;
++        case UI_WIN_A11Y_COMP_TAB_PANEL:  return UI_UIA_GroupControlTypeId;
++        case UI_WIN_A11Y_COMP_RANGE:      return UI_UIA_SliderControlTypeId;
++        case UI_WIN_A11Y_COMP_CHECKBOX:   return UI_UIA_CheckBoxControlTypeId;
++        case UI_WIN_A11Y_COMP_RADIO:      return UI_UIA_RadioButtonControlTypeId;
++        case UI_WIN_A11Y_COMP_ALERT:      return UI_UIA_TextControlTypeId;
++        case UI_WIN_A11Y_COMP_TEXT_ENTRY: return UI_UIA_EditControlTypeId;
++        default: break;
++    }
+     switch (role) {
+         case UI_A11Y_ROLE_GROUP:       return UI_UIA_GroupControlTypeId;
+         case UI_A11Y_ROLE_GRID:        return UI_UIA_DataGridControlTypeId;
+@@ -378,18 +449,31 @@ static LONG role_to_uia_control_type(uint8_t role) {
+ 
+ // Switches expose IToggleProvider and keep IInvokeProvider so callers that only dispatch
+ // InvokePattern (without a TogglePattern fallback) continue to activate them.
+-static bool role_is_invokable(uint8_t role) {
+-    return role == UI_A11Y_ROLE_BUTTON
+-        || role == UI_A11Y_ROLE_LIST_ITEM
+-        || role == UI_A11Y_ROLE_SWITCH;
+-}
+-
+-static bool role_is_focusable(uint8_t role) {
+-    return role == UI_A11Y_ROLE_BUTTON
+-        || role == UI_A11Y_ROLE_TEXT_FIELD
+-        || role == UI_A11Y_ROLE_SWITCH
+-        || role == UI_A11Y_ROLE_LIST_ITEM
+-        || role == UI_A11Y_ROLE_EMBED;
++static bool role_is_invokable_n(const UiA11yNode *n) {
++    uint8_t cr = node_comp_role(n);
++    if (cr == UI_WIN_A11Y_COMP_RANGE) return false;
++    return n->role == UI_A11Y_ROLE_BUTTON
++        || n->role == UI_A11Y_ROLE_LIST_ITEM
++        || n->role == UI_A11Y_ROLE_SWITCH
++        || cr == UI_WIN_A11Y_COMP_TAB
++        || cr == UI_WIN_A11Y_COMP_OPTION
++        || cr == UI_WIN_A11Y_COMP_CHECKBOX
++        || cr == UI_WIN_A11Y_COMP_RADIO;
++}
++
++static bool role_is_focusable_n(const UiA11yNode *n) {
++    uint8_t cr = node_comp_role(n);
++    return n->role == UI_A11Y_ROLE_BUTTON
++        || n->role == UI_A11Y_ROLE_TEXT_FIELD
++        || n->role == UI_A11Y_ROLE_SWITCH
++        || n->role == UI_A11Y_ROLE_LIST_ITEM
++        || n->role == UI_A11Y_ROLE_EMBED
++        || cr == UI_WIN_A11Y_COMP_TAB
++        || cr == UI_WIN_A11Y_COMP_CHECKBOX
++        || cr == UI_WIN_A11Y_COMP_RADIO
++        || cr == UI_WIN_A11Y_COMP_RANGE
++        || cr == UI_WIN_A11Y_COMP_OPTION
++        || cr == UI_WIN_A11Y_COMP_TEXT_ENTRY;
+ }
+ 
+ static bool role_is_value_role(uint8_t role) {
+@@ -398,12 +482,23 @@ static bool role_is_value_role(uint8_t role) {
+         || role == UI_A11Y_ROLE_LIST_ITEM;
+ }
+ 
+-static bool role_supports_value(uint8_t role) {
+-    return role == UI_A11Y_ROLE_TEXT_FIELD;
++static bool role_supports_value_n(const UiA11yNode *n) {
++    return n->role == UI_A11Y_ROLE_TEXT_FIELD || node_comp_role(n) == UI_WIN_A11Y_COMP_TEXT_ENTRY;
++}
++
++static bool role_supports_toggle_n(const UiA11yNode *n) {
++    return n->role == UI_A11Y_ROLE_SWITCH || node_comp_role(n) == UI_WIN_A11Y_COMP_CHECKBOX;
+ }
+ 
+-static bool role_supports_toggle(uint8_t role) {
+-    return role == UI_A11Y_ROLE_SWITCH;
++static bool role_supports_range_n(const UiA11yNode *n) {
++    return node_comp_role(n) == UI_WIN_A11Y_COMP_RANGE;
++}
++
++static bool role_supports_selection_item_n(const UiA11yNode *n) {
++    uint8_t cr = node_comp_role(n);
++    return cr == UI_WIN_A11Y_COMP_TAB
++        || cr == UI_WIN_A11Y_COMP_OPTION
++        || cr == UI_WIN_A11Y_COMP_RADIO;
+ }
+ 
+ // UiWinA11yActionFn / WindowHost carry only (action, node_id) with no text payload, so
+@@ -415,13 +510,14 @@ static bool value_is_read_only(uint8_t flags) {
+ }
+ 
+ // ToggleState_Off == 0, ToggleState_On == 1, ToggleState_Indeterminate == 2.
+-static LONG switch_toggle_state(uint8_t flags, const wchar_t *value) {
+-    if ((flags & UI_A11Y_FLAG_CHECKED) != 0u) return 1;
+-    if (value && wcscmp(value, L"mixed") == 0) return 2;
++static LONG node_toggle_state(const UiA11yNode *n, const wchar_t *value) {
++    uint8_t cc = node_comp_checked(n);
++    if (cc == UI_WIN_A11Y_CHECK_ON || (n->flags & UI_A11Y_FLAG_CHECKED) != 0u) return 1;
++    if (cc == UI_WIN_A11Y_CHECK_MIXED || (value && wcscmp(value, L"mixed") == 0)) return 2;
+     return 0;
+ }
+ 
+-static HRESULT a11y_dispatch_action_if(UiWinA11y *a, uint32_t action, uint64_t node_id, bool (*pred)(uint8_t)) {
++static HRESULT a11y_dispatch_action_if_n(UiWinA11y *a, uint32_t action, uint64_t node_id, bool (*pred)(const UiA11yNode *)) {
+     if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
+     AcquireSRWLockShared(&a->mu);
+     if (a->detached) {
+@@ -433,16 +529,17 @@ static HRESULT a11y_dispatch_action_if(UiWinA11y *a, uint32_t action, uint64_t n
+         ReleaseSRWLockShared(&a->mu);
+         return UIA_E_ELEMENTNOTAVAILABLE;
+     }
+-    if (pred && !pred(a->entries[ix].node.role)) {
++    const UiA11yNode *n = &a->entries[ix].node;
++    if (pred && !pred(n)) {
+         ReleaseSRWLockShared(&a->mu);
+         return UIA_E_NOTSUPPORTED;
+     }
+-    if ((a->entries[ix].node.flags & UI_A11Y_FLAG_DISABLED) != 0u) {
++    if ((n->flags & UI_A11Y_FLAG_DISABLED) != 0u) {
+         ReleaseSRWLockShared(&a->mu);
+         return UIA_E_ELEMENTNOTENABLED;
+     }
+-    if (action == UI_A11Y_ACT_PRESS && role_supports_toggle(a->entries[ix].node.role) &&
+-        (a->entries[ix].node.flags & UI_A11Y_FLAG_READ_ONLY) != 0u) {
++    if (action == UI_A11Y_ACT_PRESS && role_supports_toggle_n(n) &&
++        (n->flags & UI_A11Y_FLAG_READ_ONLY) != 0u) {
+         ReleaseSRWLockShared(&a->mu);
+         return UIA_E_INVALIDOPERATION;
+     }
+@@ -456,7 +553,7 @@ static HRESULT a11y_dispatch_action_if(UiWinA11y *a, uint32_t action, uint64_t n
+ }
+ 
+ static HRESULT a11y_dispatch_action(UiWinA11y *a, uint32_t action, uint64_t node_id) {
+-    return a11y_dispatch_action_if(a, action, node_id, NULL);
++    return a11y_dispatch_action_if_n(a, action, node_id, NULL);
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -476,6 +573,8 @@ typedef struct UiWinUiaNode {
+     IInvokeProvider             invoke;
+     IValueProvider              value;
+     IToggleProvider             toggle;
++    IRangeValueProvider         range_val;
++    ISelectionItemProvider      sel_item;
+     LONG                        refs;
+     UiWinA11y                  *tree;
+     uint64_t                    node_id;
+@@ -818,17 +917,17 @@ static UiWinUiaRoot *uia_root_create(UiWinA11y *tree) {
+ }
+ 
+ // -----------------------------------------------------------------------------
+-// Child Node COM provider: Simple + Fragment + Invoke + Value + Toggle
++// Child Node COM provider: Simple + Fragment + Invoke + Value + Toggle + RangeValue + SelectionItem
+ // -----------------------------------------------------------------------------
+ 
+-static bool node_role_matches(UiWinUiaNode *self, bool (*pred)(uint8_t)) {
++static bool node_matches_n(UiWinUiaNode *self, bool (*pred)(const UiA11yNode *)) {
+     UiWinA11y *a = self->tree;
+     if (!a) return false;
+     bool match = false;
+     AcquireSRWLockShared(&a->mu);
+     if (!a->detached) {
+         int32_t ix = find_entry_locked(a, self->node_id);
+-        if (ix >= 0) match = pred(a->entries[ix].node.role);
++        if (ix >= 0) match = pred(&a->entries[ix].node);
+     }
+     ReleaseSRWLockShared(&a->mu);
+     return match;
+@@ -841,12 +940,16 @@ static HRESULT node_qi_impl(UiWinUiaNode *self, REFIID riid, void **ppv) {
+         *ppv = &self->simple;
+     } else if (IsEqualIID(riid, &UIA_IID_Fragment)) {
+         *ppv = &self->frag;
+-    } else if (IsEqualIID(riid, &UIA_IID_Invoke) && node_role_matches(self, role_is_invokable)) {
++    } else if (IsEqualIID(riid, &UIA_IID_Invoke) && node_matches_n(self, role_is_invokable_n)) {
+         *ppv = &self->invoke;
+-    } else if (IsEqualIID(riid, &UIA_IID_Value) && node_role_matches(self, role_supports_value)) {
++    } else if (IsEqualIID(riid, &UIA_IID_Value) && node_matches_n(self, role_supports_value_n)) {
+         *ppv = &self->value;
+-    } else if (IsEqualIID(riid, &UIA_IID_Toggle) && node_role_matches(self, role_supports_toggle)) {
++    } else if (IsEqualIID(riid, &UIA_IID_Toggle) && node_matches_n(self, role_supports_toggle_n)) {
+         *ppv = &self->toggle;
++    } else if (IsEqualIID(riid, &UIA_IID_RangeValue) && node_matches_n(self, role_supports_range_n)) {
++        *ppv = &self->range_val;
++    } else if (IsEqualIID(riid, &UIA_IID_SelectionItem) && node_matches_n(self, role_supports_selection_item_n)) {
++        *ppv = &self->sel_item;
+     } else {
+         return E_NOINTERFACE;
+     }
+@@ -887,15 +990,21 @@ static HRESULT STDMETHODCALLTYPE node_simple_get_pattern(IRawElementProviderSimp
+     if (!pRetVal) return E_POINTER;
+     *pRetVal = NULL;
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, simple);
+-    if (patternId == UI_UIA_InvokePatternId && node_role_matches(self, role_is_invokable)) {
++    if (patternId == UI_UIA_InvokePatternId && node_matches_n(self, role_is_invokable_n)) {
+         InterlockedIncrement(&self->refs);
+         *pRetVal = (IUnknown *)&self->invoke;
+-    } else if (patternId == UI_UIA_ValuePatternId && node_role_matches(self, role_supports_value)) {
++    } else if (patternId == UI_UIA_ValuePatternId && node_matches_n(self, role_supports_value_n)) {
+         InterlockedIncrement(&self->refs);
+         *pRetVal = (IUnknown *)&self->value;
+-    } else if (patternId == UI_UIA_TogglePatternId && node_role_matches(self, role_supports_toggle)) {
++    } else if (patternId == UI_UIA_TogglePatternId && node_matches_n(self, role_supports_toggle_n)) {
+         InterlockedIncrement(&self->refs);
+         *pRetVal = (IUnknown *)&self->toggle;
++    } else if (patternId == UI_UIA_RangeValuePatternId && node_matches_n(self, role_supports_range_n)) {
++        InterlockedIncrement(&self->refs);
++        *pRetVal = (IUnknown *)&self->range_val;
++    } else if (patternId == UI_UIA_SelectionItemPatternId && node_matches_n(self, role_supports_selection_item_n)) {
++        InterlockedIncrement(&self->refs);
++        *pRetVal = (IUnknown *)&self->sel_item;
+     }
+     return S_OK;
+ }
+@@ -914,11 +1023,21 @@ static HRESULT STDMETHODCALLTYPE node_simple_get_prop(IRawElementProviderSimple
+             ok = true;
+             const UiWinA11yEntry *e = &a->entries[ix];
+             const UiA11yNode *n = &e->node;
++            uint8_t cr = node_comp_role(n);
+             bool enabled = (n->flags & UI_A11Y_FLAG_DISABLED) == 0u;
+             switch (propId) {
+                 case UI_UIA_ControlTypePropertyId:
+                     pRetVal->vt = VT_I4;
+-                    pRetVal->lVal = role_to_uia_control_type(n->role);
++                    pRetVal->lVal = role_to_uia_control_type_ex(n->role, cr);
++                    break;
++                case UI_UIA_LocalizedControlTypePropertyId:
++                    if (cr == UI_WIN_A11Y_COMP_ALERT) {
++                        pRetVal->vt = VT_BSTR;
++                        pRetVal->bstrVal = SysAllocString(L"alert");
++                    } else if (cr == UI_WIN_A11Y_COMP_TAB_PANEL) {
++                        pRetVal->vt = VT_BSTR;
++                        pRetVal->bstrVal = SysAllocString(L"tab panel");
++                    }
+                     break;
+                 case UI_UIA_NamePropertyId:
+                     if (e->label) {
+@@ -927,7 +1046,7 @@ static HRESULT STDMETHODCALLTYPE node_simple_get_prop(IRawElementProviderSimple
+                     }
+                     break;
+                 case UI_UIA_ValueValuePropertyId:
+-                    if (e->value || role_supports_value(n->role)) {
++                    if (!role_supports_range_n(n) && (e->value || role_supports_value_n(n))) {
+                         BSTR vb = SysAllocString(e->value ? e->value : L"");
+                         if (!vb) {
+                             hr = E_OUTOFMEMORY;
+@@ -938,21 +1057,67 @@ static HRESULT STDMETHODCALLTYPE node_simple_get_prop(IRawElementProviderSimple
+                     }
+                     break;
+                 case UI_UIA_ValueIsReadOnlyPropertyId:
+-                    if (role_supports_value(n->role)) {
++                    if (role_supports_value_n(n)) {
+                         pRetVal->vt = VT_BOOL;
+                         pRetVal->boolVal = value_is_read_only(n->flags) ? VARIANT_TRUE : VARIANT_FALSE;
+                     }
+                     break;
+                 case UI_UIA_ToggleStatePropertyId:
+-                    if (role_supports_toggle(n->role)) {
++                    if (role_supports_toggle_n(n)) {
+                         pRetVal->vt = VT_I4;
+-                        pRetVal->lVal = switch_toggle_state(n->flags, e->value);
++                        pRetVal->lVal = node_toggle_state(n, e->value);
++                    }
++                    break;
++                case UI_UIA_RangeValueValuePropertyId:
++                    if (role_supports_range_n(n)) {
++                        double rv = 0.0;
++                        (void)parse_range_tuple_w(e->value, &rv, NULL, NULL, NULL);
++                        pRetVal->vt = VT_R8;
++                        pRetVal->dblVal = rv;
++                    }
++                    break;
++                case UI_UIA_RangeValueIsReadOnlyPropertyId:
++                    if (role_supports_range_n(n)) {
++                        pRetVal->vt = VT_BOOL;
++                        pRetVal->boolVal = ((n->flags & UI_A11Y_FLAG_READ_ONLY) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
++                    }
++                    break;
++                case UI_UIA_RangeValueMinimumPropertyId:
++                    if (role_supports_range_n(n)) {
++                        double rmn = 0.0;
++                        (void)parse_range_tuple_w(e->value, NULL, &rmn, NULL, NULL);
++                        pRetVal->vt = VT_R8;
++                        pRetVal->dblVal = rmn;
++                    }
++                    break;
++                case UI_UIA_RangeValueMaximumPropertyId:
++                    if (role_supports_range_n(n)) {
++                        double rmx = 100.0;
++                        (void)parse_range_tuple_w(e->value, NULL, NULL, &rmx, NULL);
++                        pRetVal->vt = VT_R8;
++                        pRetVal->dblVal = rmx;
++                    }
++                    break;
++                case UI_UIA_RangeValueLargeChangePropertyId:
++                case UI_UIA_RangeValueSmallChangePropertyId:
++                    if (role_supports_range_n(n)) {
++                        double rst = 1.0;
++                        (void)parse_range_tuple_w(e->value, NULL, NULL, NULL, &rst);
++                        pRetVal->vt = VT_R8;
++                        pRetVal->dblVal = rst;
++                    }
++                    break;
++                case UI_UIA_SelectionItemIsSelectedPropertyId:
++                    if (role_supports_selection_item_n(n)) {
++                        pRetVal->vt = VT_BOOL;
++                        pRetVal->boolVal = ((n->flags & UI_A11Y_FLAG_SELECTED) != 0u) ? VARIANT_TRUE : VARIANT_FALSE;
+                     }
+                     break;
+                 case UI_UIA_HelpTextPropertyId:
+-                    // Do not duplicate ValueValue or a switch's "mixed" toggle state into HelpText.
+-                    if (e->value && !role_is_value_role(n->role) && !role_supports_value(n->role) &&
+-                        !(n->role == UI_A11Y_ROLE_SWITCH && wcscmp(e->value, L"mixed") == 0) &&
++                    // Do not duplicate ValueValue, RangeValue tuple, or a switch's "mixed" toggle state into HelpText.
++                    if (e->value && !role_is_value_role(n->role) && !role_supports_value_n(n) &&
++                        !role_supports_range_n(n) &&
++                        !(role_supports_toggle_n(n) && wcscmp(e->value, L"mixed") == 0) &&
+                         (!e->label || wcscmp(e->label, e->value) != 0)) {
+                         pRetVal->vt = VT_BSTR;
+                         pRetVal->bstrVal = SysAllocString(e->value);
+@@ -968,7 +1133,7 @@ static HRESULT STDMETHODCALLTYPE node_simple_get_prop(IRawElementProviderSimple
+                     break;
+                 case UI_UIA_IsKeyboardFocusablePropertyId: {
+                     bool has_kbd_focus = a->has_focus && a->focus_id == n->id;
+-                    bool focusable = enabled && (role_is_focusable(n->role)
++                    bool focusable = enabled && (role_is_focusable_n(n)
+                         || (n->flags & UI_A11Y_FLAG_SELECTABLE) != 0u
+                         || has_kbd_focus);
+                     pRetVal->vt = VT_BOOL;
+@@ -1157,7 +1322,7 @@ static ULONG STDMETHODCALLTYPE node_invoke_release(IInvokeProvider *p) {
+ }
+ static HRESULT STDMETHODCALLTYPE node_invoke_invoke(IInvokeProvider *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, invoke);
+-    return a11y_dispatch_action_if(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_is_invokable);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_is_invokable_n);
+ }
+ 
+ static const IRawElementProviderSimpleVtbl g_node_simple_vtbl = {
+@@ -1203,7 +1368,7 @@ static HRESULT STDMETHODCALLTYPE node_value_set_value(IValueProvider *p, LPCWSTR
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             const UiA11yNode *n = &a->entries[ix].node;
+-            if (!role_supports_value(n->role)) {
++            if (!role_supports_value_n(n)) {
+                 hr = UIA_E_NOTSUPPORTED;
+             } else if ((n->flags & UI_A11Y_FLAG_DISABLED) != 0u) {
+                 hr = UIA_E_ELEMENTNOTENABLED;
+@@ -1228,7 +1393,7 @@ static HRESULT STDMETHODCALLTYPE node_value_get_value(IValueProvider *p, BSTR *p
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             const UiWinA11yEntry *e = &a->entries[ix];
+-            if (!role_supports_value(e->node.role)) {
++            if (!role_supports_value_n(&e->node)) {
+                 hr = UIA_E_NOTSUPPORTED;
+             } else {
+                 BSTR vb = SysAllocString(e->value ? e->value : L"");
+@@ -1256,7 +1421,7 @@ static HRESULT STDMETHODCALLTYPE node_value_get_is_read_only(IValueProvider *p,
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             const UiA11yNode *n = &a->entries[ix].node;
+-            if (!role_supports_value(n->role)) {
++            if (!role_supports_value_n(n)) {
+                 hr = UIA_E_NOTSUPPORTED;
+             } else {
+                 *pRetVal = value_is_read_only(n->flags) ? TRUE : FALSE;
+@@ -1280,7 +1445,7 @@ static ULONG STDMETHODCALLTYPE node_toggle_release(IToggleProvider *p) {
+ }
+ static HRESULT STDMETHODCALLTYPE node_toggle_toggle(IToggleProvider *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, toggle);
+-    return a11y_dispatch_action_if(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_supports_toggle);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_supports_toggle_n);
+ }
+ static HRESULT STDMETHODCALLTYPE node_toggle_get_state(IToggleProvider *p, enum ToggleState *pRetVal) {
+     if (!pRetVal) return E_POINTER;
+@@ -1294,15 +1459,265 @@ static HRESULT STDMETHODCALLTYPE node_toggle_get_state(IToggleProvider *p, enum
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             const UiWinA11yEntry *e = &a->entries[ix];
+-            if (!role_supports_toggle(e->node.role)) {
++            if (!role_supports_toggle_n(&e->node)) {
++                hr = UIA_E_NOTSUPPORTED;
++            } else {
++                *pRetVal = (enum ToggleState)node_toggle_state(&e->node, e->value);
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++
++// --- Node: IRangeValueProvider ---
++static HRESULT STDMETHODCALLTYPE node_range_qi(IRangeValueProvider *p, REFIID riid, void **ppv) {
++    return node_qi_impl(CONTAINER_OF(p, UiWinUiaNode, range_val), riid, ppv);
++}
++static ULONG STDMETHODCALLTYPE node_range_addref(IRangeValueProvider *p) {
++    return node_addref_impl(CONTAINER_OF(p, UiWinUiaNode, range_val));
++}
++static ULONG STDMETHODCALLTYPE node_range_release(IRangeValueProvider *p) {
++    return node_release_impl(CONTAINER_OF(p, UiWinUiaNode, range_val));
++}
++static HRESULT STDMETHODCALLTYPE node_range_set_value(IRangeValueProvider *p, double val) {
++    if (!isfinite(val)) return E_INVALIDARG;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    uint32_t act = 0u;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_range_n(&e->node)) {
++                hr = UIA_E_NOTSUPPORTED;
++            } else if ((e->node.flags & UI_A11Y_FLAG_DISABLED) != 0u) {
++                hr = UIA_E_ELEMENTNOTENABLED;
++            } else if ((e->node.flags & UI_A11Y_FLAG_READ_ONLY) != 0u) {
++                hr = UIA_E_INVALIDOPERATION;
++            } else {
++                double cur = 0.0, rmin = 0.0, rmax = 100.0;
++                (void)parse_range_tuple_w(e->value, &cur, &rmin, &rmax, NULL);
++                if (val < rmin || val > rmax) {
++                    hr = E_INVALIDARG;
++                } else {
++                    hr = S_OK;
++                    if (val > cur) act = UI_WIN_A11Y_ACT_INCREMENT;
++                    else if (val < cur) act = UI_WIN_A11Y_ACT_DECREMENT;
++                }
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    if (hr == S_OK && act != 0u) {
++        hr = a11y_dispatch_action_if_n(a, act, self->node_id, role_supports_range_n);
++    }
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_value(IRangeValueProvider *p, double *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = 0.0;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_range_n(&e->node)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                (void)parse_range_tuple_w(e->value, pRetVal, NULL, NULL, NULL);
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_is_read_only(IRangeValueProvider *p, BOOL *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = FALSE;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiA11yNode *n = &a->entries[ix].node;
++            if (!role_supports_range_n(n)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                *pRetVal = ((n->flags & UI_A11Y_FLAG_READ_ONLY) != 0u) ? TRUE : FALSE;
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_maximum(IRangeValueProvider *p, double *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = 100.0;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_range_n(&e->node)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                (void)parse_range_tuple_w(e->value, NULL, NULL, pRetVal, NULL);
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_minimum(IRangeValueProvider *p, double *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = 0.0;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_range_n(&e->node)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                (void)parse_range_tuple_w(e->value, NULL, pRetVal, NULL, NULL);
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_large_change(IRangeValueProvider *p, double *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = 1.0;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, range_val);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_range_n(&e->node)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                (void)parse_range_tuple_w(e->value, NULL, NULL, NULL, pRetVal);
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_range_get_small_change(IRangeValueProvider *p, double *pRetVal) {
++    return node_range_get_large_change(p, pRetVal);
++}
++
++// --- Node: ISelectionItemProvider ---
++static HRESULT STDMETHODCALLTYPE node_sel_qi(ISelectionItemProvider *p, REFIID riid, void **ppv) {
++    return node_qi_impl(CONTAINER_OF(p, UiWinUiaNode, sel_item), riid, ppv);
++}
++static ULONG STDMETHODCALLTYPE node_sel_addref(ISelectionItemProvider *p) {
++    return node_addref_impl(CONTAINER_OF(p, UiWinUiaNode, sel_item));
++}
++static ULONG STDMETHODCALLTYPE node_sel_release(ISelectionItemProvider *p) {
++    return node_release_impl(CONTAINER_OF(p, UiWinUiaNode, sel_item));
++}
++static HRESULT STDMETHODCALLTYPE node_sel_select(ISelectionItemProvider *p) {
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, sel_item);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_supports_selection_item_n);
++}
++static HRESULT STDMETHODCALLTYPE node_sel_add(ISelectionItemProvider *p) {
++    return node_sel_select(p);
++}
++static HRESULT STDMETHODCALLTYPE node_sel_remove(ISelectionItemProvider *p) {
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, sel_item);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiA11yNode *n = &a->entries[ix].node;
++            if (!role_supports_selection_item_n(n)) hr = UIA_E_NOTSUPPORTED;
++            else if ((n->flags & UI_A11Y_FLAG_DISABLED) != 0u) hr = UIA_E_ELEMENTNOTENABLED;
++            else hr = UIA_E_INVALIDOPERATION;
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_sel_get_is_selected(ISelectionItemProvider *p, BOOL *pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = FALSE;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, sel_item);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiA11yNode *n = &a->entries[ix].node;
++            if (!role_supports_selection_item_n(n)) hr = UIA_E_NOTSUPPORTED;
++            else {
++                *pRetVal = ((n->flags & UI_A11Y_FLAG_SELECTED) != 0u) ? TRUE : FALSE;
++                hr = S_OK;
++            }
++        }
++    }
++    ReleaseSRWLockShared(&a->mu);
++    return hr;
++}
++static HRESULT STDMETHODCALLTYPE node_sel_get_container(ISelectionItemProvider *p, IRawElementProviderSimple **pRetVal) {
++    if (!pRetVal) return E_POINTER;
++    *pRetVal = NULL;
++    UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, sel_item);
++    UiWinA11y *a = self->tree;
++    if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
++    uint64_t parent_id = 0uLL;
++    HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
++    AcquireSRWLockShared(&a->mu);
++    if (!a->detached) {
++        int32_t ix = find_entry_locked(a, self->node_id);
++        if (ix >= 0) {
++            const UiWinA11yEntry *e = &a->entries[ix];
++            if (!role_supports_selection_item_n(&e->node)) {
+                 hr = UIA_E_NOTSUPPORTED;
+             } else {
+-                *pRetVal = (enum ToggleState)switch_toggle_state(e->node.flags, e->value);
+                 hr = S_OK;
++                if (e->parent_ix >= 0) {
++                    parent_id = a->entries[e->parent_ix].node.id;
++                }
+             }
+         }
+     }
+     ReleaseSRWLockShared(&a->mu);
++    if (hr == S_OK && parent_id != 0uLL) {
++        UiWinUiaNode *pn = uia_node_create(a, parent_id);
++        if (!pn) return E_OUTOFMEMORY;
++        *pRetVal = &pn->simple;
++    }
+     return hr;
+ }
+ 
+@@ -1330,6 +1745,30 @@ static const IToggleProviderVtbl g_node_toggle_vtbl = {
+     .get_ToggleState = node_toggle_get_state,
+ };
+ 
++static const IRangeValueProviderVtbl g_node_range_vtbl = {
++    .QueryInterface = node_range_qi,
++    .AddRef = node_range_addref,
++    .Release = node_range_release,
++    .SetValue = node_range_set_value,
++    .get_Value = node_range_get_value,
++    .get_IsReadOnly = node_range_get_is_read_only,
++    .get_Maximum = node_range_get_maximum,
++    .get_Minimum = node_range_get_minimum,
++    .get_LargeChange = node_range_get_large_change,
++    .get_SmallChange = node_range_get_small_change,
++};
++
++static const ISelectionItemProviderVtbl g_node_sel_vtbl = {
++    .QueryInterface = node_sel_qi,
++    .AddRef = node_sel_addref,
++    .Release = node_sel_release,
++    .Select = node_sel_select,
++    .AddToSelection = node_sel_add,
++    .RemoveFromSelection = node_sel_remove,
++    .get_IsSelected = node_sel_get_is_selected,
++    .get_SelectionContainer = node_sel_get_container,
++};
++
+ static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id) {
+     if (!tree || node_id == 0uLL) return NULL;
+     UiWinUiaNode *n = calloc(1u, sizeof(UiWinUiaNode));
+@@ -1339,6 +1778,8 @@ static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id) {
+     n->invoke.lpVtbl = (IInvokeProviderVtbl *)&g_node_invoke_vtbl;
+     n->value.lpVtbl = (IValueProviderVtbl *)&g_node_value_vtbl;
+     n->toggle.lpVtbl = (IToggleProviderVtbl *)&g_node_toggle_vtbl;
++    n->range_val.lpVtbl = (IRangeValueProviderVtbl *)&g_node_range_vtbl;
++    n->sel_item.lpVtbl = (ISelectionItemProviderVtbl *)&g_node_sel_vtbl;
+     n->refs = 1;
+     a11y_addref(tree);
+     n->tree = tree;
+@@ -1386,7 +1827,7 @@ void ui_win_a11y_set_scale(UiWinA11y *a, float dpi_scale, float ui_scale) {
+ 
+ enum { UIA_PROP_CHANGE_INLINE = 64 };
+ 
+-typedef struct UiUiaPropChange { uint64_t id; bool name; bool value; bool toggle; } UiUiaPropChange;
++typedef struct UiUiaPropChange { uint64_t id; bool name; bool value; bool toggle; bool range_val; bool selected; } UiUiaPropChange;
+ 
+ typedef struct UiUiaPropBuf {
+     UiUiaPropChange  inline_items[UIA_PROP_CHANGE_INLINE];
+@@ -1405,14 +1846,17 @@ static void uia_prop_buf_free(UiUiaPropBuf *b) {
+     b->items = b->inline_items; b->len = 0u; b->cap = (uint32_t)UIA_PROP_CHANGE_INLINE;
+ }
+ 
+-static void uia_record_prop_change(
+-    UiUiaPropBuf *b, bool *structure_changed, uint64_t id, bool name_chg, bool val_chg, bool tog_chg
++static void uia_record_prop_change_ex(
++    UiUiaPropBuf *b, bool *structure_changed, uint64_t id,
++    bool name_chg, bool val_chg, bool tog_chg, bool range_chg, bool sel_chg
+ ) {
+     for (uint32_t i = 0u; i < b->len; i++) {
+         if (b->items[i].id == id) {
+             b->items[i].name = b->items[i].name || name_chg;
+             b->items[i].value = b->items[i].value || val_chg;
+             b->items[i].toggle = b->items[i].toggle || tog_chg;
++            b->items[i].range_val = b->items[i].range_val || range_chg;
++            b->items[i].selected = b->items[i].selected || sel_chg;
+             return;
+         }
+     }
+@@ -1429,7 +1873,13 @@ static void uia_record_prop_change(
+         if (on_stack) memcpy(grown, b->inline_items, (size_t)b->len * sizeof(UiUiaPropChange));
+         b->items = grown; b->cap = next_cap;
+     }
+-    b->items[b->len++] = (UiUiaPropChange){ id, name_chg, val_chg, tog_chg };
++    b->items[b->len++] = (UiUiaPropChange){ id, name_chg, val_chg, tog_chg, range_chg, sel_chg };
++}
++
++static void uia_record_prop_change(
++    UiUiaPropBuf *b, bool *structure_changed, uint64_t id, bool name_chg, bool val_chg, bool tog_chg
++) {
++    uia_record_prop_change_ex(b, structure_changed, id, name_chg, val_chg, tog_chg, false, false);
+ }
+ 
+ static bool uia_is_attached(UiWinA11y *a) {
+@@ -1534,17 +1984,27 @@ bool ui_win_a11y_update(
+         wchar_t *new_value = utf8_slice_to_wide(text_bytes, text_len, n->value_at, n->value_len);
+         if (!is_new) {
+             uint8_t old_role = e->node.role;
++            uint8_t old_comp = node_comp_role(&e->node);
++            uint8_t new_comp = node_comp_role(n);
+             uint8_t old_flags = e->node.flags;
+-            if (e->node.parent != n->parent || old_role != n->role) {
++            if (e->node.parent != n->parent || old_role != n->role || old_comp != new_comp) {
+                 structure_changed = true;
+             }
+             bool name_chg = !wstr_eq(e->label, new_label);
+-            // node_simple_get_prop exposes ValueValuePropertyId when e->value != NULL (or L"" for ValuePattern roles).
+-            bool val_chg = !wstr_eq(e->value, new_value);
+-            bool tog_chg = (n->role == UI_A11Y_ROLE_SWITCH && old_role == UI_A11Y_ROLE_SWITCH)
+-                && (switch_toggle_state(old_flags, e->value) != switch_toggle_state(n->flags, new_value));
+-            if (a->hwnd != NULL && (name_chg || val_chg || tog_chg)) {
+-                uia_record_prop_change(&pb, &structure_changed, n->id, name_chg, val_chg, tog_chg);
++            // node_simple_get_prop exposes ValueValuePropertyId when e->value != NULL (except Range).
++            bool range_chg = role_supports_range_n(&e->node) && role_supports_range_n(n)
++                && !wstr_eq(e->value, new_value);
++            bool val_chg = !role_supports_range_n(n) && !wstr_eq(e->value, new_value);
++            bool tog_chg = role_supports_toggle_n(&e->node) && role_supports_toggle_n(n)
++                && (node_toggle_state(&e->node, e->value) != node_toggle_state(n, new_value));
++            bool sel_chg = role_supports_selection_item_n(&e->node) && role_supports_selection_item_n(n)
++                && (((old_flags ^ n->flags) & UI_A11Y_FLAG_SELECTED) != 0u);
++            if (a->hwnd != NULL && (name_chg || val_chg || tog_chg || range_chg || sel_chg)) {
++                if (range_chg || sel_chg) {
++                    uia_record_prop_change_ex(&pb, &structure_changed, n->id, name_chg, val_chg, tog_chg, range_chg, sel_chg);
++                } else {
++                    uia_record_prop_change(&pb, &structure_changed, n->id, name_chg, val_chg, tog_chg);
++                }
+             }
+         }
+         free(e->label);
+@@ -1592,10 +2052,14 @@ bool ui_win_a11y_update(
+                     BSTR nb = NULL;
+                     BSTR vb = NULL;
+                     LONG ts = 0;
++                    double rval = 0.0;
++                    BOOL sel_b = FALSE;
+                     bool detached = false;
+                     bool emit_name = false;
+                     bool emit_value = false;
+                     bool emit_toggle = false;
++                    bool emit_range = false;
++                    bool emit_sel = false;
+ 
+                     AcquireSRWLockShared(&a->mu);
+                     detached = a->detached || (a->hwnd == NULL);
+@@ -1605,17 +2069,27 @@ bool ui_win_a11y_update(
+                             const UiWinA11yEntry *ce = &a->entries[cix];
+                             // Emit VT_BSTR(L"") when cleared to NULL (rather than VT_EMPTY, VT_EMPTY).
+                             if (ch->name) { nb = SysAllocString(ce->label ? ce->label : L""); emit_name = (nb != NULL); }
+-                            if (ch->value) { vb = SysAllocString(ce->value ? ce->value : L""); emit_value = (vb != NULL); }
+-                            if (ch->toggle && ce->node.role == UI_A11Y_ROLE_SWITCH) {
+-                                ts = switch_toggle_state(ce->node.flags, ce->value);
++                            if (ch->value && !role_supports_range_n(&ce->node)) {
++                                vb = SysAllocString(ce->value ? ce->value : L""); emit_value = (vb != NULL);
++                            }
++                            if (ch->toggle && role_supports_toggle_n(&ce->node)) {
++                                ts = node_toggle_state(&ce->node, ce->value);
+                                 emit_toggle = true;
+                             }
++                            if (ch->range_val && role_supports_range_n(&ce->node)) {
++                                (void)parse_range_tuple_w(ce->value, &rval, NULL, NULL, NULL);
++                                emit_range = true;
++                            }
++                            if (ch->selected && role_supports_selection_item_n(&ce->node)) {
++                                sel_b = ((ce->node.flags & UI_A11Y_FLAG_SELECTED) != 0u) ? TRUE : FALSE;
++                                emit_sel = true;
++                            }
+                         }
+                     }
+                     ReleaseSRWLockShared(&a->mu);
+ 
+                     if (detached) { uia_prop_buf_free(&pb); return true; }
+-                    if (emit_name || emit_value || emit_toggle) {
++                    if (emit_name || emit_value || emit_toggle || emit_range || emit_sel) {
+                         UiWinUiaNode *pn = uia_node_create(a, ch->id);
+                         if (pn) {
+                             bool sent = false;
+@@ -1638,6 +2112,22 @@ bool ui_win_a11y_update(
+                                 }
+                                 VARIANT v; VariantInit(&v); v.vt = VT_I4; v.lVal = ts;
+                                 uia_raise_prop(api->raise_property_changed, &pn->simple, UI_UIA_ToggleStatePropertyId, v);
++                                sent = true;
++                            }
++                            if (emit_range) {
++                                if (sent && !uia_is_attached(a)) {
++                                    (void)node_release_impl(pn); uia_prop_buf_free(&pb); return true;
++                                }
++                                VARIANT v; VariantInit(&v); v.vt = VT_R8; v.dblVal = rval;
++                                uia_raise_prop(api->raise_property_changed, &pn->simple, UI_UIA_RangeValueValuePropertyId, v);
++                                sent = true;
++                            }
++                            if (emit_sel) {
++                                if (sent && !uia_is_attached(a)) {
++                                    (void)node_release_impl(pn); uia_prop_buf_free(&pb); return true;
++                                }
++                                VARIANT v; VariantInit(&v); v.vt = VT_BOOL; v.boolVal = sel_b ? VARIANT_TRUE : VARIANT_FALSE;
++                                uia_raise_prop(api->raise_property_changed, &pn->simple, UI_UIA_SelectionItemIsSelectedPropertyId, v);
+                             }
+                             (void)node_release_impl(pn);
+                         }

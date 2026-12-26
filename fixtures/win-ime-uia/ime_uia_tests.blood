@@ -1,0 +1,310 @@
+namespace vein_win_ime_uia
+
+fn confirm_fake(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn ime_scene(title: str, value: str, with_modal: bool) -> Vec<vein_ui_engine.Node> {
+    let roots: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "editor"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "input"
+                    kind: .Field { label: "Enter text", value: value.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 34.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "ok"
+                    kind: .Button { label: "Commit", action: 101u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 28.0)
+                },
+            ]
+        }
+    ]
+    if with_modal {
+        roots.push(vein_ui_engine.Node {
+            key: "sheet"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: vein_ui_engine.group_id("editor").child("ok")
+                    placement: .TopStart
+                    modal: true
+                    dismiss_on_escape: true
+                    dismiss_on_outside: true
+                    dismiss_action: 999u64
+                }
+            }
+            layout: ui.Box.fixed(220.0, 64.0)
+            children: [
+                vein_ui_engine.Node {
+                    key: "modal_field"
+                    kind: .Field { label: "Modal IME", value: "" }
+                    layout: ui.Box { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 32.0 } }
+                }
+            ]
+        })
+    }
+    roots
+}
+
+fn a11y_scene(
+    title: str,
+    field_val: str,
+    checked: ui.CheckState,
+    range_val: u64,
+    include_extra: bool,
+    modal_open: bool,
+) -> Vec<vein_ui_engine.Node> {
+    let grp = vein_ui_engine.group_id("panel")
+    let tabs_id = grp.child("tabs")
+    let body_id = grp.child("tabpanel")
+    let list_id = grp.child("listbox")
+
+    let panel_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "heading"
+            kind: .Text { label: title.clone() }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+            semantics: .Some(ui.CompositeSem { role: .Alert })
+        },
+        vein_ui_engine.Node {
+            key: "tabs"
+            kind: .Row
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0 }
+            semantics: .Some(ui.CompositeSem { role: .TabList, active: tabs_id.child("tab_a") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "tab_a"
+                    kind: .Button { label: "General", action: 201u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Tab, selected: true, controls: body_id })
+                },
+                vein_ui_engine.Node {
+                    key: "tab_b"
+                    kind: .Button { label: "Display", action: 202u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Tab, selected: false })
+                },
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "tabpanel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 210.0 }, gap: 6.0 }
+            semantics: .Some(ui.CompositeSem { role: .TabPanel, label: tabs_id.child("tab_a") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "input"
+                    kind: .Field { label: "Profile", value: field_val.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 34.0 } }
+                    semantics: .Some(ui.CompositeSem { role: .TextEntry })
+                },
+                vein_ui_engine.Node {
+                    key: "agree"
+                    kind: .Button { label: "High Contrast", action: 101u64, enabled: true }
+                    layout: ui.Box.fixed(160.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Checkbox, checked, expanded: true })
+                },
+                vein_ui_engine.Node {
+                    key: "radio_a"
+                    kind: .Button { label: "Reduced Motion", action: 102u64, enabled: true }
+                    layout: ui.Box.fixed(160.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Radio, selected: true, checked: .On })
+                },
+                vein_ui_engine.Node {
+                    key: "level"
+                    kind: .Button { label: "Zoom", action: 103u64, enabled: true }
+                    layout: ui.Box.fixed(180.0, 28.0)
+                    semantics: .Some(ui.CompositeSem {
+                        role: .Range
+                        range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: range_val, step: 2u64 })
+                    })
+                },
+                vein_ui_engine.Node {
+                    key: "locked"
+                    kind: .Button { label: "Locked", action: 104u64, enabled: false }
+                    layout: ui.Box.fixed(140.0, 28.0)
+                },
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "listbox"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, gap: 4.0 }
+            semantics: .Some(ui.CompositeSem { role: .ListBox, active: list_id.child("opt_1") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "opt_1"
+                    kind: .Button { label: "Item 1", action: 301u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 26.0)
+                    semantics: .Some(ui.CompositeSem { role: .Option, selected: true })
+                },
+            ]
+        },
+    ]
+
+    if include_extra {
+        panel_children.push(vein_ui_engine.Node {
+            key: "extra"
+            kind: .Button { label: "Temporary", action: 401u64, enabled: true }
+            layout: ui.Box.fixed(140.0, 28.0)
+        })
+    }
+
+    let roots: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: move panel_children
+        }
+    ]
+
+    if modal_open {
+        roots.push(vein_ui_engine.Node {
+            key: "dialog"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: body_id.child("agree")
+                    placement: .BottomStart
+                    modal: true
+                    dismiss_on_escape: true
+                    dismiss_on_outside: false
+                    dismiss_action: 900u64
+                }
+            }
+            layout: ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 110.0 }, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "dlg_msg"
+                    kind: .Text { label: "Confirm change" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "dlg_ok"
+                    kind: .Button { label: "OK", action: 501u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 28.0)
+                },
+            ]
+        })
+    }
+    roots
+}
+
+test "portable IME preedit/commit isolation, Escape ordering, and stale UIA semantic action rejection" {
+    assert vein_host_win.native_composite_supported()
+    assert !vein_ui_engine.native_composite_supported()
+
+    let t = vein_ui_engine.Tree.open(64u64, 360.0, 260.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let field = vein_ui_engine.node_id("editor", "input")
+
+    t.commit_nodes(0u64, ime_scene("Win IME", "😀!", false), mut shell, ui.OutlineText {})?
+    let s1 = confirm_fake(mut t, 1u64)
+    t.input(.Focus { id: field })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let s2 = confirm_fake(mut t, 2u64)
+
+    // Preedit must not mutate committed value or advance Tree.revision().
+    let rev0 = t.revision()
+    assert t.apply_preedit(s2, "にほん", 3u32, 6u32) is .Delivered { .. }
+    assert t.is_composing() && t.preedit_text() == "にほん"
+    assert t.value_of(field) == .Some("😀!") && t.revision() == rev0
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let s3 = confirm_fake(mut t, 3u64)
+
+    // Escape cancels preedit cleanly without advancing revision.
+    assert t.route_text_key(s3, .Escape, ui.Mods {}) is .Delivered { outcome } && outcome.key_handled
+    assert !t.is_composing() && t.value_of(field) == .Some("😀!") && t.revision() == rev0
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let s4 = confirm_fake(mut t, 4u64)
+
+    // Commit advances revision and clears composition.
+    assert t.apply_commit(s4, "日本", true) is .Delivered { .. }
+    assert !t.is_composing() && t.value_of(field) == .Some("😀!日本")
+    assert t.revision() == rev0 + 1u64
+
+    // Stale UIA semantic action rejection on retired/occluded/disabled nodes.
+    let ta = vein_ui_engine.Tree.open(64u64, 420.0, 420.0)
+    defer vein_ui_engine.Tree.close(move ta)
+    let grp = vein_ui_engine.group_id("panel")
+    let agree = grp.child("tabpanel").child("agree")
+    let level = grp.child("tabpanel").child("level")
+    let locked = grp.child("tabpanel").child("locked")
+    let extra = grp.child("extra")
+    let modal_ok = vein_ui_engine.overlay_id("dialog").child("dlg_ok")
+
+    ta.commit_nodes(0u64, a11y_scene("Win A11y", "Ada", .Mixed, 4u64, true, false), mut shell, ui.OutlineText {})?
+    let sa1 = confirm_fake(mut ta, 1u64)
+    assert ta.invoke_semantic_action(sa1, agree, .None, .Press) is .Ok(_)
+    assert ta.invoke_semantic_action(sa1, level, .None, .Increment) is .Ok(out)
+        && out.semantic_action == .Some(vein_ui_engine.SemanticAction.SetRange { id: level, action: 103u64, value: 6u64 })
+    assert ta.invoke_semantic_action(sa1, locked, .None, .Press) == .Err(.Disabled)
+    assert ta.invoke_semantic_action(s1, agree, .None, .Press) == .Err(.Stale)
+
+    ta.commit_nodes(ta.revision(), a11y_scene("Win A11y 2", "Ada", .On, 6u64, false, true), mut shell, ui.OutlineText {})?
+    let sa2 = confirm_fake(mut ta, 2u64)
+    assert ta.invoke_semantic_action(sa1, agree, .None, .Press) == .Err(.Stale)
+    assert ta.invoke_semantic_action(sa2, extra, .None, .Press) == .Err(.Stale)
+    assert ta.invoke_semantic_action(sa2, agree, .None, .Press) == .Err(.Occluded)
+    assert ta.invoke_semantic_action(sa2, modal_ok, .None, .Press) is .Ok(mo) && mo.action == .Some(501u64)
+}
+
+test "Windows DirectWrite metrics, field offsets, surrogate-pair EV_TEXT, and headless WinA11yBridge" {
+    provide { ui.WindowHost, ui.WinReceiptHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let .Some(s) = vein_host_win.WinSession.open(
+            380.0, 240.0, "Win IME UIA Headless", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+        defer vein_host_win.WinSession.close(move s)
+
+        assert s.register_font(ui.FACE_USER, "C:\\Windows\\Fonts\\segoeui.ttf", 0u8)
+        let .Some(fm) = s.font_metrics(13.0, ui.FACE_REGULAR) else { assert false; return }
+        assert fm.valid() && fm.ascent > 0.0
+        let w_i = s.measure_text("iiii", 13.0, ui.FACE_USER, "")
+        let w_w = s.measure_text("WWWW", 13.0, ui.FACE_USER, "")
+        let w_cjk = s.measure_text("中文日本語", 13.0, ui.FACE_REGULAR, "")
+        let w_rtl = s.measure_text("שלום", 13.0, ui.FACE_REGULAR, "")
+        assert w_i > 0.0 && w_w > w_i * 2.0 && w_cjk > 0.0 && w_rtl > 0.0
+
+        let (b_en, x_en) = s.measure_field_offsets("iW", 13.0, ui.FACE_USER)
+        assert b_en.len() == 3u64 && x_en.len() == 3u64
+        assert x_en[0u64] == 0.0 && (x_en[2u64] - x_en[1u64]) > (x_en[1u64] - x_en[0u64])
+
+        let (b_rtl, x_rtl) = s.measure_field_offsets("שלום", 13.0, ui.FACE_REGULAR)
+        assert b_rtl.len() == 5u64 && x_rtl.len() == 5u64
+        assert x_rtl[0u64] > x_rtl[4u64]
+
+        // DirectWrite TextSystem + WinA11yBridge headless check
+        let bridge = vein_host_win.WinA11yBridge.new(s.window_id())
+        assert bridge.sync_count() == 0u64
+        s.commit_nodes(0u64, ime_scene("DW Headless", "Hello 世界", false))?
+        assert s.step_and_present_headless_dwrite()
+        assert s.value_of(vein_ui_engine.node_id("editor", "input")) == .Some("Hello 世界")
+    }
+}
