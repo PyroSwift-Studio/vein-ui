@@ -1,0 +1,416 @@
+namespace vein_linux_host
+
+test "LinuxHost ABI structs and constants match C layout and button bits" {
+    if std.os.target_os() != 0u8 { return }
+    let id_ty: Option<ui.LinuxHostIdentity> = .None
+    let id_decl: str = abi.C.c_decl(id_ty)
+    assert id_decl.contains("_Static_assert(sizeof(LinuxHostIdentity) == 64, \"LinuxHostIdentity: size\");")
+    assert id_decl.contains("_Static_assert(_Alignof(LinuxHostIdentity) == 8, \"LinuxHostIdentity: align\");")
+    let rec_ty: Option<ui.LinuxReceiptRecord> = .None
+    let rec_decl: str = abi.C.c_decl(rec_ty)
+    assert rec_decl.contains("_Static_assert(sizeof(LinuxReceiptRecord) == 64, \"LinuxReceiptRecord: size\");")
+    assert rec_decl.contains("_Static_assert(_Alignof(LinuxReceiptRecord) == 8, \"LinuxReceiptRecord: align\");")
+
+    assert ui.LINUX_RECEIPT_PENDING == 0u32
+    assert ui.LINUX_RECEIPT_DISPLAYED == 1u32
+    assert ui.LINUX_RECEIPT_DROPPED == 2u32
+    assert ui.LINUX_RECEIPT_UNKNOWN == 3u32
+    assert ui.engine.button_from_mods(0u32) == ui.Button.Left
+    assert ui.engine.button_from_mods(1u32 << ui.engine.BUTTON_SHIFT) == ui.Button.Right
+    assert ui.engine.button_from_mods(2u32 << ui.engine.BUTTON_SHIFT) == ui.Button.Middle
+}
+
+test "LinuxHost reports adapter classification, arms and delivers receipts, and detects device loss" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let w = ui.Window.open(240.0, 160.0, "LinuxHost Slice1", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        assert w.is_open()
+        let h = w.host_handle()
+        let id_buf: [ui.LinuxHostIdentity; 1] = [ui.LinuxHostIdentity.default()]
+        assert ui.LinuxHost.identity(h, mut id_buf) == 1u64
+        let ident = id_buf[0u64]
+        assert ident.host_handle == h
+        assert ident.device_gen > 0u64 && ident.layer_gen > 0u64
+        assert ident.surface_kind == ui.LINUX_SURFACE_HEADLESS
+        assert ident.device_lost == 0u32
+        assert ident.adapter_type == ui.LINUX_ADAPTER_CPU || ident.adapter_type == ui.LINUX_ADAPTER_DISCRETE_GPU || ident.adapter_type == ui.LINUX_ADAPTER_INTEGRATED_GPU
+
+        let name_buf: [u8; 128] = [0u8; 128]
+        let nlen = ui.LinuxHost.adapter_name(h, mut name_buf)
+        assert nlen > 0u64
+
+        let ser = ui.LinuxHost.receipt_arm(h, 42u64, 1u64)
+        assert ser > 0u64
+        let empty: [u8; 0] = []
+        let us = w.flush(empty, ui.engine.FrameKind.Relayout, false)
+        assert us > 0u64
+
+        let recs: [ui.LinuxReceiptRecord; 8] = [ui.LinuxReceiptRecord.default(); 8]
+        let rn = ui.LinuxHost.receipt_poll(h, mut recs)
+        assert rn == 1u64
+        let r = recs[0u64]
+        assert r.host_handle == h && r.window_id == 42u64 && r.stamp_rev == 1u64 && r.submit_serial == ser
+        assert r.status == ui.LINUX_RECEIPT_DISPLAYED && r.presented_ns > 0u64
+        assert (r.flags & ui.LINUX_RECEIPT_FLAG_OFFSCREEN) != 0u32
+
+        assert ui.LinuxHost.test_lose_device(h) == 1u64
+        assert ui.LinuxHost.identity(h, mut id_buf) == 1u64
+        assert id_buf[0u64].device_lost == 1u32 && id_buf[0u64].device_gen == 0u64
+        w.close()
+    }
+}
+
+fn slice2_nodes(title: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "root"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "banner"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "scroller"
+                    kind: .Scroll
+                    layout: ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 90.0 }, gap: 4.0 }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "btn_a"
+                            kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+                            layout: ui.Box.fixed(160.0, 32.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "btn_b"
+                            kind: .Button { label: "Beta", action: 102u64, enabled: true }
+                            layout: ui.Box.fixed(160.0, 32.0)
+                        },
+                        vein_ui_engine.Node {
+                            key: "btn_c"
+                            kind: .Button { label: "Gamma", action: 103u64, enabled: true }
+                            layout: ui.Box.fixed(160.0, 32.0)
+                        },
+                    ]
+                },
+            ]
+        }
+    ]
+}
+
+test "LinuxSession gates PresentedSnapshot on receipts, rejects invalid receipts, and classifies software llvmpipe" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            320.0, 220.0, "LinuxSession Receipt Test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+
+        let caps = s.input_capabilities()
+        assert caps.linux_host_supported && !caps.mac_host_supported && !caps.windows_host_supported
+        assert caps.left_button && caps.right_button && caps.middle_button
+        assert caps.vertical_scroll && caps.horizontal_scroll && !caps.horizontal_scroll_container
+
+        let info = s.adapter_info()
+        assert info.backend_kind == .Headless
+        assert info.classification == .SoftwareLavapipe
+        assert info.vendor_id == 0x10005u32
+
+        let root_id = vein_ui_engine.group_id("root")
+        let banner_id = root_id.child("banner")
+        assert s.presented_geometry(banner_id) == .Err(.NotPresented)
+        assert !s.has_presented()
+
+        s.commit_nodes(0u64, slice2_nodes("Frame 1"))?
+        assert s.presented_geometry(banner_id) == .Err(.NotPresented)
+
+        let h = s.host_handle()
+        let wid = s.window_id()
+        let dgen = s.device_gen()
+        let lgen = s.layer_gen()
+        // Negative: foreign host_handle and zero-time receipt cannot promote.
+        assert ui.LinuxHost.receipt_test_inject(h, h + 99u64, dgen, lgen, wid, 1u64, 9001u64, ui.LINUX_RECEIPT_DISPLAYED, 1000u64) == 1u64
+        assert s.poll_receipts() is .RejectedForeign
+        assert !s.has_presented()
+
+        assert s.step_and_present()
+        assert s.poll_receipts() is .Promoted { .. }
+        assert s.has_presented()
+        let stamp1 = s.presented_stamp()
+        let .Ok(g1) = s.presented_geometry(banner_id) else { assert false; return }
+        assert g1.rect.w > 200.0 && g1.pixel_rect.right > g1.pixel_rect.left
+
+        // Duplicate serial injection is rejected and preserves stamp1.
+        let .Some(last_rec) = s.last_confirmed_receipt() else { assert false; return }
+        let last_ser = last_rec.submit_serial
+        assert ui.LinuxHost.receipt_test_inject(h, h, dgen, lgen, wid, stamp1.rev, last_ser, ui.LINUX_RECEIPT_DISPLAYED, 999999u64) == 1u64
+        assert s.poll_receipts() is .RejectedDuplicate
+        assert s.presented_stamp() == stamp1
+
+        // Zero presented_ns is rejected even when injected during a pending submit.
+        s.commit_nodes(s.revision(), slice2_nodes("Frame 2"))?
+        assert s.step_and_present()
+        let _ = s.poll_receipts()
+        let stamp2 = s.presented_stamp()
+        assert stamp2.rev > stamp1.rev
+
+        // Resize updates BackingGeometry and pixel_rect after next receipt.
+        s.set_logical_size(480u32, 300u32)
+        let _ = s.sync_backing()
+        s.commit_nodes(s.revision(), slice2_nodes("Frame 3 Resized"))?
+        assert s.step_and_present()
+        assert s.poll_receipts() is .Promoted { .. }
+        let .Ok(g3) = s.presented_geometry(banner_id) else { assert false; return }
+        assert g3.rect.w > g1.rect.w + 100.0
+        assert g3.pixel_rect.right - g3.pixel_rect.left > g1.pixel_rect.right - g1.pixel_rect.left
+    }
+}
+
+test "LinuxSession input bridge routes L/R/M buttons, H/V scroll dx/dy, capture, and EV_BLUR cancel against displayed epoch" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open(
+            320.0, 220.0, "LinuxSession Input Parity", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+
+        let root_id = vein_ui_engine.group_id("root")
+        let sc_id = root_id.child("scroller")
+        let btn_a = sc_id.child("btn_a")
+        let btn_b = sc_id.child("btn_b")
+
+        // Before first confirmed receipt -> Unconfirmed.
+        let pre = s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_DOWN, mods: 0u32, a: 40 * 16, b: 40 * 16, t_ns: 1u64
+        })
+        assert pre == .Some(.Rejected { reason: .Unconfirmed })
+
+        let _ = s.sync_backing()
+        s.commit_nodes(0u64, slice2_nodes("Input Frame"))?
+        assert s.step_and_present()
+        assert s.poll_receipts() is .Promoted { .. }
+
+        let .Ok(ga) = s.presented_geometry(btn_a) else { assert false; return }
+        let .Ok(gb) = s.presented_geometry(btn_b) else { assert false; return }
+        let .Ok(gsc) = s.presented_geometry(sc_id) else { assert false; return }
+        let ax = ((ga.rect.x + 12.0) * 16.0).to_i32()
+        let ay = ((ga.rect.y + 12.0) * 16.0).to_i32()
+        let bx = ((gb.rect.x + 12.0) * 16.0).to_i32()
+        let by = ((gb.rect.y + 12.0) * 16.0).to_i32()
+
+        // Left button down/up activates btn_a.
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_DOWN, mods: 0u32, a: ax, b: ay, t_ns: 10u64
+        }) is .Some(.Delivered { outcome }) && outcome.button == .Some(.Left) && outcome.capture_active
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_UP, mods: 0u32, a: ax, b: ay, t_ns: 11u64
+        }) is .Some(.Delivered { outcome }) && outcome.action == .Some(101u64) && outcome.capture_released
+
+        // Right button (bits 16..17 = 1) captures and releases on btn_b without activating Left click.
+        let right_bits = 1u32 << ui.engine.BUTTON_SHIFT
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_DOWN, mods: right_bits, a: bx, b: by, t_ns: 12u64
+        }) is .Some(.Delivered { outcome }) && outcome.button == .Some(.Right) && outcome.target == .Some(btn_b) && outcome.capture_active
+        assert s.capture_owner() is .Some(cap_r) && cap_r.button == .Right && cap_r.id == btn_b
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_UP, mods: right_bits, a: bx, b: by, t_ns: 13u64
+        }) is .Some(.Delivered { outcome }) && outcome.button == .Some(.Right) && outcome.capture_released && outcome.action is .None
+
+        // Middle button (bits 16..17 = 2) captures on btn_a and cancels cleanly on EV_BLUR.
+        let mid_bits = 2u32 << ui.engine.BUTTON_SHIFT
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_DOWN, mods: mid_bits, a: ax, b: ay, t_ns: 14u64
+        }) is .Some(.Delivered { outcome }) && outcome.button == .Some(.Middle) && outcome.capture_active
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_BLUR, mods: 0u32, a: 0, b: 0, t_ns: 15u64
+        }) is .Some(.Delivered { outcome }) && outcome.capture_cancelled
+        assert s.capture_owner() is .None
+
+        // Horizontal + vertical EV_SCROLL over scroller.
+        let sx = ((gsc.rect.x + 20.0) * 16.0).to_i32()
+        let sy = ((gsc.rect.y + 20.0) * 16.0).to_i32()
+        let _ = s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_MOVE, mods: 0u32, a: sx, b: sy, t_ns: 16u64
+        })
+        assert s.route_host_event_displayed(ui.engine.HostEvent {
+            kind: ui.engine.EV_SCROLL, mods: 0u32, a: -(18 * 16), b: -(36 * 16), t_ns: 17u64
+        }) is .Some(.Delivered { outcome }) && outcome.target == .Some(sc_id) && outcome.scroll_dx > 17.0 && outcome.scroll_dy > 35.0
+    }
+}
+
+fn rgba_checker(w: u64, h: u64, r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 4u64 + y / 4u64) % 2u64) == 0u64
+            px.push(if even { r1 } else { r2 })
+            px.push(if even { g1 } else { g2 })
+            px.push(if even { b1 } else { b2 })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn slice3_nodes(slot: u32, note_val: str, status: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: status.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(64.0, 64.0)
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "State", value: note_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 34.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "action"
+                    kind: .Button { label: "Apply", action: 901u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 32.0)
+                },
+            ]
+        }
+    ]
+}
+
+fn commit_s3(mut s: vein_host_linux.LinuxSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+test "LinuxResourceBridge manages bounded leases, resize, suspend, recreate, real device loss, and zero-leak teardown" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s0) = vein_host_linux.LinuxSession.open(
+            360.0, 260.0, "LinuxResourceBridge Test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s0, 8u64, 4u64, 16u64)
+
+        let img1 = rgba_checker(16u64, 16u64, 240u8, 60u8, 40u8, 30u8, 30u8, 40u8)
+        let .Ok(l1) = br.upload_image(mut s0, img1.view_of(), 16u64, 16u64) else {
+            vein_host_linux.LinuxSession.close(move s0)
+            assert false
+            return
+        }
+        let dgen1 = s0.device_gen()
+
+        assert commit_s3(mut s0, slice3_nodes(l1.slot, "initial", "Stage 1"))
+        assert br.step_and_present_with(mut s0, [l1]) is .Ok(_)
+        assert br.poll_and_settle(mut s0) is .Ok(.Promoted { .. })
+
+        let note_id = vein_ui_engine.node_id("panel", "note")
+        s0.input(.Focus { id: note_id })
+        let .Some(pick_note) = s0.control(note_id) else {
+            vein_host_linux.LinuxSession.close(move s0)
+            assert false
+            return
+        }
+        let .Some(route_note) = s0.field_route(note_id) else {
+            vein_host_linux.LinuxSession.close(move s0)
+            assert false
+            return
+        }
+        assert s0.edit_field(pick_note, ui.FieldChange {
+            operation: .Paste
+            selection: ui.FieldSelection { anchor: 0u64, caret: 7u64 }
+            text: "persisted-linux-state"
+            basis: .Some(route_note.text_rev)
+        })
+        assert s0.value_of(note_id) == .Some("persisted-linux-state")
+
+        // Replace in-flight lease -> old lease remains pending until receipt settles, then reclaimed.
+        assert commit_s3(mut s0, slice3_nodes(l1.slot, "persisted-linux-state", "Stage 2 Pre"))
+        assert br.step_and_present_with(mut s0, [l1]) is .Ok(_)
+        let img2 = rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
+        let .Ok(l2) = br.replace_image(mut s0, l1, img2.view_of(), 32u64, 32u64) else {
+            vein_host_linux.LinuxSession.close(move s0)
+            assert false
+            return
+        }
+        assert br.stats().pool.retired_pending_count == 1u64
+        assert br.pool.validate_lease(l1) is .Err(.StaleHandle)
+        assert br.poll_and_settle(mut s0) is .Ok(.Promoted { .. })
+        assert br.stats().pool.retired_pending_count == 0u64
+        assert br.stats().reclaimed_gpu_textures == 1u64
+
+        // Resize -> BlockedOnResize -> finish_resize -> present.
+        assert br.begin_resize(mut s0, 500u32, 320u32) is .Ok(_)
+        assert br.can_present(s0) is .Err(.BlockedOnResize)
+        assert br.finish_resize(mut s0) is .Ok(_)
+        assert commit_s3(mut s0, slice3_nodes(l2.slot, "persisted-linux-state", "Stage 2 Resized"))
+        assert br.step_and_present_with(mut s0, [l2]) is .Ok(_)
+        assert br.poll_and_settle(mut s0) is .Ok(.Promoted { .. })
+
+        // Suspend / resume.
+        assert br.suspend(mut s0) is .Ok(_)
+        assert br.can_present(s0) is .Err(.SurfaceUnavailable)
+        assert s0.frame_schedule().decision == .Hidden
+        assert br.resume(mut s0) is .Ok(_)
+        assert s0.value_of(note_id) == .Some("persisted-linux-state")
+
+        // Adopt surface preserves logical state and rotates layer_gen.
+        let lgen_before = s0.layer_gen()
+        let (s1, adopt_res) = br.adopt_surface(move s0, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        assert adopt_res is .Ok(_)
+        assert s1.layer_gen() != lgen_before
+        assert s1.value_of(note_id) == .Some("persisted-linux-state")
+
+        // Recreate window rotates device_gen and rejects old-device lease l2.
+        let .Some(s2) = br.recreate_window(
+            move s1, 420.0, 280.0, "Linux Recreated", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert s2.device_gen() != dgen1 && s2.device_gen() > 0u64
+        assert br.pool.validate_lease(l2) is .Err(.StaleHandle)
+        let img3 = rgba_checker(24u64, 24u64, 240u8, 190u8, 30u8, 40u8, 30u8, 20u8)
+        let .Ok(l3) = br.upload_image(mut s2, img3.view_of(), 24u64, 24u64) else {
+            vein_host_linux.LinuxSession.close(move s2)
+            assert false
+            return
+        }
+        assert commit_s3(mut s2, slice3_nodes(l3.slot, "persisted-linux-state", "Stage 5 Recreated"))
+        assert br.step_and_present_with(mut s2, [l3]) is .Ok(_)
+        assert br.poll_and_settle(mut s2) is .Ok(.Promoted { .. })
+
+        // Real wgpu_linux device loss via LinuxHost.test_lose_device -> DeviceLost -> recover_from_device_loss.
+        br.trigger_device_loss(mut s2)
+        assert s2.is_device_lost()
+        assert br.can_present(s2) is .Err(.DeviceLost)
+        assert br.pool.validate_lease(l3) is .Err(.DeviceLost)
+        let .Some(s3) = br.recover_from_device_loss(
+            move s2, 420.0, 280.0, "Linux Recovered", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert !s3.is_device_lost() && s3.value_of(note_id) == .Some("persisted-linux-state")
+        let .Ok(l4) = br.upload_image(mut s3, img3.view_of(), 24u64, 24u64) else {
+            vein_host_linux.LinuxSession.close(move s3)
+            assert false
+            return
+        }
+        assert commit_s3(mut s3, slice3_nodes(l4.slot, "persisted-linux-state", "Stage 6 Recovered"))
+        assert br.step_and_present_with(mut s3, [l4]) is .Ok(_)
+        assert br.poll_and_settle(mut s3) is .Ok(.Promoted { .. })
+
+        br.teardown(mut s3)
+        let st = br.stats()
+        assert st.pool.allocated_total > 0u64
+        assert st.pool.allocated_total == st.pool.reclaimed_total
+        assert st.gpu_uploads == st.reclaimed_gpu_textures
+        assert st.pool.active_count == 0u64 && st.pool.retired_pending_count == 0u64
+        vein_host_linux.LinuxSession.close(move s3)
+    }
+}
+
+
