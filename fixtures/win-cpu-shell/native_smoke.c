@@ -72,6 +72,35 @@ done_quad:
     if(g)ui_gpu_destroy(g);free(buf);free(saved);return ok;
 #undef CHECK
 }
+static bool fast_quad_equivalence(unsigned scale){
+    UiWinSurface surface={.kind=UI_WIN_SURFACE_CPU};
+    UiGpu*g=ui_gpu_create(&surface,40,40,(float)scale);
+    unsigned w=40*scale;size_t n=(size_t)w*w*4;
+    uint8_t*reference=malloc(n),*fast=malloc(n);bool ok=false;
+    if(!g||!reference||!fast)goto eqdone;
+    for(unsigned frame=0;frame<32;frame++){
+        float offset=(float)(frame%8)*.125f;
+        QuadInst q[6]={0};
+        q[0]=(QuadInst){.rect={0,0,40,40},.fill=ui_f16x4(.1f,.2f,.3f,1)};
+        q[1]=(QuadInst){.rect={-4+offset,6.5f,31.75f,16.5f},.flags=UI_FLAG_CLIP_INDEX|1u<<16,.fill=ui_f16x4(1,0,0,1)};
+        q[2]=(QuadInst){.rect={5.25f,4+offset,28,30},.radii=ui_f16x4(6,4,3,7),.border=ui_f16x4(2.5f,0,0,0),
+            .flags=1u|(2u<<UI_FLAG_DRAW_BAND_SHIFT),.fill=ui_f16x4(0,0,1,1),.second_ink=ui_f16x4(.5f,0,0,.5f)};
+        q[3]=(QuadInst){.rect={9,12+offset,18,20},.radii=ui_f16x4(4,6,2,5),.border=ui_f16x4(1,0,0,0),
+            .flags=UI_FLAG_OVERLAY,.fill=ui_f16x4(0,.5f,0,.5f),.second_ink=ui_f16x4(1,1,1,1)};
+        q[4]=(QuadInst){.rect={14.5f,0,1.25f+offset,40},.fill=ui_f16x4(1,1,0,1),.flags=UI_FLAG_OVERLAY|3u<<UI_FLAG_DRAW_BAND_SHIFT};
+        q[5]=(QuadInst){.rect={24+offset,23,17,18},.fill=ui_f16x4(1,0,1,1),.border=ui_f16x4(1.5f,0,0,0),
+            .second_ink=ui_f16x4(0,1,1,1),.flags=UI_FLAG_CLIP_INDEX|UI_FLAG_OVERLAY|2u<<UI_FLAG_DRAW_BAND_SHIFT};
+        ClipRect clips[2]={{0},{.rect={1.25f+offset,4.5f,27.5f,24.25f}}};
+        ui_cpu_test_set_fast_quads(false);
+        if(!ui_gpu_render(g,q,6,NULL,0,NULL,0,NULL,0,NULL,0,NULL,0,clips,2,0,UI_PRESENT_OFFSCREEN)||ui_gpu_read_pixels(g,reference,n)!=n)goto eqdone;
+        ui_cpu_test_set_fast_quads(true);
+        if(!ui_gpu_render(g,q,6,NULL,0,NULL,0,NULL,0,NULL,0,NULL,0,clips,2,0,UI_PRESENT_OFFSCREEN)||ui_gpu_read_pixels(g,fast,n)!=n)goto eqdone;
+        if(memcmp(reference,fast,n)){fprintf(stderr,"CPU_FAST_QUAD_DIFF scale=%u frame=%u\n",scale,frame);goto eqdone;}
+    }
+    fprintf(stderr,"CPU_FAST_QUAD_EQ scale=%u frames=32 bytes=%llu\n",scale,(unsigned long long)(n*32));ok=true;
+eqdone:
+    ui_cpu_test_set_fast_quads(true);if(g)ui_gpu_destroy(g);free(reference);free(fast);return ok;
+}
 int main(int argc,char **argv){
     bool visible=argc==2&&strcmp(argv[1],"--confirm-owned-window")==0;
     if(argc!=1&&!visible)return 2;
@@ -79,6 +108,7 @@ int main(int argc,char **argv){
     uint64_t host=0;uint8_t *before=NULL,*after=NULL;int rc=1;
     const uint8_t title[]="Vein CPU existing WinShell diagnostic",text[]="AB";
     REQUIRE(rounded_tests(1)&&rounded_tests(2));
+    REQUIRE(fast_quad_equivalence(1)&&fast_quad_equivalence(2));
     REQUIRE(!(blood_ui_capabilities()&(UI_CAP_TRIS|UI_CAP_EXTERNAL_TEX|UI_CAP_HOTKEYS|UI_CAP_A11Y|UI_CAP_IME)));
     host=blood_ui_open(320,200,title,sizeof(title)-1,visible?UI_WINDOW_STANDARD:UI_WINDOW_HEADLESS_DAEMON|UI_WINDOW_SCALE_1X);
     REQUIRE(host);

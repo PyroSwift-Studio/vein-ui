@@ -13,10 +13,10 @@ index ce00934..82fe22e 100644
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..dddfbc1
+index 0000000..4f77f9b
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,354 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -82,6 +82,48 @@ index 0000000..dddfbc1
 +static bool shader_rect_clip(blood_f32x4 v,float x,float y){
 +    return zero4(v)||(v[2]>0&&v[3]>0&&x>=v[0]&&x<=v[0]+v[2]&&y>=v[1]&&y<=v[1]+v[3]);
 +}
++typedef struct FillSpan {int x0,x1,y0,y1;} FillSpan;
++#ifdef UI_WIN_CPU_TEST
++static bool fast_quads_enabled=true;
++void ui_cpu_test_set_fast_quads(bool enabled){fast_quads_enabled=enabled;}
++#else
++#define fast_quads_enabled true
++#endif
++// Conservative exact pixel-center rectangle. Keep identical float comparisons
++// at the boundary, so fractional DPI and inclusive shader clipping cannot drift.
++static FillSpan opaque_span(Bitmap*b,const QuadInst*q,blood_f32x4 clip,float scale,float shrink){
++    float hx=q->rect[2]*.5f-shrink,hy=q->rect[3]*.5f-shrink;
++    float cx=q->rect[0]+q->rect[2]*.5f,cy=q->rect[1]+q->rect[3]*.5f;
++    FillSpan span={0};
++    bool clipped=!zero4(clip);
++    if(hx<=0||hy<=0||(clipped&&(clip[2]<=0||clip[3]<=0)))return span;
++    span.x0=lower(q->rect[0]*scale,b->w);span.x1=upper((q->rect[0]+q->rect[2])*scale,b->w);
++    span.y0=lower(q->rect[1]*scale,b->h);span.y1=upper((q->rect[1]+q->rect[3])*scale,b->h);
++    if(clipped){
++        int a=lower(clip[0]*scale,b->w),z=upper((clip[0]+clip[2])*scale,b->w);
++        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
++        a=lower(clip[1]*scale,b->h);z=upper((clip[1]+clip[3])*scale,b->h);
++        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
++    }
++    if(shrink>0){
++        int a=lower((cx-hx)*scale,b->w),z=upper((cx+hx)*scale,b->w);
++        if(a>span.x0)span.x0=a;if(z<span.x1)span.x1=z;
++        a=lower((cy-hy)*scale,b->h);z=upper((cy+hy)*scale,b->h);
++        if(a>span.y0)span.y0=a;if(z<span.y1)span.y1=z;
++    }
++    while(span.x0<span.x1){float x=((float)span.x0+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip[0]&&x<=clip[0]+clip[2])))break;span.x0++;}
++    while(span.x0<span.x1){float x=((float)(span.x1-1)+.5f)/scale;if(fabsf(x-cx)<=hx&&(!clipped||(x>=clip[0]&&x<=clip[0]+clip[2])))break;span.x1--;}
++    while(span.y0<span.y1){float y=((float)span.y0+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip[1]&&y<=clip[1]+clip[3])))break;span.y0++;}
++    while(span.y0<span.y1){float y=((float)(span.y1-1)+.5f)/scale;if(fabsf(y-cy)<=hy&&(!clipped||(y>=clip[1]&&y<=clip[1]+clip[3])))break;span.y1--;}
++    return span;
++}
++static void fill_span(Bitmap*b,FillSpan span,Pixel ink){
++    if(span.x0>=span.x1||span.y0>=span.y1)return;
++    for(int y=span.y0;y<span.y1;y++){
++        Pixel *row=b->pixels+(size_t)y*b->w;
++        for(int x=span.x0;x<span.x1;x++)row[x]=ink;
++    }
++}
 +static void draw_quad(Bitmap*b,const QuadInst*q,const ClipRect*c,float s){
 +    bool indexed=(q->flags&UI_FLAG_CLIP_INDEX)!=0;
 +    uint32_t ix=q->flags>>16;
@@ -91,12 +133,27 @@ index 0000000..dddfbc1
 +    float aa=.5f/fmaxf(s,1),bw=(float)q->border[0];
 +    bool border=bw>.01f&&(float)q->second_ink[3]>.001f;
 +    bool square=maxrad<=.01f,squircle=(q->flags&1u)!=0;
++    blood_f32x4 clip=indexed?c[ix].rect:q->clip;
++    bool opaque=fast_quads_enabled&&(float)q->fill[3]==1;
++    Pixel fill_px={byte((float)q->fill[0]),byte((float)q->fill[1]),byte((float)q->fill[2]),255};
++    Pixel border_px={byte((float)q->second_ink[0]),byte((float)q->second_ink[1]),byte((float)q->second_ink[2]),255};
++    FillSpan core={0};
++    if(opaque){
++        if(square&&!border){fill_span(b,opaque_span(b,q,clip,s,0),fill_px);return;}
++        // Far enough from both rounded corners and border AA: d <= -(bw+aa)
++        // and both SDF outer axes <= 0, therefore exact fill_cov=1/ring=0.
++        // One extra pixel margin absorbs floating edge roundoff conservatively.
++        float margin=fmaxf(maxrad,border?bw+aa:aa)+1.f/s;
++        core=opaque_span(b,q,clip,s,margin);
++        fill_span(b,core,fill_px);
++    }
 +    // Pinned vertex shader pads ordinary quads by 1.5pt for AA.
 +    float pad=square?0:1.5f;
 +    for(int y=lower((q->rect[1]-pad)*s,b->h);y<upper((q->rect[1]+q->rect[3]+pad)*s,b->h);y++)
 +      for(int x=lower((q->rect[0]-pad)*s,b->w);x<upper((q->rect[0]+q->rect[2]+pad)*s,b->w);x++){
++        if(y>=core.y0&&y<core.y1&&x>=core.x0&&x<core.x1){x=core.x1-1;continue;}
 +        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
-+        if(!shader_rect_clip(indexed?c[ix].rect:q->clip,px,py))continue;
++        if(!shader_rect_clip(clip,px,py))continue;
 +        float dx=px-cx,dy=py-cy;
 +        if(square&&(fabsf(dx)>hx||fabsf(dy)>hy))continue;
 +        unsigned corner=dx>0?(dy>0?2u:1u):(dy>0?3u:0u);
@@ -104,9 +161,12 @@ index 0000000..dddfbc1
 +        float fill_cov=square?1:clamp01(.5f-d/(2*aa));
 +        float ring=border?clamp01(fill_cov-clamp01(.5f-(d+bw)/(2*aa))):0;
 +        float border_alpha=(float)q->second_ink[3]*ring;
++        Pixel *dest=&b->pixels[(size_t)y*b->w+x];
++        if(opaque&&fill_cov==1&&ring==0){*dest=fill_px;continue;}
++        if(fast_quads_enabled&&ring==1&&(float)q->second_ink[3]==1){*dest=border_px;continue;}
 +        float fill_weight=fmaxf(fill_cov-border_alpha,0),rgba[4];
 +        for(int i=0;i<4;i++)rgba[i]=(float)q->second_ink[i]*ring+(float)q->fill[i]*fill_weight;
-+        if(rgba[3]>.0005f)blend_linear(&b->pixels[(size_t)y*b->w+x],rgba);
++        if(rgba[3]>.0005f)blend_linear(dest,rgba);
 +      }
 +}
 +static void draw_stroke(Bitmap*b,const StrokeInst*q,const ClipRect*c,float s){
@@ -1198,7 +1258,7 @@ index aa87c84..ce67ce0 100644
      if (!t || t->dirty_y1 <= t->dirty_y0) return false;
      *y0 = t->dirty_y0;
 diff --git a/pkg/ui/win/ui_win.h b/pkg/ui/win/ui_win.h
-index 8f3c323..183d992 100644
+index 8f3c323..26a6950 100644
 --- a/pkg/ui/win/ui_win.h
 +++ b/pkg/ui/win/ui_win.h
 @@ -92,6 +92,11 @@ UiText        *ui_text_create(float scale);
@@ -1223,7 +1283,7 @@ index 8f3c323..183d992 100644
  } UiWinSurfaceKind;
  
  typedef struct UiWinSurface {
-@@ -142,7 +148,37 @@ typedef struct UiWinSurface {
+@@ -142,7 +148,38 @@ typedef struct UiWinSurface {
      bool             prefer_warp; // Force WARP software rasterizer (deterministic headless CI)
  } UiWinSurface;
  
@@ -1257,6 +1317,7 @@ index 8f3c323..183d992 100644
 +#ifdef UI_WIN_CPU_TEST
 +void ui_win_cpu_test_fail_raster(uint64_t host,uint32_t n);
 +bool ui_win_cpu_test_ingress(uint64_t host);
++void ui_cpu_test_set_fast_quads(bool enabled);
 +#endif
  
  UiGpu   *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
