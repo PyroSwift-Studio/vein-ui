@@ -1,0 +1,528 @@
+namespace vein_host_linux
+
+@derive(Copy)
+priv struct FreeTypeSpan {
+    bytes_at: u64
+    bytes_len: u64
+    size_bits: u32
+    face: u8
+    width: f32
+}
+
+@derive(Copy)
+priv struct FreeTypeMetric {
+    size_bits: u32
+    face: u8
+    fm: ui.FontMetrics
+}
+
+/// Deterministic FreeType/HarfBuzz-backed `ui.engine.TextSystem` populated before
+/// `Tree.step_frame` from `ui.Window.measure_bytes` and `ui.Window.font_metrics`.
+pub struct LinuxFreeTypeTextSystem {
+    priv text_bytes: Vec<u8> = []
+    priv spans: Vec<FreeTypeSpan> = []
+    priv metrics: Vec<FreeTypeMetric> = []
+    priv fallback: ui.OutlineText = ui.OutlineText {}
+}
+
+priv fn ft_add_metric(mut ft: LinuxFreeTypeTextSystem, win: ui.Window, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    let bits = size_pt.to_bits()
+    for m in ft.metrics {
+        if m.size_bits == bits && m.face == face { return }
+    }
+    if win.font_metrics(size_pt, face) is .Some(fm) && fm.valid() {
+        ft.metrics.push(FreeTypeMetric { size_bits: bits, face, fm })
+    }
+}
+
+priv fn ft_add_span(mut ft: LinuxFreeTypeTextSystem, win: ui.Window, text: str, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    if text.len == 0u64 || !(size_pt > 0.0) { return }
+    let bits = size_pt.to_bits()
+    let tb = std.bytes.of_str(text)
+    let view = tb.view_of()
+    for sp in ft.spans {
+        if sp.size_bits == bits && sp.face == face && sp.bytes_len == view.len {
+            let existing = ft.text_bytes.view_of()[sp.bytes_at..sp.bytes_at + sp.bytes_len]
+            if std.bytes.eq(existing, view) { return }
+        }
+    }
+    let w = win.measure_bytes(view, size_pt, face, view[0u64..0u64])
+    if !(std.f32.is_finite(w) && w >= 0.0) { return }
+    let at = ft.text_bytes.len()
+    for b in view { ft.text_bytes.push(b) }
+    ft.spans.push(FreeTypeSpan { bytes_at: at, bytes_len: view.len, size_bits: bits, face, width: w })
+}
+
+priv fn ft_add_words(mut ft: LinuxFreeTypeTextSystem, win: ui.Window, text: str, size_pt: f32, face: u8) needs { ui.WindowHost } {
+    ft_add_span(mut ft, win, text, size_pt, face)
+    let i: u64 = 0u64
+    let n = text.len
+    let saw_space = false
+    while i < n {
+        if text.byte(i) == ' ' {
+            saw_space = true
+            i += 1u64
+            continue
+        }
+        let start = i
+        while i < n && text.byte(i) != ' ' && text.byte(i) != '\n' {
+            i += 1u64
+        }
+        if i > start && (start > 0u64 || i < n) {
+            ft_add_span(mut ft, win, text[start..i], size_pt, face)
+        }
+        if i < n && text.byte(i) == '\n' { i += 1u64 }
+    }
+    if saw_space {
+        ft_add_span(mut ft, win, " ", size_pt, face)
+    }
+}
+
+/// Captures live FreeType/HarfBuzz advances and `FontMetrics` for all spans in `tree`.
+pub fn LinuxFreeTypeTextSystem.capture(win: ui.Window, tree: vein_ui_engine.Tree) -> LinuxFreeTypeTextSystem needs { ui.WindowHost } {
+    let ft = LinuxFreeTypeTextSystem {}
+    let spans = tree.collect_text_spans()
+    let base_pt = 13.0 * tree.environment().font_scale
+    ft_add_metric(mut ft, win, base_pt, ui.FACE_REGULAR)
+    for (text, scale) in spans {
+        let pt = 13.0 * scale
+        ft_add_metric(mut ft, win, pt, ui.FACE_REGULAR)
+        ft_add_words(mut ft, win, text, pt, ui.FACE_REGULAR)
+    }
+    ft
+}
+
+priv fn ft_lookup_metric(ft: LinuxFreeTypeTextSystem, font: ui.Font) -> ui.FontMetrics {
+    let pt = font.effective_pt()
+    let bits = pt.to_bits()
+    for m in ft.metrics {
+        if m.size_bits == bits && m.face == font.face { return m.fm }
+    }
+    ui.FontMetrics.fallback(font.effective_scale())
+}
+
+priv fn ft_lookup_width(ft: LinuxFreeTypeTextSystem, font: ui.Font, slice: [u8]) -> Option<f32> {
+    if slice.len == 0u64 { return .Some(0.0) }
+    let bits = font.effective_pt().to_bits()
+    for sp in ft.spans {
+        if sp.size_bits == bits && sp.face == font.face && sp.bytes_len == slice.len {
+            let existing = ft.text_bytes.view_of()[sp.bytes_at..sp.bytes_at + sp.bytes_len]
+            if std.bytes.eq(existing, slice) { return .Some(sp.width) }
+        }
+    }
+    .None
+}
+
+impl ui.engine.TextSystem for LinuxFreeTypeTextSystem {
+    fn line(t: LinuxFreeTypeTextSystem, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let n = bytes.len()
+        let lo = std.num.min<u64>(at.to_u64(), n)
+        let hi = std.num.min<u64>(lo + len.to_u64(), n)
+        let view = bytes.view_of()[lo..hi]
+        let fm = ft_lookup_metric(t, font)
+        if ft_lookup_width(t, font, view) is .Some(w) {
+            return fm.ink(w, 1u64)
+        }
+        t.fallback.line(font, bytes, at, len)
+    }
+
+    fn wrap(t: LinuxFreeTypeTextSystem, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let n = bytes.len()
+        let lo = std.num.min<u64>(at.to_u64(), n)
+        let hi = std.num.min<u64>(lo + len.to_u64(), n)
+        let view = bytes.view_of()[lo..hi]
+        let fm = ft_lookup_metric(t, font)
+        if ft_lookup_width(t, font, view) is .Some(full_w) && full_w <= width {
+            return fm.ink(full_w, 1u64)
+        }
+        let sp_slice = [32u8]
+        let sp_w = ft_lookup_width(t, font, sp_slice) ?? (t.fallback.advance * font.effective_scale())
+        let lines: u64 = 1u64
+        let cur_w: f32 = 0.0
+        let max_w: f32 = 0.0
+        let i = lo
+        while i < hi {
+            if view[i - lo] == '\n' {
+                if cur_w > max_w { max_w = cur_w }
+                cur_w = 0.0
+                lines += 1u64
+                i += 1u64
+                continue
+            }
+            if view[i - lo] == ' ' {
+                if cur_w + sp_w <= width {
+                    cur_w += sp_w
+                } else {
+                    if cur_w > max_w { max_w = cur_w }
+                    cur_w = 0.0
+                    lines += 1u64
+                }
+                i += 1u64
+                continue
+            }
+            let w0 = i
+            while i < hi && view[i - lo] != ' ' && view[i - lo] != '\n' { i += 1u64 }
+            let word = bytes.view_of()[w0..i]
+            let ww = ft_lookup_width(t, font, word) ?? t.fallback.line(font, bytes, w0.to_u32(), (i - w0).to_u32()).w
+            if cur_w > 0.0 && cur_w + ww > width {
+                if cur_w > max_w { max_w = cur_w }
+                cur_w = ww
+                lines += 1u64
+            } else {
+                cur_w += ww
+            }
+        }
+        if cur_w > max_w { max_w = cur_w }
+        fm.ink(max_w, lines)
+    }
+
+    fn empty(t: LinuxFreeTypeTextSystem, font: ui.Font) -> ui.engine.GlyphMetrics {
+        ft_lookup_metric(t, font).ink(0.0, 1u64)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinuxImeDaemon {
+    None
+    Fcitx5
+    IBus
+}
+
+priv fn LinuxSession.step_and_present_freetype_with(
+    mut s: LinuxSession,
+    offscreen: bool,
+) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    if s.device_lost { return false }
+    let ft = LinuxFreeTypeTextSystem.capture(s.window, s.tree)
+    let kind = s.tree.step_frame(mut s.window, ft)
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let serial = ui.LinuxHost.receipt_arm(s.host_handle, stamp.window, stamp.rev)
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    s.pending = .Some(PendingReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+    })
+    s.stats.armed += 1u64
+    let empty: [u8; 0] = []
+    let _ = if offscreen {
+        s.window.flush_offscreen(empty, kind, false)
+    } else {
+        s.window.flush(empty, kind, s.tree.wants_frame_now())
+    }
+    s.sync_identity()
+    true
+}
+
+/// Steps `Tree` using live Linux FreeType/HarfBuzz metrics and submits a receipt-armed frame.
+pub fn LinuxSession.step_and_present_freetype(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_freetype_with(false)
+}
+
+/// Offscreen variant of `step_and_present_freetype`.
+pub fn LinuxSession.step_and_present_freetype_offscreen(mut s: LinuxSession) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    s.step_and_present_freetype_with(true)
+}
+
+pub fn LinuxSession.has_ime_cap(s: LinuxSession) -> bool {
+    !s.closed && s.window.is_open() && s.window.has_cap(ui.CAP_IME)
+}
+
+pub fn LinuxSession.ime_daemon(s: LinuxSession) -> LinuxImeDaemon needs { ui.LinuxHost } {
+    if s.closed || s.host_handle == 0u64 { return .None }
+    let k = ui.LinuxHost.ime_daemon_kind(s.host_handle)
+    if k == ui.LINUX_IME_FCITX5.to_u64() { .Fcitx5 }
+    else if k == ui.LINUX_IME_IBUS.to_u64() { .IBus }
+    else { .None }
+}
+
+pub fn LinuxSession.ime_set_engine(s: LinuxSession, engine: str) -> bool needs { ui.LinuxHost } {
+    if s.closed || s.host_handle == 0u64 || engine.len == 0u64 { return false }
+    let raw = std.bytes.of_str(engine)
+    ui.LinuxHost.ime_set_engine(s.host_handle, raw.view_of()) == 1u64
+}
+
+pub fn LinuxSession.ime_process_key(
+    s: LinuxSession,
+    keysym: u32,
+    keycode: u32,
+    mods: u32,
+    is_release: bool,
+) -> bool needs { ui.LinuxHost } {
+    if s.closed || s.host_handle == 0u64 { return false }
+    ui.LinuxHost.ime_process_key(s.host_handle, keysym, keycode, mods, if is_release { 1u32 } else { 0u32 }) == 1u64
+}
+
+pub fn LinuxSession.host_ime_cursor(s: LinuxSession) -> Option<ui.ImeCursor> needs { ui.LinuxHost } {
+    if s.closed || s.host_handle == 0u64 { return .None }
+    let buf: [ui.ImeCursor; 1] = [ui.ImeCursor.inactive()]
+    if ui.LinuxHost.ime_cursor_read(s.host_handle, mut buf) == 1u64 {
+        .Some(buf[0u64])
+    } else {
+        .None
+    }
+}
+
+pub fn LinuxSession.ime_cursor_rect(s: LinuxSession) -> Option<vein_ui_engine.ImeCandidateRect> {
+    s.tree.ime_cursor_rect()
+}
+
+pub fn LinuxSession.presented_ime_cursor_rect(
+    s: LinuxSession,
+) -> Result<vein_ui_engine.ImeCandidateRect, vein_ui_engine.GeometryError> {
+    s.tree.presented_ime_cursor_rect()
+}
+
+pub fn LinuxSession.text_selection(s: LinuxSession, id: ui.Id) -> Option<vein_ui_engine.TextSelectionInfo> {
+    s.tree.text_selection(id)
+}
+
+pub fn LinuxSession.is_composing(s: LinuxSession) -> bool { s.tree.is_composing() }
+pub fn LinuxSession.preedit_text(s: LinuxSession) -> str { s.tree.preedit_text() }
+
+pub fn LinuxSession.check_text_coherence(
+    s: LinuxSession,
+    id: ui.Id,
+) -> Result<vein_ui_engine.TextCoherenceReport, vein_ui_engine.GeometryError> {
+    s.tree.check_text_coherence(id)
+}
+
+/// Synchronizes `Tree`'s active IME candidate rect to the Linux host
+/// (`zwp_text_input_v3_set_cursor_rectangle` / `Fcitx5.SetCursorRect` / `IBus.SetCursorLocation`).
+pub fn LinuxSession.sync_ime_cursor(mut s: LinuxSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let cur = match s.tree.ime_cursor_rect() {
+        .Some(c) => ui.ImeCursor.at(c.rect, c.sel_start_utf16, c.sel_end_utf16)
+        .None => ui.ImeCursor.inactive()
+    }
+    s.window.set_ime_cursor(cur)
+}
+
+pub fn LinuxSession.register_font(mut s: LinuxSession, face: u8, spec: str, weight: u8) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.font(face, spec, weight)
+}
+
+pub fn LinuxSession.measure_text(s: LinuxSession, text: str, size_pt: f32, weight: u8, family: str) -> f32 needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return 0.0 }
+    s.window.measure_text(text, size_pt, weight, family)
+}
+
+pub fn LinuxSession.font_metrics(s: LinuxSession, size_pt: f32, face: u8) -> Option<ui.FontMetrics> needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return .None }
+    s.window.font_metrics(size_pt, face)
+}
+
+/// Computes visual x positions (in pt) for every grapheme cluster boundary in `text`
+/// using Linux's `ui.host_field_offsets` (`blood_ui_field_offsets`, HarfBuzz/FreeType).
+pub fn LinuxSession.measure_field_offsets(
+    s: LinuxSession,
+    text: str,
+    size_pt: f32,
+    face: u8,
+) -> (Vec<u64>, Vec<f32>) needs { ui.WindowHost } {
+    let bytes_at: Vec<u64> = []
+    let xs: Vec<f32> = []
+    if s.closed || !s.window.is_open() { return (move bytes_at, move xs) }
+    let raw = std.bytes.of_str(text)
+    let view = raw.view_of()
+    let at: u64 = 0u64
+    bytes_at.push(0u64)
+    while at < view.len {
+        let next = ui.next_utf8_cluster(view, at, view.len)
+        at = if next > at { next } else { at + 1u64 }
+        bytes_at.push(at)
+    }
+    let _ = ui.host_field_offsets(s.host_handle, raw, size_pt, face.to_u64(), bytes_at, mut xs)
+    (move bytes_at, move xs)
+}
+
+/// Lays out a `ui.TextField` against this window's live FreeType/HarfBuzz `host_handle`.
+pub fn LinuxSession.layout_text_field(
+    s: LinuxSession,
+    mut f: ui.TextField,
+    font: ui.FieldFont,
+    width: f32,
+) needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return }
+    f.layout(s.host_handle, font, width)
+}
+
+pub fn LinuxSession.clipboard_read(s: LinuxSession) -> Option<str> needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return .None }
+    s.window.clipboard_read()
+}
+
+pub fn LinuxSession.clipboard_write(s: LinuxSession, text: str) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.clipboard_write(text)
+}
+
+/// Copies the active selection in `id` to the Linux Wayland/X11 clipboard.
+pub fn LinuxSession.copy_selection_to_clipboard(mut s: LinuxSession, id: ui.Id) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(sel) = s.tree.selected_text(id) else { return false }
+    if !s.window.clipboard_write(sel) { return false }
+    s.tree.set_clipboard_text(sel)
+    true
+}
+
+/// Cuts the active selection in `id` ONLY if writing to the native Linux clipboard succeeds.
+pub fn LinuxSession.cut_selection_to_clipboard(mut s: LinuxSession, id: ui.Id) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(sel) = s.tree.selected_text(id) else { return false }
+    if !s.window.clipboard_write(sel) { return false }
+    s.tree.set_clipboard_text(sel)
+    s.tree.cut_selection(s.tree.presented_stamp(), id)
+}
+
+/// Pastes non-empty single-line text from the Linux Wayland/X11 clipboard into the focused field.
+/// Never falls back to stale cache or erases selection on empty/failed clipboard read.
+pub fn LinuxSession.paste_from_clipboard(mut s: LinuxSession) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    let .Some(text) = s.window.clipboard_read() else { return false }
+    s.tree.set_clipboard_text(text)
+    s.tree.paste_text(s.tree.presented_stamp(), text)
+}
+
+pub fn LinuxSession.apply_preedit(
+    mut s: LinuxSession,
+    stamp: ui.authority.Stamp,
+    text: str,
+    cursor_start: u32,
+    cursor_end: u32,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.apply_preedit(stamp, text, cursor_start, cursor_end)
+}
+
+pub fn LinuxSession.apply_commit(
+    mut s: LinuxSession,
+    stamp: ui.authority.Stamp,
+    text: str,
+    composed: bool,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.apply_commit(stamp, text, composed)
+}
+
+pub fn LinuxSession.route_text_key(
+    mut s: LinuxSession,
+    stamp: ui.authority.Stamp,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.route_text_key(stamp, key, mods)
+}
+
+pub fn LinuxSession.undo_field(mut s: LinuxSession, stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    s.tree.undo_field(stamp, id)
+}
+
+pub fn LinuxSession.redo_field(mut s: LinuxSession, stamp: ui.authority.Stamp, id: ui.Id) -> bool {
+    s.tree.redo_field(stamp, id)
+}
+
+pub fn LinuxSession.select_field_range(mut s: LinuxSession, stamp: ui.authority.Stamp, id: ui.Id, a: u64, b: u64) -> bool {
+    s.tree.select_field_range(stamp, id, a, b)
+}
+
+pub fn LinuxSession.selected_text(s: LinuxSession, id: ui.Id) -> Option<str> {
+    s.tree.selected_text(id)
+}
+
+/// Routes a native `ui.engine.HostEvent` including `EV_PREEDIT`, `EV_COMMIT`, `Escape` preedit
+/// cancel, and `Ctrl+C/X/V` (`mods.cmd` on Linux) clipboard sync against the confirmed displayed `Stamp`.
+pub fn LinuxSession.route_ime_host_event(
+    mut s: LinuxSession,
+    ev: ui.engine.HostEvent,
+) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.LinuxHost } {
+    if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
+    let stamp = s.tree.presented_stamp()
+    if ev.kind == ui.engine.EV_PREEDIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        if ev.mods == 0u32 || text.len == 0u64 {
+            return .Some(s.tree.apply_preedit(stamp, "", 0u32, 0u32))
+        }
+        let cs = if ev.a < 0 { 0u32 } else { ev.a.to_u32() }
+        let ce = if ev.b < 0 { 0u32 } else { ev.b.to_u32() }
+        return .Some(s.tree.apply_preedit(stamp, text, cs, ce))
+    }
+    if ev.kind == ui.engine.EV_COMMIT {
+        let text = ui.field_ime_text(s.host_handle, ev)
+        let composed = (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
+        return .Some(s.tree.apply_commit(stamp, text, composed))
+    }
+    if ev.kind == ui.engine.EV_KEY && ev.a > 0 {
+        let key = ui.engine.mac_key(ev.a)
+        let mods = ui.engine.mac_mods(ev.mods)
+        if key is .Escape {
+            return .Some(s.tree.route_text_key(stamp, .Escape, mods))
+        }
+        if mods.cmd && !mods.opt && !mods.ctrl && !mods.shift {
+            let ch: u32 = match key {
+                .Char { ch } => if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                _ => 0u32
+            }
+            let foc = s.tree.focused()
+            if !foc.is_none() && (ch == 99u32 || ch == 120u32 || ch == 118u32) {
+                if !s.tree.has_presented() {
+                    return .Some(.Rejected { reason: .Unconfirmed })
+                }
+                let ok = if ch == 99u32 {
+                    s.copy_selection_to_clipboard(foc)
+                } else if ch == 120u32 {
+                    s.cut_selection_to_clipboard(foc)
+                } else {
+                    s.paste_from_clipboard()
+                }
+                return .Some(.Delivered {
+                    outcome: vein_ui_engine.RoutedOutcome {
+                        stamp
+                        target: .Some(foc)
+                        key_handled: ok
+                    }
+                })
+            }
+        }
+    }
+    s.route_host_event_displayed(ev)
+}
