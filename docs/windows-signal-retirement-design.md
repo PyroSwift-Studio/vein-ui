@@ -277,3 +277,68 @@ source accepts the full ten-patch Windows stage and unchanged renderer/shell
 hashes. These are mock predicates/ownership transfers, NOT actual D3D12
 callsite integration, COM destruction, real device-removal operation or
 native qualification. Do not close #122/#126/#20 from this slice.
+
+## Native D3D12 headless integration slice (source prerequisite)
+
+The next patch routes the actual D3D12 renderer through the owner tracker,
+but **only when both** `UI_WIN_TEST` and the dedicated compile-time
+`UI_WIN_RETIREMENT_HEADLESS_TEST` are defined, and only for a headless
+`UiGpu`. Neither production nor WinShell/Desktop opts in. No build script
+enables the new macro. This stage deliberately serializes each strict
+headless frame behind a complete drain, rather than changing desktop
+pipelining. It has no performance or physical-presentation claim.
+
+- `strict_observe` checks the exact same device/fence, genuine native device
+  removal, and actual GetCompletedValue. `strict_wait` makes one bounded
+  250ms event wait and re-observes the exact fence on every outcome; timeout,
+  wake, sentinel, registration failure or previous completion alone are NOT
+  retirement. `strict_signal_executed` marks one successful queue enqueue
+  and may issue one fresh same-fence rescue, never CPU Signal or fake removal.
+- All three actual ExecuteCommandLists callsites reserve and mark execution
+  before the void call: initial/dynamic texture upload, render, readback.
+  On uncertain upload the exact two local COM references move to the existing
+  UiGpu, not a second owner; neither is published, reset or released.
+  Uncertain readback is never mapped; the prior readback allocation is
+  drained before replacement. Render ring and atlas overwrite, reset, and
+  resize/texture mutation require valid proof. Pre-execution refusal does
+  not commit recorded target transitions; dirty atlas rows are restored.
+- Strict headless owners reserve one of 16 table slots under its lock
+  before their first dummy-texture Execute. The token incorporates the
+  actual device generation and a never-reused process-local owner serial.
+  A failed reservation cannot issue work. Destruction transfers the actual
+  UiGpu pointer (shared device/queue reference, resources, local retained
+  upload pair and fence event) into the already-reserved slot. Only a fresh
+  observation of Retired/Removed permits the table to take it for the
+  exact destructor and acknowledge slot release. A failed transfer or
+  double-signal failure never forces COM destruction. Reaping is opportunistic
+  on subsequent strict create/close; no independent background drain or
+  guarantee of eventual reclamation is claimed. Capacity is deliberately
+  bounded, and recovery refuses replacing a fence incarnation in this
+  diagnostic stage.
+- Strict mode refuses armed logical frames **before Execute**; no present
+  or resource-lease authority is acquired and no replacement FFI is added.
+  The native image-release function still has its legacy void ABI; the
+  desktop host cannot enable this path until honest release acknowledgment,
+  durable retire notifications and linear Blood pre-admission are wired.
+  Full WinShell / DComp / HWND owner transfer and desktop close/recovery
+  remain separate blockers. The old scheduler pending-fence API is not a
+  strict retirement witness; it cannot enter the new authority contract.
+
+Evidence: exact original pre-witness D3D12 source SHA
+`83ce25557c7a4b4a2590a6b52ecb59bbb05b8ba9486ab371d2bb17f871c5a036`
+was recovered and verified against the pin. The full replacement witness
+patch applied cleanly, and all three resulting file hashes matched the
+manifest. The five existing pure C owner tests passed again. Static source
+inspection found three actual Execute sites, one each with the exact
+Upload/Render/Readback guard and typed enqueue/result path. This is **not**
+a native runtime fault-injection, SDK compile or display/close qualification.
+No physical launch, device or driver changes, or production activation
+occurred.
+
+Remaining order: independent source review; actual Windows compile of both
+normal and headless-test variants; deterministic injected HRESULT and
+completion sequences through actual C callsites, including creation failure,
+timeout, double signal failure, exact removal, quarantine-cap exhaustion
+and cleanup. Then integrate the full shell ownership transfer, release and
+retirement acknowledgments, input gating, and Blood owner pre-admission
+before considering any production opt-in. #122, #126 and #20 stay open.
