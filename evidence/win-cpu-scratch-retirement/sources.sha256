@@ -1,0 +1,8 @@
+72806a06e844e5654b9668931796882b251a23b88dbbe75973113c4b85c85489  scripts/win-cpu-shell.ps1
+a69ca0f6634c5e31993b3bdee4011615d644d548954f2c4574cc8031f4a97605  fixtures/win-cpu-shell/README.md
+60a1cab39a8926dfd29106e103abc2735cc5ddebde26053c3c92a143ca8e9241  fixtures/win-cpu-shell/native_smoke.c
+e812995fb6425c9be3bd8aadfcce171cefc62f4c4ba674b3c8beb4bfdd11ecc3  fixtures/cpu-raster-win/native_text_smoke.c
+4d07f63cab8a5593cba6031b474f97ee16643ddde62e3735946967ee096b2276  patches/blood-v0.0.22-win-cpu-tracer.patch
+ff9a84a594d8d24da8965233a6bd03825d3476f783ca1177f5bc390e8fffbd2f  patches/blood-v0.0.22-win-cpu-tracer.before.sha256
+1e4eaaf97350ab255a72a23325cb55f0fde89b24bdd37e7fdb08d5d98da52d14  patches/blood-v0.0.22-win-cpu-tracer.after.sha256
+0f11f8ba7bed21494c665e771a7d48e15a2351b4b9f365040b6d1d8e6d3fbbeb  evidence/win-cpu-scratch-retirement/receipt.json
