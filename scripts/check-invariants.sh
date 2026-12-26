@@ -21,33 +21,38 @@ if ! grep -qE '^pub fn native_composite_supported\(\) -> bool \{ false \}$' engi
 fi
 echo "OK: native_composite_supported() == false"
 
-echo "[3/7] Verifying evidence/rc-21-matrix/manifest.sha256..."
-if [[ -f evidence/rc-21-matrix/manifest.sha256 ]]; then
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c evidence/rc-21-matrix/manifest.sha256 >/dev/null
-  else
-    shasum -a 256 -c evidence/rc-21-matrix/manifest.sha256 >/dev/null
-  fi
-  echo "OK: evidence/rc-21-matrix/manifest.sha256 verified"
-else
-  fail "evidence/rc-21-matrix/manifest.sha256 missing"
-fi
+echo "[3/7] Verifying immutable historical RC-21 manifest..."
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_rc21_manifest.py
 
 echo "[4/7] Checking evidence/**/*.sha256 hygiene (no AppleDouble ._* entries, LF line endings)..."
 if grep -rnE '( |\/)\._' evidence/ --include='*.sha256'; then
   fail "AppleDouble (._*) entry found in evidence/**/*.sha256"
 fi
-python3 - <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import glob, sys
+from pathlib import Path
+sys.path.insert(0, "scripts")
+from check_rc21_manifest import RAW_MANIFEST, verify_raw_crlf
+
+# Preserve this single byte-exact Windows evidence artifact and verify every
+# listed raw file instead of normalizing its original CRLF receipt.
+try:
+    verify_raw_crlf(Path("."))
+except (ValueError, OSError) as exc:
+    print(f"FAIL: {exc}", file=sys.stderr)
+    sys.exit(1)
+
 crlf = []
 for path in sorted(glob.glob("evidence/**/*.sha256", recursive=True)):
+    if path == RAW_MANIFEST:
+        continue
     with open(path, "rb") as f:
         if b"\r\n" in f.read():
             crlf.append(path)
 if crlf:
     print("FAIL: CRLF line endings in sha256 manifests:", crlf, file=sys.stderr)
     sys.exit(1)
-print("OK: all evidence/**/*.sha256 manifests use LF and contain zero ._* entries")
+print("OK: evidence manifests use LF (one verified archival CRLF exception) and contain zero ._* entries")
 PY
 
 echo "[5/7] Checking for hardcoded personal user-home paths..."
