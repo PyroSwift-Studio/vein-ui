@@ -36,7 +36,7 @@ static inline void receipt_submitted(Receipt *r,bool ok) {
     if(r->submission_recorded)return;
     r->submission_recorded=true;
     r->submitted=ok;
-    if(!ok)r->status=DROPPED;
+    if(!ok&&r->status==PENDING)r->status=DROPPED;
 }
 static inline void receipt_invalidate(Receipt *r) {
     r->invalidated=true;

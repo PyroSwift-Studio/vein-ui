@@ -56,6 +56,12 @@ int main(void) {
     r=ready(k);receipt_timeout(&r);receipt_submitted(&r,false);
     assert(r.status==UNKNOWN&&r.submitted);
     r=ready(k);receipt_invalidate(&r);assert(receipt_discarded(&r,k,9)&&r.status==DROPPED);
+    r=receipt_begin(k,9,CLK,CLK,1000000000ull);receipt_timeout(&r);
+    receipt_submitted(&r,false);assert(r.status==UNKNOWN&&!r.submitted);
+    r=receipt_begin(k,0,CLK,CLK,1000000000ull);receipt_submitted(&r,false);
+    assert(r.status==UNKNOWN&&!r.submitted);
+    r=receipt_begin(k,9,CLK+1,CLK,1000000000ull);receipt_submitted(&r,false);
+    assert(r.status==UNKNOWN&&!r.submitted);
     puts("RECEIPT_REDUCER_OK");
     return 0;
 }
