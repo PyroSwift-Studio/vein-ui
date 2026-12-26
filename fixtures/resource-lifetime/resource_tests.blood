@@ -481,3 +481,24 @@ test "lease exact ACK preserves legacy binding order and refuses a different gen
     assert leases.peek_reclaimable()==.Some(b) && leases.reclaim_exact(b)
     assert !leases.reclaim_exact(b) && leases.peek_reclaimable() is .None
 }
+
+test "strict native NotExecuted only cancels exact Reserved flight" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(1u64,1u64,1u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
+    let stamp=ui.authority.Stamp {window:7u64,rev:1u64}
+    let .Ok(f)=pool.reserve_gpu_frame(stamp,1u64,[]) else {assert false;return}
+    assert pool.observe_gpu_retirement(f,92u64,.NotExecuted) is .None
+    assert pool.stats().in_flight_count==1u64
+    assert pool.observe_gpu_retirement(f,91u64,.NotExecuted)==.Some(.NotExecuted)
+    assert pool.observe_gpu_retirement(f,91u64,.NotExecuted) is .None
+    assert pool.reserve_gpu_frame(stamp,1u64,[]) is .Err(.StaleHandle)
+    let .Ok(g)=pool.reserve_gpu_frame(stamp,2u64,[]) else {assert false;return}
+    assert pool.gpu_fence_enqueued(g,91u64,5u64)
+    assert pool.observe_gpu_retirement(g,91u64,.NotExecuted) is .None
+    assert pool.observe_gpu_retirement(g,91u64,.FenceCompleted{value:5u64})==.Some(.Retired)
+    let .Ok(h)=pool.reserve_gpu_frame(stamp,3u64,[]) else {assert false;return}
+    assert pool.gpu_mark_unfenced(h,91u64)
+    assert pool.observe_gpu_retirement(h,91u64,.NotExecuted) is .None
+    assert pool.observe_gpu_retirement(h,91u64,.DeviceRemoved)==.Some(.Removed)
+    assert pool.stats().in_flight_count==0u64 && pool.stats().dropped_flights==2u64
+}

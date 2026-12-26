@@ -560,3 +560,47 @@ ack, and exact logical allocation/flight pre-admission plus separate
 retirement observation before enabling desktop. No native SDK compile or
 execution occurred for this child. Actual interactive/physical/long
 qualification remains a separate gate.
+
+## One no-image diagnostic frame admission
+
+This child advances the actual strict shell renderer, not the stock Blood
+window, display, or input route. A caller first reserves one sticky native
+mailbox record (owner/device, host, layer, window/stamp, native-issued serial).
+Only after the corresponding logical reservation succeeds may the trusted
+adapter arm that exact key. A C-only test entry submits a quad/clear-only
+offscreen packet to the existing D3D12 renderer, with no images. The legacy
+unkeyed renderer cannot submit a strict shell frame. Native state becomes
+Executed immediately before the actual ExecuteCommandLists; early returns
+before that point yield NotExecuted, never a display receipt. After Execute,
+only actual successful Signal (including rescue), exact fence completion, or
+real device removal supplies evidence. Unfenced cannot retire on a later
+apparent completion. Poll is nonconsuming; terminal ACK must match the whole
+key, state, and fence, and cannot be repeated. An outstanding slot refuses
+another reservation and private shell close, even after GPU retirement until
+the exact logical consumer acknowledges. Strict shell image/external uploads
+are unsupported, while earlier headless diagnostic and ordinary host paths
+are unchanged. No framebuffer presentation or input promotion occurs here.
+
+The portable NativeResourcePool accepts exact trusted NotExecuted evidence
+only for a Reserved flight. Pending or Unfenced refuse it. It does not infer
+a cancellation from Dropped, Unknown, a zero duration, or a display receipt.
+The precise next step is a separate linear Blood bridge: reserve native
+serial after preparing the Tree stamp but before Window.flush, reserve the
+logical flight, arm with the exact key, submit one explicitly keyed packet,
+then poll/settle/ACK in order. The current Window.flush ABI is unkeyed, and
+the strict shell constructor is a private C fixture, so this child does not
+claim end-to-end Blood/native admission. No generic WinResourceBridge
+change yet: its existing step_and_present_with flushes before reserving
+leases and its poll path uses display outcomes as completion. The strict
+bridge must not route through it. Image allocation pre-admission and exact
+packet incarnation coverage follow separately.
+
+Source-only private fixture retirement_native_frame_test.c covers cancellation,
+stale peer key, close gating and exact actual clear-only retirement, to be
+compiled and run only in a separately approved hidden owned window. No SDK
+compile or native run occurred for this child. Portable exact C mailbox test
+passed (SHA-256 167821febfa6abc578eb140a1407821972d31313df7b79d9c38f30a3ebc316df);
+existing six owner checks remained green. The individually selected Blood
+NotExecuted test passed 1/1 (SHA-256
+5a936ed1cb1c3225467947d2fd901078a0089449ce6264eddfd80c35dc3f0ec6).
+All six witness and six input-authority post hashes and pre hashes verified.
