@@ -14,7 +14,7 @@ Honesty guarantees:
   - Reports raw p50/p95/p99/max/jank and every passed/failed trial.
   - Reports both sequential synchronous #27 ping-pong and pipelined 60Hz Metal intervals.
   - Separates CPU physical/RSS, Blood heap, and GPU/Metal UMA memory.
-  - Explicitly marks #20 PARTIAL unless --soak-seconds >= 7200, and marks
+  - Requires continuous native/host receipt evidence for full 7200s, and marks
     Windows D3D12 (#3) and Linux Vulkan (#4) BLOCKED.
 """
 
@@ -25,6 +25,8 @@ import ctypes
 import json
 import os
 import re
+import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -43,6 +45,16 @@ CEILINGS = {
     "max_rss_mib": 512.0,
     "full_soak_seconds": 7200,
 }
+
+
+# The native stress loop emits one receipt for each <=20-frame active batch,
+# followed by a short idle settle. Five seconds is a conservative continuity
+# witness bound (not a changed frame-latency ceiling).
+SOAK_MAX_GAP_S = 5
+SOAK_MAX_GAP_NS = SOAK_MAX_GAP_S * 1_000_000_000
+PHASE_TIMEOUT_S = 120
+READY_TIMEOUT_S = 30
+MAX_CAPTURE_BYTES = 64 * 1024 * 1024
 
 
 class MachTimebaseInfo(ctypes.Structure):
@@ -90,8 +102,13 @@ def _parse_size_to_bytes(val_str: str, unit: str) -> int:
     return int(v)
 
 
-def sample_footprint(pid: int) -> dict[str, Any] | None:
-    res = subprocess.run(["footprint", str(pid)], capture_output=True, text=True, timeout=10)
+def sample_footprint(pid: int, timeout_s: float = 1.0) -> dict[str, Any] | None:
+    # Optional UMA detail must not block receipt/diagnostic drainage or extend a
+    # phase's deadline. The child remains unreaped while it is sampled.
+    try:
+        res = subprocess.run(["footprint", str(pid)], capture_output=True, text=True, timeout=timeout_s)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
     if res.returncode != 0:
         return None
     out = res.stdout
@@ -138,39 +155,115 @@ def parse_kv(line: str) -> dict[str, str]:
     return out
 
 
+def unique_kv(line: str) -> dict[str, str] | None:
+    """Reject malformed or duplicate receipt keys instead of taking the last."""
+    out: dict[str, str] = {}
+    for token in line.split()[1:]:
+        key, sep, value = token.partition("=")
+        if not sep or not key or not value or key in out:
+            return None
+        out[key] = value
+    return out
+
+
 def verify_soak_receipt(result: dict[str, Any], requested_seconds: int) -> tuple[bool, int]:
-    """Require the native measured interval and retain it even after a failure."""
+    """Require continuous, correlated native/host evidence, even on a long run."""
     lines = result["lines"]
-    summaries = [parse_kv(line) for line in lines if line.startswith("SOAK_SUMMARY ")]
+    summaries = [i for i, line in enumerate(lines) if line.startswith("SOAK_SUMMARY ")]
     if len(summaries) != 1:
         return False, 0
-    summary = summaries[0]
+    summary_index = summaries[0]
+    summary = unique_kv(lines[summary_index])
     try:
+        if summary is None:
+            return False, 0
         elapsed_ns = int(summary["elapsed_ns"])
         if elapsed_ns < 0:
             return False, 0
     except (KeyError, ValueError):
         return False, 0
-    ready = [parse_kv(line) for line in lines if line.startswith("SOAK_READY ")]
-    if len(ready) != 1 or lines.count("SOAK_OK") != 1:
+    ready = [i for i, line in enumerate(lines) if line.startswith("SOAK_READY ")]
+    ticks = [i for i, line in enumerate(lines) if line.startswith("SOAK_TICK ")]
+    if len(ready) != 1 or not ticks or lines.count("SOAK_OK") != 1 or "SOAK_FAIL" in lines:
         return False, elapsed_ns
-    if next(i for i, line in enumerate(lines) if line.startswith("SOAK_READY ")) >= next(i for i, line in enumerate(lines) if line.startswith("SOAK_SUMMARY ")):
+    ready_index = ready[0]
+    if not ready_index < ticks[0] <= ticks[-1] < summary_index < len(lines) - 1:
+        return False, elapsed_ns
+    marker_indices = [ready_index, *ticks, summary_index]
+    # The parent records monotonic arrival for every indexed native marker.
+    # A delayed log dump or a forged sparse elapsed counter is not a soak.
+    markers = result.get("soak_markers", [])
+    if not isinstance(markers, list) or len(markers) != len(marker_indices):
         return False, elapsed_ns
     try:
+        ready_fields = unique_kv(lines[ready_index])
+        if ready_fields is None:
+            return False, elapsed_ns
+        observed = [m["observed_ns"] for m in markers]
+        if [m["line_index"] for m in markers] != marker_indices:
+            return False, elapsed_ns
+        if any(type(t) is not int or not 0 <= t <= result["wall_ns"] for t in observed):
+            return False, elapsed_ns
+        if any(not 0 <= b - a <= SOAK_MAX_GAP_NS for a, b in zip(observed, observed[1:])):
+            return False, elapsed_ns
+        previous_elapsed = 0
+        previous_frames = 0
+        for index, line_index in enumerate(ticks):
+            tick = unique_kv(lines[line_index])
+            if tick is None:
+                return False, elapsed_ns
+            elapsed_s = int(tick["elapsed_s"])
+            frames = int(tick["frames"])
+            if (
+                int(tick["tick"]) != index
+                or not 0 <= elapsed_s - previous_elapsed <= SOAK_MAX_GAP_S
+                or not 0 < frames - previous_frames <= 20
+                or (index < len(ticks) - 1 and frames - previous_frames != 20)
+                or elapsed_s * 1_000_000_000 > elapsed_ns
+                or abs(observed[index + 1] - observed[0] - elapsed_s * 1_000_000_000) > SOAK_MAX_GAP_NS
+            ):
+                return False, elapsed_ns
+            previous_elapsed, previous_frames = elapsed_s, frames
         complete = (
             requested_seconds > 0
             and result["exit_code"] == 0
+            and not result.get("failure_reason")
+            and not result.get("timed_out")
+            and result.get("cleanup_verified") is True
             and lines[-1] == "SOAK_OK"
-            and int(ready[0]["target_seconds"]) == requested_seconds
+            and int(ready_fields["target_seconds"]) == requested_seconds
             and elapsed_ns >= requested_seconds * 1_000_000_000
             and result["wall_ns"] >= elapsed_ns
-            and int(summary["frames"]) > 0
+            and abs(observed[-1] - observed[0] - elapsed_ns) <= SOAK_MAX_GAP_NS
+            and 0 <= elapsed_ns - previous_elapsed * 1_000_000_000 <= SOAK_MAX_GAP_NS
+            and int(summary["frames"]) == previous_frames
             and int(summary["leaked_leases"]) == 0
             and int(summary["leaked_gpu"]) == 0
         )
         return complete, elapsed_ns
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return False, elapsed_ns
+
+
+def complete_cycle_sample(result: dict[str, Any] | None) -> bool:
+    """A deliberately skipped or incomplete mandatory window cycle run is not green."""
+    if result is None or result["exit_code"] != 0 or result.get("failure_reason") or result.get("timed_out") or result.get("cleanup_verified") is not True:
+        return False
+    lines = result["lines"]
+    summaries = [unique_kv(line) for line in lines if line.startswith("CYCLES_SUMMARY ")]
+    if len(summaries) != 1 or summaries[0] is None or lines.count("CYCLES_100_OK") != 1 or lines[-1] != "CYCLES_100_OK":
+        return False
+    try:
+        totals = summaries[0]
+        return (
+            int(totals["target"]) == CEILINGS["window_cycles"]
+            and int(totals["completed"]) == CEILINGS["window_cycles"]
+            and int(totals["failed"]) == 0
+            and int(totals["leaked_leases"]) == 0
+            and int(totals["leaked_gpu"]) == 0
+        )
+    except (KeyError, ValueError):
+        return False
 
 
 def complete_frame_sample(summary: dict[str, str], expected_frames: int) -> bool:
@@ -190,93 +283,229 @@ def run_phase_with_probe(
     env_overrides: dict[str, str],
     ready_prefix: str | None = None,
     sample_footprint_after_s: float | None = None,
+    timeout_s: float = PHASE_TIMEOUT_S,
+    ready_timeout_s: float = READY_TIMEOUT_S,
+    progress_timeout_s: float | None = None,
+    max_capture_bytes: int = MAX_CAPTURE_BYTES,
 ) -> dict[str, Any]:
+    """Drain both streams without blocking, with bounded fixture-owned teardown."""
     env = os.environ.copy()
     env.update(env_overrides)
     t_wall0 = time.monotonic_ns()
+    deadline_ns = t_wall0 + int(timeout_s * 1e9)
+    ready_deadline_ns = t_wall0 + int(ready_timeout_s * 1e9)
     proc = subprocess.Popen(
-        [exe],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=1,
-        env=env,
+        [exe], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        bufsize=0, env=env, start_new_session=True,
     )
-    assert proc.stdout is not None
+    assert proc.stdout is not None and proc.stderr is not None
     lines: list[str] = []
+    stderr_chunks: list[bytes] = []
+    stdout_buffer = bytearray()
+    soak_markers: list[dict[str, int]] = []
+    captured_bytes = 0
+    next_cpu_probe_ns = t_wall0
+    next_soak_tick = 0
+    previous_soak_frames = 0
+    previous_soak_elapsed = 0
     ri_ready: dict[str, int] | None = None
     t_ready: int | None = None
     ri_last: dict[str, int] | None = None
     t_last: int | None = None
     fp_sample: dict[str, Any] | None = None
-
-    import selectors
+    fp_taken = False
+    ready_seen_ns: int | None = None
+    last_progress_ns: int | None = None
+    soak_summary_seen = False
+    failure_reason: str | None = None
+    shutdown_deadline_ns: int | None = None
+    kill_sent = False
+    signal_errors: list[int] = []
+    status: int | None = None
+    rusage = None
 
     sel = selectors.DefaultSelector()
-    sel.register(proc.stdout, selectors.EVENT_READ)
-    fp_taken = False
-    eof = False
+    for pipe, name in ((proc.stdout, "stdout"), (proc.stderr, "stderr")):
+        os.set_blocking(pipe.fileno(), False)
+        sel.register(pipe, selectors.EVENT_READ, name)
 
-    while not eof:
-        events = sel.select(timeout=0.15)
-        now_ns = time.monotonic_ns()
-        if ready_prefix is None or ri_ready is not None:
-            ri_cur = read_proc_rusage(proc.pid)
-            if ri_cur is not None:
-                ri_last = ri_cur
-                t_last = now_ns
-                if ri_ready is None:
-                    ri_ready = ri_cur
-                    t_ready = now_ns
-        if (
-            not fp_taken
-            and sample_footprint_after_s is not None
-            and (t_ready is not None)
-            and (now_ns - t_ready) >= int(sample_footprint_after_s * 1e9)
-        ):
-            fp_sample = sample_footprint(proc.pid)
-            fp_taken = True
+    def signal_fixture(sig: int) -> None:
+        # The process started its own session; only its disposable process group
+        # can receive this signal. Keep the initial child unreaped until drainage
+        # ends so the group identity cannot be reused.
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError as err:
+            # The sandbox may reject signaling an already-dead process group.
+            # Keep the receipt; reap/verify the specific child independently.
+            signal_errors.append(err.errno or 0)
 
+    def note_line(raw: bytes, observed_ns: int) -> None:
+        nonlocal ri_ready, t_ready, ri_last, t_last, ready_seen_ns, last_progress_ns, soak_summary_seen
+        nonlocal next_soak_tick, previous_soak_frames, previous_soak_elapsed, failure_reason
+        line = raw.decode("utf-8", errors="replace").rstrip("\r")
+        index = len(lines)
+        lines.append(line)
+        if line.startswith(("SOAK_READY ", "SOAK_TICK ", "SOAK_SUMMARY ")):
+            soak_markers.append({"line_index": index, "observed_ns": observed_ns - t_wall0})
+        if ready_prefix and line.startswith(ready_prefix) and ready_seen_ns is None:
+            ready_seen_ns = observed_ns
+            last_progress_ns = observed_ns
+            ri_ready = read_proc_rusage(proc.pid)
+            t_ready = observed_ns if ri_ready is not None else None
+            ri_last = ri_ready
+            t_last = t_ready
+        if line.startswith("SOAK_TICK ") and progress_timeout_s is not None:
+            tick = unique_kv(line)
+            try:
+                if tick is None or ready_seen_ns is None or soak_summary_seen:
+                    raise ValueError("invalid tick order")
+                frames, elapsed_s = int(tick["frames"]), int(tick["elapsed_s"])
+                delta = frames - previous_soak_frames
+                if (int(tick["tick"]) != next_soak_tick or not 0 <= delta <= 20
+                    or not 0 <= elapsed_s - previous_soak_elapsed <= SOAK_MAX_GAP_S):
+                    raise ValueError("nonprogress tick")
+                next_soak_tick += 1
+                previous_soak_frames, previous_soak_elapsed = frames, elapsed_s
+                # Native may emit a partial/zero final batch when it fails.
+                # Retain that summary; only complete active batches refresh
+                # the watchdog, never a repeated stream of sparse receipts.
+                if delta == 20:
+                    last_progress_ns = observed_ns
+            except (KeyError, ValueError):
+                failure_reason = failure_reason or "invalid_soak_progress"
+        if line.startswith("SOAK_SUMMARY "):
+            soak_summary_seen = True
+
+    def read_events(events: list[Any]) -> None:
+        nonlocal captured_bytes, failure_reason
         for key, _ in events:
-            line = key.fileobj.readline()
-            if not line:
-                eof = True
-                break
-            line_s = line.rstrip("\n")
-            lines.append(line_s)
-            if ready_prefix and line_s.startswith(ready_prefix) and ri_ready is None:
-                ri_ready = read_proc_rusage(proc.pid)
-                t_ready = time.monotonic_ns()
-                ri_last = ri_ready
-                t_last = t_ready
+            try:
+                data = os.read(key.fd, 65536)
+            except BlockingIOError:
+                continue
+            observed_ns = time.monotonic_ns()
+            if not data:
+                sel.unregister(key.fileobj)
+                if key.data == "stdout" and stdout_buffer:
+                    note_line(bytes(stdout_buffer), observed_ns)
+                    stdout_buffer.clear()
+                key.fileobj.close()
+                continue
+            room = max(0, max_capture_bytes - captured_bytes)
+            if len(data) > room:
+                failure_reason = failure_reason or "capture_limit"
+                data = data[:room]
+            captured_bytes += len(data)
+            if key.data == "stderr":
+                stderr_chunks.append(data)
+            else:
+                chunks = data.split(b"\n")
+                stdout_buffer.extend(chunks[0])
+                if len(chunks) > 1:
+                    note_line(bytes(stdout_buffer), observed_ns)
+                    stdout_buffer[:] = chunks[-1]
+                    for raw in chunks[1:-1]:
+                        note_line(raw, observed_ns)
 
-    sel.close()
-    err_out = proc.stderr.read() if proc.stderr else ""
-    _, status, rusage = os.wait4(proc.pid, 0)
-    exit_code = os.waitstatus_to_exitcode(status)
+    try:
+        while True:
+            now_ns = time.monotonic_ns()
+            if failure_reason is None:
+                if now_ns >= deadline_ns:
+                    failure_reason = "phase_timeout"
+                elif ready_prefix and ready_seen_ns is None and now_ns >= ready_deadline_ns:
+                    failure_reason = "ready_timeout"
+                elif progress_timeout_s is not None and last_progress_ns is not None and not soak_summary_seen and now_ns - last_progress_ns > int(progress_timeout_s * 1e9):
+                    failure_reason = "progress_timeout"
+            if failure_reason is not None:
+                if shutdown_deadline_ns is None:
+                    signal_fixture(signal.SIGTERM)
+                    shutdown_deadline_ns = now_ns + 1_000_000_000
+                elif now_ns >= shutdown_deadline_ns:
+                    if not kill_sent:
+                        signal_fixture(signal.SIGKILL)
+                        kill_sent = True
+                        shutdown_deadline_ns = now_ns + 2_000_000_000
+                    else:
+                        # A stuck process is still a failed gate, never an
+                        # unbounded blocking wait. Explicitly report cleanup.
+                        break
+
+            # Wait only after both pipes close; descendants cannot hold a pipe
+            # open forever past the phase deadline. wait4 is non-blocking here.
+            if not sel.get_map():
+                waited, child_status, child_rusage = os.wait4(proc.pid, os.WNOHANG)
+                if waited == proc.pid:
+                    status, rusage = child_status, child_rusage
+                    break
+                time.sleep(0.01)
+            else:
+                # Tight deadlines also bound the no-output/partial-line case.
+                read_events(sel.select(timeout=0.05))
+            now_ns = time.monotonic_ns()
+            if failure_reason is None:
+                if (ready_prefix is None or ready_seen_ns is not None) and now_ns >= next_cpu_probe_ns:
+                    next_cpu_probe_ns = now_ns + 150_000_000
+                    ri_cur = read_proc_rusage(proc.pid)
+                    if ri_cur is not None:
+                        ri_last, t_last = ri_cur, now_ns
+                        if ri_ready is None:
+                            ri_ready, t_ready = ri_cur, now_ns
+                if (not fp_taken and sample_footprint_after_s is not None and t_ready is not None
+                    and now_ns - t_ready >= int(sample_footprint_after_s * 1e9)):
+                    remaining = (deadline_ns - now_ns) / 1e9
+                    fp_taken = True
+                    if remaining > 0.05:
+                        fp_sample = sample_footprint(proc.pid, min(1.0, remaining))
+    except OSError as err:
+        failure_reason = failure_reason or f"runner_oserror:{err.errno}"
+    finally:
+        streams_drained = not sel.get_map()
+        if status is None:
+            signal_fixture(signal.SIGKILL)
+            for pipe in (proc.stdout, proc.stderr):
+                if not pipe.closed:
+                    pipe.close()
+            # Reap a killed child when possible, but do not block a stuck kernel
+            # operation past this bounded cleanup interval.
+            cleanup_deadline = time.monotonic() + 2.0
+            while time.monotonic() < cleanup_deadline:
+                waited, child_status, child_rusage = os.wait4(proc.pid, os.WNOHANG)
+                if waited == proc.pid:
+                    status, rusage = child_status, child_rusage
+                    break
+                time.sleep(0.01)
+        sel.close()
+    native_exit_code = os.waitstatus_to_exitcode(status) if status is not None else None
+    proc.returncode = native_exit_code
+    cleanup_verified = status is not None and streams_drained
+    if not cleanup_verified:
+        failure_reason = failure_reason or "cleanup_failed"
+    if ready_prefix and ready_seen_ns is None:
+        failure_reason = failure_reason or "missing_ready"
+    timed_out = failure_reason in {"phase_timeout", "ready_timeout", "progress_timeout"}
+    exit_code = (124 if timed_out else 125) if failure_reason else native_exit_code
     wall_ns = time.monotonic_ns() - t_wall0
-
     cpu_window_pct = None
-    if ri_ready and ri_last and t_ready and t_last and t_last > t_ready:
+    if ri_ready and ri_last and t_ready is not None and t_last is not None and t_last > t_ready:
         du = ri_last["user_ns"] - ri_ready["user_ns"]
         ds = ri_last["sys_ns"] - ri_ready["sys_ns"]
         cpu_window_pct = ((du + ds) / float(t_last - t_ready)) * 100.0
-
-    total_cpu_ns = int((rusage.ru_utime + rusage.ru_stime) * 1e9)
+    total_cpu_ns = int((rusage.ru_utime + rusage.ru_stime) * 1e9) if rusage is not None else 0
     total_cpu_pct = (total_cpu_ns / float(wall_ns)) * 100.0 if wall_ns > 0 else 0.0
-    maxrss_bytes = int(rusage.ru_maxrss)  # macOS ru_maxrss is in bytes
-
+    maxrss_bytes = int(rusage.ru_maxrss) if rusage is not None else 0
     return {
-        "exit_code": exit_code,
-        "lines": lines,
-        "stderr": err_out,
-        "wall_ns": wall_ns,
-        "total_cpu_ns": total_cpu_ns,
-        "total_cpu_pct": total_cpu_pct,
-        "window_cpu_pct": cpu_window_pct,
-        "ru_maxrss_bytes": maxrss_bytes,
-        "rusage_last": ri_last,
-        "footprint": fp_sample,
+        "exit_code": exit_code, "native_exit_code": native_exit_code,
+        "failure_reason": failure_reason, "timed_out": timed_out,
+        "cleanup_verified": cleanup_verified, "signal_errors": signal_errors,
+        "lines": lines, "stderr": b"".join(stderr_chunks).decode("utf-8", errors="replace"),
+        "soak_markers": soak_markers, "wall_ns": wall_ns,
+        "total_cpu_ns": total_cpu_ns, "total_cpu_pct": total_cpu_pct,
+        "window_cpu_pct": cpu_window_pct, "ru_maxrss_bytes": maxrss_bytes,
+        "rusage_last": ri_last, "footprint": fp_sample,
     }
 
 
@@ -290,8 +519,8 @@ def main() -> int:
     ap.add_argument("--json-out", type=str, default=None, help="Optional JSON report path")
     args = ap.parse_args()
 
-    if args.soak_seconds <= 0:
-        ap.error("--soak-seconds must be positive")
+    if min(args.soak_seconds, args.idle_seconds, args.live_seconds) <= 0:
+        ap.error("soak, idle and live durations must be positive")
 
     exe = str(Path(args.binary).resolve())
     if not Path(exe).exists():
@@ -318,6 +547,8 @@ def main() -> int:
     bench_res = run_phase_with_probe(exe, {"VEIN_GATE_MODE": "bench"}, sample_footprint_after_s=1.0)
     for ln in bench_res["lines"]:
         print(ln)
+    if bench_res["failure_reason"]:
+        print(f"PHASE_FAILED reason={bench_res['failure_reason']} cleanup={bench_res['cleanup_verified']}", file=sys.stderr)
     if bench_res["stderr"]:
         print(bench_res["stderr"], file=sys.stderr)
     if bench_res["exit_code"] != 0:
@@ -333,6 +564,12 @@ def main() -> int:
 
     report["phases"]["bench"] = {
         "exit_code": bench_res["exit_code"],
+        "native_exit_code": bench_res["native_exit_code"],
+        "failure_reason": bench_res["failure_reason"],
+        "timed_out": bench_res["timed_out"],
+        "cleanup_verified": bench_res["cleanup_verified"],
+        "signal_errors": bench_res["signal_errors"],
+        "stderr": bench_res["stderr"],
         "cold_trials": cold_trials,
         "cold_summary": cold_sum,
         "input_trials": input_trials,
@@ -352,9 +589,12 @@ def main() -> int:
         {"VEIN_GATE_MODE": "idle", "VEIN_GATE_IDLE_SECONDS": str(args.idle_seconds)},
         ready_prefix="IDLE_READY",
         sample_footprint_after_s=max(0.5, args.idle_seconds * 0.5),
+        timeout_s=args.idle_seconds + READY_TIMEOUT_S + 10,
     )
     for ln in idle_res["lines"]:
         print(ln)
+    if idle_res["failure_reason"]:
+        print(f"PHASE_FAILED reason={idle_res['failure_reason']} cleanup={idle_res['cleanup_verified']}", file=sys.stderr)
     if idle_res["exit_code"] != 0:
         all_passed = False
     idle_done = next((parse_kv(l) for l in idle_res["lines"] if l.startswith("IDLE_DONE ")), {})
@@ -362,6 +602,12 @@ def main() -> int:
     print(f"IDLE_CPU_TELEMETRY idle_single_core_pct={idle_cpu:.3f}% ceiling={CEILINGS['idle_cpu_pct']}% footprint={idle_res['footprint']}")
     report["phases"]["idle"] = {
         "exit_code": idle_res["exit_code"],
+        "native_exit_code": idle_res["native_exit_code"],
+        "failure_reason": idle_res["failure_reason"],
+        "timed_out": idle_res["timed_out"],
+        "cleanup_verified": idle_res["cleanup_verified"],
+        "signal_errors": idle_res["signal_errors"],
+        "stderr": idle_res["stderr"],
         "idle_done": idle_done,
         "idle_cpu_pct": idle_cpu,
         "ru_maxrss_bytes": idle_res["ru_maxrss_bytes"],
@@ -376,9 +622,12 @@ def main() -> int:
         {"VEIN_GATE_MODE": "live", "VEIN_GATE_LIVE_SECONDS": str(args.live_seconds)},
         ready_prefix="LIVE_READY",
         sample_footprint_after_s=max(0.5, args.live_seconds * 0.5),
+        timeout_s=args.live_seconds + READY_TIMEOUT_S + 10,
     )
     for ln in live_res["lines"]:
         print(ln)
+    if live_res["failure_reason"]:
+        print(f"PHASE_FAILED reason={live_res['failure_reason']} cleanup={live_res['cleanup_verified']}", file=sys.stderr)
     if live_res["exit_code"] != 0:
         all_passed = False
     live_done = next((parse_kv(l) for l in live_res["lines"] if l.startswith("LIVE_DONE ")), {})
@@ -386,6 +635,12 @@ def main() -> int:
     print(f"LIVE_CPU_TELEMETRY live_single_core_pct={live_cpu:.3f}% ceiling={CEILINGS['live_cpu_pct']}% footprint={live_res['footprint']}")
     report["phases"]["live"] = {
         "exit_code": live_res["exit_code"],
+        "native_exit_code": live_res["native_exit_code"],
+        "failure_reason": live_res["failure_reason"],
+        "timed_out": live_res["timed_out"],
+        "cleanup_verified": live_res["cleanup_verified"],
+        "signal_errors": live_res["signal_errors"],
+        "stderr": live_res["stderr"],
         "live_done": live_done,
         "live_cpu_pct": live_cpu,
         "ru_maxrss_bytes": live_res["ru_maxrss_bytes"],
@@ -395,21 +650,32 @@ def main() -> int:
 
     # 4. 100 Real NSWindow Open/Close Cycles
     cycles_sum: dict[str, str] = {}
+    cyc_res = None
     if not args.skip_cycles:
         print("\n=== [4/5] 100 Real NSWindow Open/Present/Close Cycles ===")
         cyc_res = run_phase_with_probe(exe, {"VEIN_GATE_MODE": "cycles"}, sample_footprint_after_s=3.0)
         for ln in cyc_res["lines"]:
             print(ln)
+        if cyc_res["failure_reason"]:
+            print(f"PHASE_FAILED reason={cyc_res['failure_reason']} cleanup={cyc_res['cleanup_verified']}", file=sys.stderr)
         if cyc_res["exit_code"] != 0:
             all_passed = False
         cycles_sum = next((parse_kv(l) for l in cyc_res["lines"] if l.startswith("CYCLES_SUMMARY ")), {})
         report["phases"]["cycles"] = {
             "exit_code": cyc_res["exit_code"],
+            "native_exit_code": cyc_res["native_exit_code"],
+            "failure_reason": cyc_res["failure_reason"],
+            "timed_out": cyc_res["timed_out"],
+            "cleanup_verified": cyc_res["cleanup_verified"],
+            "signal_errors": cyc_res["signal_errors"],
+            "stderr": cyc_res["stderr"],
             "samples": [parse_kv(l) for l in cyc_res["lines"] if l.startswith("CYCLE_SAMPLE ")],
             "summary": cycles_sum,
             "ru_maxrss_bytes": cyc_res["ru_maxrss_bytes"],
             "footprint": cyc_res["footprint"],
         }
+    else:
+        report["phases"]["cycles"] = {"status": "SKIPPED", "exit_code": None}
 
     # 5. Wall-Clock Soak Phase
     print(f"\n=== [5/5] Wall-Clock Soak Phase ({args.soak_seconds}s; full 2h = 7200s) ===")
@@ -418,9 +684,13 @@ def main() -> int:
         {"VEIN_GATE_MODE": "soak", "VEIN_GATE_SOAK_SECONDS": str(args.soak_seconds)},
         ready_prefix="SOAK_READY",
         sample_footprint_after_s=max(1.0, min(5.0, args.soak_seconds * 0.5)),
+        timeout_s=args.soak_seconds + READY_TIMEOUT_S + 10,
+        progress_timeout_s=SOAK_MAX_GAP_S,
     )
     for ln in soak_res["lines"]:
         print(ln)
+    if soak_res["failure_reason"]:
+        print(f"PHASE_FAILED reason={soak_res['failure_reason']} cleanup={soak_res['cleanup_verified']}", file=sys.stderr)
     if soak_res["exit_code"] != 0:
         all_passed = False
     soak_ok, observed_soak_ns = verify_soak_receipt(soak_res, args.soak_seconds)
@@ -436,9 +706,16 @@ def main() -> int:
     soak_sum = next((parse_kv(l) for l in soak_res["lines"] if l.startswith("SOAK_SUMMARY ")), {})
     report["phases"]["soak"] = {
         "exit_code": soak_res["exit_code"],
+        "native_exit_code": soak_res["native_exit_code"],
+        "failure_reason": soak_res["failure_reason"],
+        "timed_out": soak_res["timed_out"],
+        "cleanup_verified": soak_res["cleanup_verified"],
+        "signal_errors": soak_res["signal_errors"],
+        "stderr": soak_res["stderr"],
         "observed_elapsed_ns": observed_soak_ns,
         "process_wall_ns": soak_res["wall_ns"],
         "receipt_verified": soak_ok,
+        "soak_markers": soak_res["soak_markers"],
         "ticks": soak_ticks,
         "summary": soak_sum,
         "ru_maxrss_bytes": soak_res["ru_maxrss_bytes"],
@@ -472,7 +749,7 @@ def main() -> int:
         "sync_pingpong_60hz_target_pass": 0 < sync_p95_ms <= CEILINGS["frame_interval_p95_ms"] and sync_burst.get("frames") == "60" and sync_burst.get("failed") == "0",
         "pipelined_frame_sample_complete": complete_frame_sample(pipe_burst, 60),
         "pipelined_60hz_target_pass": 0 < pipe_p95_ms <= CEILINGS["frame_interval_p95_ms"] and complete_frame_sample(pipe_burst, 60),
-        "cycles_100_pass": True if args.skip_cycles else (cycles_completed == 100),
+        "cycles_100_pass": complete_cycle_sample(cyc_res),
         "rss_pass": 0 < peak_rss_mib <= CEILINGS["max_rss_mib"],
         "zero_leaks_pass": (leaked_leases == 0 and leaked_gpu == 0),
         "soak_receipt_pass": soak_ok,
@@ -491,6 +768,8 @@ def main() -> int:
     print(f"Pipelined 60Hz dt p95  : {pipe_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['pipelined_60hz_target_pass'] else 'FAIL'}")
     if not args.skip_cycles:
         print(f"100 NSWindow Cycles    : {cycles_completed}/100 (leaked_leases={leaked_leases}, leaked_gpu={leaked_gpu}) -> {'PASS' if verdict['cycles_100_pass'] and verdict['zero_leaks_pass'] else 'FAIL'}")
+    if args.skip_cycles:
+        print("100 NSWindow Cycles    : SKIPPED (mandatory evidence not passed)")
     print(f"Peak Process RSS       : {peak_rss_mib:.2f} MiB (ceiling <= {CEILINGS['max_rss_mib']:.1f} MiB) -> {'PASS' if verdict['rss_pass'] else 'FAIL'}")
     print(f"Soak Status            : {report['soak_status']} (observed {observed_soak_ns / 1e9:.3f}s, requested {args.soak_seconds}s / 7200s)")
     print("Cross-OS Status        : Windows D3D12 (#3/#10/#14) BLOCKED; Linux Vulkan (#4/#11/#15) BLOCKED")
