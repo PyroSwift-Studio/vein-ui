@@ -1,0 +1,53 @@
+namespace vein_environment
+
+fn witness_nodes(label: str) -> Vec<vein_ui_engine.Node> {
+    [vein_ui_engine.Node {
+        key: "b"
+        kind: .Button { label: label.clone(), action: 11u64 }
+        layout: ui.Box.fixed(40.0, 30.0)
+    }]
+}
+
+test "unwitnessed onscreen replacement blocks only its Tree until exact fresh confirmation" {
+    let t = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sibling = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move sibling)
+    let shell = ui.FakeShell {}
+    let shell2 = ui.FakeShell {}
+    let id = vein_ui_engine.group_id("b")
+
+    t.commit_nodes(0u64, witness_nodes("Old"), mut shell, ui.OutlineText {})?
+    sibling.commit_nodes(0u64, witness_nodes("Other"), mut shell2, ui.OutlineText {})?
+    let .Some(first) = t.prepared_stamp() else { assert false; return }
+    let .Some(other) = sibling.prepared_stamp() else { assert false; return }
+    let initial = ui.authority.Submission { stamp: first, device_gen: 1u64, fence: 1u64 }
+    let unrelated = ui.authority.Submission { stamp: other, device_gen: 1u64, fence: 1u64 }
+    assert t.submit_present(initial) && t.confirm_present(initial, .Displayed)
+    assert sibling.submit_present(unrelated) && sibling.confirm_present(unrelated, .Displayed)
+    assert t.control(id) is .Some(_) && sibling.control(id) is .Some(_)
+
+    t.commit_nodes(t.revision(), witness_nodes("New"), mut shell, ui.OutlineText {})?
+    let .Some(second) = t.prepared_stamp() else { assert false; return }
+    let uncertain = ui.authority.Submission { stamp: second, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(uncertain)
+    t.hold_presentation_authority(second)
+    assert t.control(id) is .None && sibling.control(id) is .Some(_)
+    assert !t.display_current() && t.presented_stamp() == first
+    assert t.route_input(first, .Key { key: .Tab, mods: ui.Mods {} }) is .Rejected { .. }
+    assert t.confirm_present(uncertain, .Dropped)
+    t.revoke_presentation_authority()
+    assert t.control(id) is .None && t.wants_frame_now()
+    assert t.take_action() is .None && t.take_semantic_action() is .None
+
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let .Some(third) = t.prepared_stamp() else { assert false; return }
+    let recovered = ui.authority.Submission { stamp: third, device_gen: 1u64, fence: 3u64 }
+    assert t.submit_present(recovered)
+    t.hold_presentation_authority(third)
+    assert !t.confirm_present(uncertain, .Displayed)
+    assert t.control(id) is .None
+    assert t.confirm_present(recovered, .Displayed)
+    assert t.control(id) is .Some(_) && sibling.control(id) is .Some(_)
+    assert t.display_current()
+}

@@ -175,6 +175,7 @@ priv fn WinSession.step_and_present_a11y_with(
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    s.tree.hold_presentation_authority(stamp)
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
         device_gen: s.device_gen
@@ -182,6 +183,7 @@ priv fn WinSession.step_and_present_a11y_with(
         window_id: stamp.window
         stamp
         submit_serial: serial
+        onscreen: true
     })
     s.stats.armed += 1u64
     let empty: [u8; 0] = []

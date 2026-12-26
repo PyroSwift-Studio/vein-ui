@@ -9,9 +9,9 @@ f93c9caff26cd6d3db90630a2194bf1edf24ba8f3879142fa596d89353989cdd  evidence/frame
 66247ca609b2a80b47fb749da17ca315d73850733bb3f2c7783e9a324421efad  evidence/framework-56-linux/README.md
 9add036f99c3898f144a572e001e90660fb08853c6981d51cb51bd22bcb099e1  evidence/web-combined/README.md
 52206343a461f00e5c7ba0ddea69ff7e24c0d96beea812442f7f5807041ff4aa  evidence/web-combined/pin.txt
-3ede8f381336b79f455b570a9c568315645bd976d2bf3f2800a80037c6ebd9ec  scripts/win-ime-uia.ps1
+3ede8f381336b79f455b570a9c568315645bd976d2bf3f2800a80037c6ebd9ec  evidence/rc-21-matrix/win-ime-uia-at-2f88cbf.ps1.txt
 73598f6d859976e9ec9e929fdacf8fba2297877dfb9d5aaad12119ebe49dcae3  evidence/rc-21-matrix/win-gate-at-ff174db.ps1.txt
-c84f2327e817dea42c08c515e60feb197b15c6f32b161d67c9f62041a1f60d3c  scripts/framework-exam-win.ps1
+c84f2327e817dea42c08c515e60feb197b15c6f32b161d67c9f62041a1f60d3c  evidence/rc-21-matrix/framework-exam-win-at-2f88cbf.ps1.txt
 00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  patches/blood-v0.0.22-anchors.patch
 f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  patches/blood-v0.0.22-composite.patch
 3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  patches/blood-v0.0.22-environment.patch
