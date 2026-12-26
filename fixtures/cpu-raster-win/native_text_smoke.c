@@ -6,6 +6,9 @@
 #include <string.h>
 #include "ui_win.h"
 #include "../../pkg/ui/ui_clips.h"
+/* White-box residency checks against the actual staged CPU renderer.
+ * Link this translation unit instead of a second copy of cpu_win.c. */
+#include "../../pkg/ui/win/cpu_win.c"
 
 enum { W=320, H=96, WORDS=W*H };
 static TextRun run(const char *s,uint32_t face,float width) {
@@ -21,6 +24,7 @@ static UiCpuResult paint(UiCpu *c,const char *s,TextRun a) {
     return ui_cpu_submit(c,false,NULL,0,&a,1,(const uint8_t*)s,strlen(s),NULL,0,NULL,0,0,0,0);
 }
 static void read_pixels(UiCpu *c,uint32_t *p) {
+    assert(!c->offscreen.pixels && c->offscreen.dib);
     assert(ui_cpu_read_pixels(c,(uint8_t*)p,WORDS*4u)==WORDS*4u);
 }
 static uint32_t ink_pixels(const uint32_t *p) {
@@ -43,11 +47,43 @@ static void refused(UiCpu*c,const char*s,uint32_t face,UiCpuResult want,const ui
     if(rc!=want){fprintf(stderr,"FAIL refusal want=%u got=%u\n",(unsigned)want,(unsigned)rc);abort();}
     uint32_t px[WORDS];read_pixels(c,px);assert(!memcmp(px,old,sizeof(px)));
 }
+static void retained_scratch(UiCpu *c) {
+    QuadInst q={0};
+    q.rect=(blood_f32x4){0,0,W,H};
+    q.fill=ui_f16x4(1,0,0,1);
+    uint32_t px[WORDS];
+    uint64_t seq=c->sequence;
+    /* Every accepted frame contains only the final DIB. Fully opaque red
+     * provides an independent exact BGRA oracle at every pixel. */
+    for(unsigned i=0;i<3;i++) {
+        assert(ui_cpu_submit(c,false,&q,1,NULL,0,NULL,0,NULL,0,NULL,0,0,0,0)==UI_CPU_PACKET_ACCEPTED);
+        seq++;
+        assert(c->offscreen.w==W && c->offscreen.h==H && c->sequence==seq);
+        read_pixels(c,px);
+        for(unsigned j=0;j<WORDS;j++)assert(px[j]==0xffff0000u);
+    }
+    /* An invalid packet leaves the exact accepted DIB and sequence alone. */
+    uint32_t *dib=c->offscreen.dib;
+    assert(ui_cpu_submit(c,false,&q,513,NULL,0,NULL,0,NULL,0,NULL,0,0,0,0)==UI_CPU_MALFORMED);
+    assert(c->offscreen.dib==dib && c->sequence==seq);
+    read_pixels(c,px);
+    for(unsigned j=0;j<WORDS;j++)assert(px[j]==0xffff0000u);
+    assert(ui_cpu_resize(c,W/2,H/2,1.0f));
+    assert(!c->front.pixels && !c->front.dib && !c->offscreen.pixels && !c->offscreen.dib);
+    assert(ui_cpu_read_pixels(c,(uint8_t*)px,sizeof(px))==0u);
+    assert(ui_cpu_resize(c,W,H,1.0f));
+    assert(ui_cpu_submit(c,false,&q,1,NULL,0,NULL,0,NULL,0,NULL,0,0,0,0)==UI_CPU_PACKET_ACCEPTED);
+    assert(c->sequence==seq+1u);
+    read_pixels(c,px);
+    for(unsigned j=0;j<WORDS;j++)assert(px[j]==0xffff0000u);
+    printf("CPU_LINEAR_SCRATCH_RELEASED bytes_per_bitmap=%zu\n",(size_t)WORDS*sizeof(Pixel));
+}
 int main(void) {
     assert(ui_text_test_cluster_ownership());
     puts("LTR_CLUSTER_OWNERSHIP_AND_TRUNCATION_OK");
     UiText*t=ui_text_create(1.0f);assert(t);
     UiCpu*c=ui_cpu_create(NULL,t,W,H,1.0f);assert(c);
+    retained_scratch(c);
     positive(c,"Activity",0,260,"regular");
     positive(c,"Activity",1,260,"medium");
     positive(c,"PID 1024",UI_FACE_MONO,260,"mono");

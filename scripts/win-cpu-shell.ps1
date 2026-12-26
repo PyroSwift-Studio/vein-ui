@@ -1,5 +1,5 @@
 # Diagnostic only: portable pinned source + isolated CPU patch. No install or global environment.
-param([string]$Pin=(Join-Path $env:USERPROFILE "vein-pin"),[switch]$ConfirmOwnedWindow,[switch]$StageOnly)
+param([string]$Pin=(Join-Path $env:USERPROFILE "vein-pin"),[switch]$ConfirmOwnedWindow,[switch]$StageOnly,[switch]$CompileOnly)
 $ErrorActionPreference="Stop"
 $Repo=(Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Pin=(Resolve-Path $Pin).Path;$Source="0d07ddcf89721ce27cff19f8a346029fc0f28937"
@@ -34,11 +34,12 @@ call "$vc" >nul 2>&1
 set "PATH=C:\Program Files\LLVM\bin;%PATH%"
 cd /d "$Ws"
 clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc fixtures/win-cpu-shell/native_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$Exe" || exit /b 1
-clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc -Ipkg/ui/win fixtures/cpu-raster-win/native_text_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$TextExe"
+clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc -Ipkg/ui/win fixtures/cpu-raster-win/native_text_smoke.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$TextExe"
 "@ | Set-Content -LiteralPath $Cmd -Encoding ascii
 cmd.exe /c $Cmd 2>&1 | Tee-Object -FilePath (Join-Path $Out "build.txt")
 if($LASTEXITCODE){throw "strict compile"}
 Get-FileHash $Exe,$TextExe
+if($CompileOnly){Write-Host "CPU_SHELL_COMPILE_OK";return}
 $t=Start-Process -FilePath $TextExe -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out "text.txt") -RedirectStandardError (Join-Path $Out "text.error.txt")
 if(!$t.WaitForExit(20000)){$t.Kill();$t.WaitForExit();throw "owned text fixture timeout"}
 Get-Content -LiteralPath "$Out\text.txt"
