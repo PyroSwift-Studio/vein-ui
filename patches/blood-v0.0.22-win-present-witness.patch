@@ -217,3 +217,185 @@ index 0000000..48e8906
 +        completed_fence >= target_fence && w.state != UI_WIN_WITNESS_PENDING;
 +}
 +#endif
+diff --git a/pkg/ui/win/retirement_owner.h b/pkg/ui/win/retirement_owner.h
+new file mode 100644
+index 0000000..c879025
+--- /dev/null
++++ b/pkg/ui/win/retirement_owner.h
+@@ -0,0 +1,176 @@
++#ifndef BLOOD_UI_WIN_RETIREMENT_OWNER_H
++#define BLOOD_UI_WIN_RETIREMENT_OWNER_H
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* Internal native ownership prerequisite. No Win32/D3D calls or COM references
++ * are made here. Embed one tracker in the exact non-copied UiGpu owner; all
++ * operations (including close-table operations) require caller serialization.
++ * Native adapter supplies actual same-fence observations and removal proof;
++ * a presentation receipt or synthetic device_lost flag is never proof. */
++typedef struct { uint64_t device, owner; } UiWinRetireKey;
++typedef enum {
++    UI_WIN_WORK_RENDER, UI_WIN_WORK_UPLOAD, UI_WIN_WORK_READBACK
++} UiWinWorkKind;
++typedef enum {
++    UI_WIN_RETIRE_RETIRED, UI_WIN_RETIRE_PENDING, UI_WIN_RETIRE_RESERVED,
++    UI_WIN_RETIRE_EXECUTED, UI_WIN_RETIRE_RETRY, UI_WIN_RETIRE_UNFENCED,
++    UI_WIN_RETIRE_REMOVED
++} UiWinRetireStatus;
++typedef enum {
++    UI_WIN_RETIRE_CLEAR, UI_WIN_RETIRE_PRE_EXECUTE, UI_WIN_RETIRE_AFTER_EXECUTE,
++    UI_WIN_RETIRE_RESCUE, UI_WIN_RETIRE_QUARANTINED, UI_WIN_RETIRE_CANCELLED_DEVICE
++} UiWinRetirePhase;
++
++typedef struct UiWinRetirement {
++    const struct UiWinRetirement *self; /* stable embedded address; reject copied trackers */
++    UiWinRetireKey key;
++    UiWinRetirePhase phase;
++    UiWinWorkKind kind;
++    uint64_t candidate;   /* monotonically reserved, even on pre-execution cancellation */
++    uint64_t last_queued; /* successful Queue::Signal only */
++    uint64_t completed;   /* observed exact same-fence completion */
++    bool rescue_used;
++    bool close_reserved;
++    bool closing;
++} UiWinRetirement;
++
++static inline bool ui_win_retire_key_eq(UiWinRetireKey a, UiWinRetireKey b) {
++    return a.device != 0 && a.owner != 0 && a.device == b.device && a.owner == b.owner;
++}
++static inline bool ui_win_retire_matches(const UiWinRetirement *r, UiWinRetireKey key) {
++    return r && r->self==r && ui_win_retire_key_eq(r->key,key);
++}
++static inline bool ui_win_retire_init(UiWinRetirement *r, UiWinRetireKey key) {
++    if (!r || r->self || r->key.device || r->key.owner || !key.device || !key.owner) return false;
++    *r=(UiWinRetirement){.self=r,.key=key};
++    return true;
++}
++static inline UiWinRetireStatus ui_win_retire_status(const UiWinRetirement *r) {
++    if (!r || r->self!=r || !r->key.owner || !r->key.device) return UI_WIN_RETIRE_UNFENCED;
++    switch (r->phase) {
++        case UI_WIN_RETIRE_CLEAR:
++            return r->completed < r->last_queued ? UI_WIN_RETIRE_PENDING : UI_WIN_RETIRE_RETIRED;
++        case UI_WIN_RETIRE_PRE_EXECUTE: return UI_WIN_RETIRE_RESERVED;
++        case UI_WIN_RETIRE_AFTER_EXECUTE: return UI_WIN_RETIRE_EXECUTED;
++        case UI_WIN_RETIRE_RESCUE: return UI_WIN_RETIRE_RETRY;
++        case UI_WIN_RETIRE_QUARANTINED: return UI_WIN_RETIRE_UNFENCED;
++        case UI_WIN_RETIRE_CANCELLED_DEVICE: return UI_WIN_RETIRE_REMOVED;
++    }
++    return UI_WIN_RETIRE_UNFENCED;
++}
++/* Prior fence is the actual last use of this specific resource/ring/atlas;
++ * zero only when that resource has never been submitted. Pending work on
++ * another resource does not forbid reuse of a proven-retired ring slot. */
++static inline bool ui_win_retire_can_reuse(const UiWinRetirement *r, UiWinRetireKey key, uint64_t prior) {
++    return ui_win_retire_matches(r,key) && r->close_reserved && !r->closing && r->phase==UI_WIN_RETIRE_CLEAR &&
++           prior <= r->last_queued && prior <= r->completed;
++}
++static inline bool ui_win_retire_reserve(UiWinRetirement *r, UiWinRetireKey key, UiWinWorkKind kind) {
++    if (!ui_win_retire_matches(r,key) || !r->close_reserved || r->closing || r->phase!=UI_WIN_RETIRE_CLEAR ||
++        (kind!=UI_WIN_WORK_RENDER && kind!=UI_WIN_WORK_UPLOAD && kind!=UI_WIN_WORK_READBACK) ||
++        r->candidate>=UINT64_MAX-1u) return false;
++    r->candidate++;r->phase=UI_WIN_RETIRE_PRE_EXECUTE;r->kind=kind;r->rescue_used=false;
++    return true;
++}
++/* Mark immediately BEFORE the native void Execute call. Once marked, even
++ * a subsequent Present failure is post-execution uncertainty. */
++static inline bool ui_win_retire_executing(UiWinRetirement *r, UiWinRetireKey key, uint64_t candidate) {
++    if (!ui_win_retire_matches(r,key) || r->closing || r->phase!=UI_WIN_RETIRE_PRE_EXECUTE ||
++        candidate!=r->candidate) return false;
++    r->phase=UI_WIN_RETIRE_AFTER_EXECUTE;
++    return true;
++}
++static inline bool ui_win_retire_cancel(UiWinRetirement *r, UiWinRetireKey key, uint64_t candidate) {
++    if (!ui_win_retire_matches(r,key) || r->phase!=UI_WIN_RETIRE_PRE_EXECUTE ||
++        candidate!=r->candidate) return false;
++    r->phase=UI_WIN_RETIRE_CLEAR;
++    return true;
++}
++/* Same-queue success or bounded single rescue. Generic failure cannot be
++ * used as actual device removal. Never overwrite the last proven enqueue. */
++static inline bool ui_win_retire_signal_result(UiWinRetirement *r, UiWinRetireKey key,
++        uint64_t attempted, bool success) {
++    if (!ui_win_retire_matches(r,key) || attempted!=r->candidate ||
++        (r->phase!=UI_WIN_RETIRE_AFTER_EXECUTE && r->phase!=UI_WIN_RETIRE_RESCUE)) return false;
++    if (success) {
++        if (!attempted || attempted==UINT64_MAX || attempted<=r->last_queued) return false;
++        r->last_queued=attempted;r->phase=UI_WIN_RETIRE_CLEAR;
++    } else if (r->phase==UI_WIN_RETIRE_AFTER_EXECUTE && attempted<UINT64_MAX-1u) {
++        r->candidate++;r->rescue_used=true;r->phase=UI_WIN_RETIRE_RESCUE;
++    } else {
++        r->phase=UI_WIN_RETIRE_QUARANTINED;
++    }
++    return true;
++}
++static inline bool ui_win_retire_observe_completed(UiWinRetirement *r, UiWinRetireKey key, uint64_t value) {
++    if (!ui_win_retire_matches(r,key) || r->phase==UI_WIN_RETIRE_CANCELLED_DEVICE ||
++        value==UINT64_MAX || value<r->completed || value>r->last_queued) return false;
++    r->completed=value;
++    return true;
++}
++/* Invoke only after the native owner establishes actual removal of this
++ * exact device; the removal sentinel on its own is not accepted above. */
++static inline bool ui_win_retire_removed(UiWinRetirement *r, UiWinRetireKey key) {
++    if (!ui_win_retire_matches(r,key) || r->phase==UI_WIN_RETIRE_CANCELLED_DEVICE) return false;
++    r->phase=UI_WIN_RETIRE_CANCELLED_DEVICE;
++    return true;
++}
++
++/* Bounded, caller-owned close table. Reserve a slot when admitting the
++ * native owner, NOT at close/error. Reservation only remembers borrowed
++ * identity pointers; no second owner, no reference increment. Transfer
++ * moves the one actual owning pointer out of caller storage. A slot does
++ * not become reusable until the destructor has acknowledged completion. */
++typedef enum { UI_WIN_CLOSE_FREE, UI_WIN_CLOSE_RESERVED, UI_WIN_CLOSE_OWNED, UI_WIN_CLOSE_RELEASING } UiWinClosePhase;
++typedef struct UiWinCloseSlot {
++    const struct UiWinCloseSlot *self; /* a reserved/owned slot cannot be copied */
++    UiWinClosePhase phase;
++    UiWinRetireKey key;
++    UiWinRetirement *tracker;
++    uintptr_t owner_address; /* identity only; never dereferenced after destruction */
++    void *payload;
++} UiWinCloseSlot;
++static inline UiWinCloseSlot *ui_win_close_reserve(UiWinCloseSlot *slots, size_t count,
++        UiWinRetireKey key, UiWinRetirement *tracker, void *owner) {
++    if (!slots || !count || !owner || !ui_win_retire_matches(tracker,key) || tracker->close_reserved || tracker->closing ||
++        tracker->phase==UI_WIN_RETIRE_CANCELLED_DEVICE) return NULL;
++    UiWinCloseSlot *free_slot=NULL;
++    for (size_t i=0;i<count;i++) {
++        UiWinCloseSlot *slot=&slots[i];
++        if (slot->phase==UI_WIN_CLOSE_FREE) { if (slot->self) return NULL; if (!free_slot) free_slot=slot;continue; }
++        if (slot->self!=slot) return NULL;
++        if (ui_win_retire_key_eq(slot->key,key) || slot->tracker==tracker || slot->owner_address==(uintptr_t)owner) return NULL;
++    }
++    if (!free_slot) return NULL;
++    *free_slot=(UiWinCloseSlot){.self=free_slot,.phase=UI_WIN_CLOSE_RESERVED,.key=key,.tracker=tracker,.owner_address=(uintptr_t)owner};
++    tracker->close_reserved=true;
++    return free_slot;
++}
++static inline bool ui_win_close_transfer(UiWinCloseSlot *slot, UiWinRetireKey key,
++        UiWinRetirement *tracker, void **source) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_RESERVED || !ui_win_retire_key_eq(slot->key,key) ||
++        !ui_win_retire_matches(tracker,key) || slot->tracker!=tracker || !source || !*source ||
++        slot->owner_address!=(uintptr_t)*source || !tracker->close_reserved || tracker->closing) return false;
++    tracker->closing=true;
++    slot->payload=*source;*source=NULL;
++    slot->phase=UI_WIN_CLOSE_OWNED;
++    return true;
++}
++static inline void *ui_win_close_take_ready(UiWinCloseSlot *slot, UiWinRetireKey key) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_OWNED || !ui_win_retire_key_eq(slot->key,key) ||
++        !ui_win_retire_matches(slot->tracker,key) || !slot->tracker->closing || !slot->payload) return NULL;
++    UiWinRetireStatus status=ui_win_retire_status(slot->tracker);
++    if (status!=UI_WIN_RETIRE_RETIRED && status!=UI_WIN_RETIRE_REMOVED) return NULL;
++    void *owner=slot->payload;
++    slot->payload=NULL;slot->tracker=NULL;slot->phase=UI_WIN_CLOSE_RELEASING;
++    return owner;
++}
++/* Acknowledge only AFTER the exact released owner destructor returned. */
++static inline bool ui_win_close_finish(UiWinCloseSlot *slot, UiWinRetireKey key) {
++    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_RELEASING || !ui_win_retire_key_eq(slot->key,key)) return false;
++    *slot=(UiWinCloseSlot){0};
++    return true;
++}
++#endif
