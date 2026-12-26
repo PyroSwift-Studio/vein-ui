@@ -1,0 +1,53 @@
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -559,6 +559,8 @@
+     fn identity(host: u64, mut out: [ui.MacReceiptIdentity]) -> u64 = "blood_mac_receipt_identity"
+     fn arm(host: u64, window_id: u64, stamp_rev: u64) -> u64 = "blood_mac_receipt_arm"
+     fn poll(host: u64, mut out: [ui.MacReceiptRecord]) -> u64 = "blood_mac_receipt_poll"
++    /// Desktop-gate only: bit 0 supported, bit 1 link_running, bit 2 not paused.
++    fn gate_idle_state(host: u64) -> u64 = "blood_mac_gate_idle_state"
+     fn test_inject(
+         host: u64,
+         host_handle: u64,
+--- a/pkg/ui/window/shell.blood
++++ b/pkg/ui/window/shell.blood
+@@ -1372,7 +1372,7 @@
+ /// Internal to `pkg/ui`: true when the host was last presented with `active` (bit 0)
+ /// and `active` is now false, so a final `.Idle` present is needed to disarm the display link.
+ @budget(max_heap_allocs: 0)
+-fn Window.needs_active_disarm(sh: ui.Window, active: bool) -> bool {
++pub fn Window.needs_active_disarm(sh: ui.Window, active: bool) -> bool {
+     sh.is_open() && sh.last_onscreen_active && !active
+ }
+ 
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -112,6 +112,7 @@
+ uint64_t blood_mac_receipt_identity(uint64_t host, UiMacReceiptIdentity *out, uint64_t out_len);
+ uint64_t blood_mac_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev);
+ uint64_t blood_mac_receipt_poll(uint64_t host, UiMacReceipt *out, uint64_t out_len);
++uint64_t blood_mac_gate_idle_state(uint64_t host);
+ uint64_t blood_mac_receipt_test_inject(
+     uint64_t host,
+     uint64_t host_handle,
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -4900,6 +4900,18 @@
+     return ui_metal_receipt_arm(s->metal, host, window_id, stamp_rev);
+ }
+ 
++// Only the isolated desktop gate stages this read-only witness.
++uint64_t blood_mac_gate_idle_state(uint64_t host) {
++    if (![NSThread isMainThread]) return 0uLL;
++    BORROW_SHELL(s, host);
++    if (!s || s->headless || !s->display_link) return 0uLL;
++    if (@available(macOS 14.0, *)) {
++        CADisplayLink *dl = (CADisplayLink *)s->display_link;
++        return 1uLL | (s->link_running ? 2uLL : 0uLL) | (!dl.paused ? 4uLL : 0uLL);
++    }
++    return 0uLL;
++}
++
+ uint64_t blood_mac_receipt_poll(uint64_t host, UiMacReceipt *out, uint64_t out_len) {
+     if (!out || out_len == 0uLL) return 0uLL;
+     BORROW_SHELL(s, host);

@@ -136,7 +136,7 @@ class CycleSampleTests(unittest.TestCase):
                          "total_cpu_pct": 0.2, "ru_maxrss_bytes": 1024,
                          "rusage_last": None, "footprint": None}, **overrides)
         bench = phase(["COLD_SUMMARY p95_ns=100000000", "INPUT_SUMMARY p95_ns=10000000", "SYNC_BURST frames=60 failed=0 dt_p95_ns=16666667", "PIPE_BURST frames=60 receipts=61 intervals=60 dt_p95_ns=16666667", "BENCH_MEM leaked_leases=0 leaked_gpu=0"])
-        idle = phase(["IDLE_DONE wall_ns=4000000000 submits_delta=0 encodes_delta=0 disarmed=1"])
+        idle = phase(["IDLE_DONE wall_ns=4000000000 submits_delta=0 encodes_delta=0 disarmed=1", "IDLE_NATIVE before=1 after=1 needs_before=0 needs_after=0 delivered_ticks=0 quiet=1"])
         live = phase(["LIVE_DONE frames=180 receipts=181 intervals=180"])
         soak = phase([])
         soak.update(receipt(15, 15 * NS))
@@ -148,6 +148,7 @@ class CycleSampleTests(unittest.TestCase):
             self.assertEqual(result["phases"]["cycles"]["status"], "SKIPPED")
             self.assertFalse(result["verdict"]["cycles_100_pass"])
             self.assertTrue(result["verdict"]["soak_receipt_pass"])
+            self.assertTrue(result["phases"]["idle"]["native_idle_pass"])
 
     def test_requires_full_success_and_terminal_receipt(self):
         good = {"exit_code": 0, "cleanup_verified": True, "lines": ["CYCLES_SUMMARY completed=100 target=100 failed=0 leaked_leases=0 leaked_gpu=0", "CYCLES_100_OK"]}
@@ -222,6 +223,22 @@ class PhaseRunnerTests(unittest.TestCase):
         self.assertEqual(result["exit_code"], 125)
         self.assertEqual(len(result["stderr"]), 8192)
         self.assertTrue(result["cleanup_verified"])
+
+
+
+
+class NativeIdleWitnessTests(unittest.TestCase):
+    def test_requires_exact_native_state_not_engine_disarm(self):
+        from soak_runner import verified_idle_native
+        good = "IDLE_NATIVE before=1 after=1 needs_before=0 needs_after=0 delivered_ticks=0 quiet=1"
+        self.assertTrue(verified_idle_native([good])[0])
+        for lines in [
+            [], [good, good], [good + " after=1"],
+            [good.replace("after=1", "after=5")],
+            [good.replace("needs_before=0", "needs_before=1")],
+            [good.replace("delivered_ticks=0", "delivered_ticks=1")],
+        ]:
+            self.assertFalse(verified_idle_native(lines)[0])
 
 
 if __name__ == "__main__":

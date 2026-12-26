@@ -173,3 +173,14 @@ test "Mac pipeline samples exact matching terminal receipt once and preserves dr
     assert accept_pipe_receipt(mut pending, mut times, ident, ui.MacReceiptRecord { stamp_rev: 8u64, submit_serial: 15u64, status: ui.MAC_RECEIPT_DROPPED, presented_ns: 0u64, flags: 0u32, ..valid })
     assert pending.len() == 0u64 && times.len() == 1u64
 }
+
+test "idle native witness rejects stale active state and delivered display ticks" {
+    assert idle_native_quiet(1u64, 1u64, false, 0u64)
+    assert !idle_native_quiet(0u64, 1u64, false, 0u64)
+    assert !idle_native_quiet(1u64, 0u64, false, 0u64)
+    assert !idle_native_quiet(3u64, 1u64, false, 0u64)
+    assert !idle_native_quiet(1u64, 5u64, false, 0u64)
+    assert !idle_native_quiet(7u64, 7u64, false, 0u64)
+    assert !idle_native_quiet(1u64, 1u64, true, 0u64)
+    assert !idle_native_quiet(1u64, 1u64, false, 1u64)
+}
