@@ -139,17 +139,24 @@ def parse_kv(line: str) -> dict[str, str]:
 
 
 def verify_soak_receipt(result: dict[str, Any], requested_seconds: int) -> tuple[bool, int]:
-    """Require the native measured interval and its successful teardown receipt."""
+    """Require the native measured interval and retain it even after a failure."""
     lines = result["lines"]
-    ready = [parse_kv(line) for line in lines if line.startswith("SOAK_READY ")]
     summaries = [parse_kv(line) for line in lines if line.startswith("SOAK_SUMMARY ")]
-    if len(ready) != 1 or len(summaries) != 1 or lines.count("SOAK_OK") != 1:
+    if len(summaries) != 1:
         return False, 0
-    if next(i for i, line in enumerate(lines) if line.startswith("SOAK_READY ")) >= next(i for i, line in enumerate(lines) if line.startswith("SOAK_SUMMARY ")):
-        return False, 0
+    summary = summaries[0]
     try:
-        summary = summaries[0]
         elapsed_ns = int(summary["elapsed_ns"])
+        if elapsed_ns < 0:
+            return False, 0
+    except (KeyError, ValueError):
+        return False, 0
+    ready = [parse_kv(line) for line in lines if line.startswith("SOAK_READY ")]
+    if len(ready) != 1 or lines.count("SOAK_OK") != 1:
+        return False, elapsed_ns
+    if next(i for i, line in enumerate(lines) if line.startswith("SOAK_READY ")) >= next(i for i, line in enumerate(lines) if line.startswith("SOAK_SUMMARY ")):
+        return False, elapsed_ns
+    try:
         complete = (
             requested_seconds > 0
             and result["exit_code"] == 0
@@ -163,7 +170,7 @@ def verify_soak_receipt(result: dict[str, Any], requested_seconds: int) -> tuple
         )
         return complete, elapsed_ns
     except (KeyError, ValueError):
-        return False, 0
+        return False, elapsed_ns
 
 
 def complete_frame_sample(summary: dict[str, str], expected_frames: int) -> bool:

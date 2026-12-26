@@ -27,7 +27,13 @@ class SoakReceiptTests(unittest.TestCase):
     def test_exit_or_teardown_failure(self):
         for result in (dict(receipt(), exit_code=1), dict(receipt(), lines=receipt()["lines"][:-1])):
             with self.subTest(result=result):
-                self.assertFalse(verify_soak_receipt(result, 7200)[0])
+                self.assertEqual(verify_soak_receipt(result, 7200), (False, 7_200_000_000_000))
+
+    def test_failed_soak_retains_actual_elapsed(self):
+        failed = receipt(15, 13_259_963_583)
+        failed["exit_code"] = 1
+        failed["lines"][-1] = "SOAK_FAIL"
+        self.assertEqual(verify_soak_receipt(failed, 15), (False, 13_259_963_583))
 
     def test_missing_duplicate_or_malformed_summary(self):
         result = receipt()

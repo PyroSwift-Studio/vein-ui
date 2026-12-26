@@ -79,10 +79,11 @@ xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Wshadow -Werror -Wstrict-prototyp
 
 python3 "$repo/fixtures/desktop-gate/test_soak_runner.py" 2>&1 | tee "$out/soak_receipt_tests.txt"
 
+gate_rc=0
 python3 "$repo/fixtures/desktop-gate/soak_runner.py" \
     "$out/desktop_gate_native" \
     --soak-seconds "$soak_seconds" \
-    --json-out "$out/telemetry.json" | tee "$out/gate_run.txt"
+    --json-out "$out/telemetry.json" | tee "$out/gate_run.txt" || gate_rc=$?
 
 (cd "$repo" && shasum -a 256 \
     engine/package.blood engine/identity.blood engine/collection.blood engine/presented.blood engine/geometry.blood engine/input.blood engine/focus_modal.blood engine/text_ime.blood engine/pacing.blood engine/resources.blood \
@@ -90,3 +91,5 @@ python3 "$repo/fixtures/desktop-gate/soak_runner.py" \
     fixtures/desktop-gate/package.blood fixtures/desktop-gate/gate_tests.blood fixtures/desktop-gate/stress_100_cycles.blood fixtures/desktop-gate/soak_runner.py fixtures/desktop-gate/test_soak_runner.py \
     scripts/desktop-gate.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")
+
+exit "$gate_rc"
