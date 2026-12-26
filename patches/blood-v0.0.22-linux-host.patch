@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
-index 139ab5d..e52ddef 100644
+index 139ab5d..e4dc821 100644
 --- a/pkg/ui/host/abi.blood
 +++ b/pkg/ui/host/abi.blood
-@@ -521,6 +521,82 @@ pub extern service MacUnsafeHost {
+@@ -521,6 +521,85 @@ pub extern service MacUnsafeHost {
      fn set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
  }
  
@@ -11,6 +11,8 @@ index 139ab5d..e52ddef 100644
 +pub const LINUX_RECEIPT_DISPLAYED: u32 = 1u32
 +pub const LINUX_RECEIPT_DROPPED: u32 = 2u32
 +pub const LINUX_RECEIPT_UNKNOWN: u32 = 3u32
++/// API submission/retirement only; no compositor display witness.
++pub const LINUX_RECEIPT_SUBMITTED: u32 = 4u32
 +
 +pub const LINUX_RECEIPT_FLAG_PRESENTED_TIME: u32 = 1u32
 +pub const LINUX_RECEIPT_FLAG_OFFSCREEN: u32 = 2u32
@@ -67,6 +69,7 @@ index 139ab5d..e52ddef 100644
 +    fn identity(host: u64, mut out: [ui.LinuxHostIdentity]) -> u64 = "blood_linux_host_identity"
 +    fn adapter_name(host: u64, mut out: [u8]) -> u64 = "blood_linux_host_adapter_name"
 +    fn receipt_arm(host: u64, window_id: u64, stamp_rev: u64) -> u64 = "blood_linux_receipt_arm"
++    fn receipt_arm_strict(host: u64, window_id: u64, stamp_rev: u64) -> u64 = "blood_linux_receipt_arm_strict"
 +    fn receipt_poll(host: u64, mut out: [ui.LinuxReceiptRecord]) -> u64 = "blood_linux_receipt_poll"
 +    fn receipt_test_inject(
 +        host: u64,
@@ -86,10 +89,10 @@ index 139ab5d..e52ddef 100644
  @budget(max_heap_allocs: 0)
  pub fn host_capabilities() -> ui.Capabilities needs { ui.WindowHost } {
 diff --git a/pkg/ui/linux/shell_linux.c b/pkg/ui/linux/shell_linux.c
-index 7577119..6f2f585 100644
+index 7577119..cc098e9 100644
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1250,6 +1250,61 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
+@@ -1250,6 +1250,69 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
      return drain_events(s, host, ev_buf, ev_cap);
  }
  
@@ -112,6 +115,7 @@ index 7577119..6f2f585 100644
 +        return;
 +    }
 +    bool armed = s->receipt_armed;
++    bool strict = s->receipt_arm_strict;
 +    uint64_t r_host = s->receipt_arm_host;
 +    uint64_t r_dgen = s->receipt_arm_dgen;
 +    uint64_t r_lgen = s->receipt_arm_lgen;
@@ -119,6 +123,7 @@ index 7577119..6f2f585 100644
 +    uint64_t r_rev = s->receipt_arm_rev;
 +    uint64_t r_ser = s->receipt_arm_serial;
 +    s->receipt_armed = false;
++    s->receipt_arm_strict = false;
 +    if (armed) {
 +        uint32_t final_st = status;
 +        uint64_t final_ns = presented_ns;
@@ -126,6 +131,12 @@ index 7577119..6f2f585 100644
 +        if (final_st == UI_LINUX_RECEIPT_DISPLAYED) {
 +            if (dgen == 0uLL || lgen == 0uLL || dgen != r_dgen || lgen != r_lgen || final_ns == 0uLL) {
 +                final_st = UI_LINUX_RECEIPT_DROPPED;
++                final_ns = 0uLL;
++                final_flags &= ~UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME;
++            } else if (strict) {
++                /* wgpuSurfacePresent success or headless render is not a
++                 * compositor witness. Preserve API submission only. */
++                final_st = UI_LINUX_RECEIPT_SUBMITTED;
 +                final_ns = 0uLL;
 +                final_flags &= ~UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME;
 +            }
@@ -151,7 +162,7 @@ index 7577119..6f2f585 100644
  // Lower `IconRun` entries into centered `TextRun`s (face 0) reusing per-shell scratch buffers.
  // `UI_CAP_ICONS` stays unset because full-color BGRA8 icon atlasing and `blood_ui_evict_icon` are
  // not implemented yet; this keeps SF Symbols, file icons, and emoji visible on Linux without adding
-@@ -1635,12 +1690,14 @@ static uint64_t present_scene(
+@@ -1635,12 +1698,14 @@ static uint64_t present_scene(
      // On windowed surfaces wgpu_linux only owns a live swapchain until dedicated offscreen_tex
      // support lands there; fail closed rather than presenting an offscreen frame to the screen.
      if (offscreen_only && s->kind != UI_SURFACE_HEADLESS) {
@@ -166,7 +177,7 @@ index 7577119..6f2f585 100644
          return 0;
      }
      bool limited_live = !offscreen_only && s->kind != UI_SURFACE_HEADLESS && s->live_frame_limit > 0;
-@@ -1648,6 +1705,7 @@ static uint64_t present_scene(
+@@ -1648,6 +1713,7 @@ static uint64_t present_scene(
          pthread_mutex_lock(&s->mu);
          bool done = s->live_quit_sent;
          pthread_mutex_unlock(&s->mu);
@@ -174,7 +185,7 @@ index 7577119..6f2f585 100644
          if (done) return 0;
      }
      if (!offscreen_only) {
-@@ -1658,7 +1716,10 @@ static uint64_t present_scene(
+@@ -1658,7 +1724,10 @@ static uint64_t present_scene(
      if (s->kind == UI_SURFACE_WAYLAND) {
          // A resize that arrived during the wait is queued, and this scene is laid out for the old size.
          uint32_t w = s->w_pt, h = s->h_pt;
@@ -186,7 +197,7 @@ index 7577119..6f2f585 100644
          wayland_request_frame(s);
      }
      uint32_t tn = (uint32_t)(tri_count < UINT32_MAX ? tri_count : UINT32_MAX);
-@@ -1699,6 +1760,20 @@ static uint64_t present_scene(
+@@ -1699,6 +1768,20 @@ static uint64_t present_scene(
      if (s->kind == UI_SURFACE_WAYLAND && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
          shell_die(s);
      }
@@ -207,7 +218,7 @@ index 7577119..6f2f585 100644
      if (limited_live && us > 0uLL) {
          bool send_quit = false;
          pthread_mutex_lock(&s->mu);
-@@ -1732,8 +1807,13 @@ uint64_t blood_linux_present(
+@@ -1732,8 +1815,13 @@ uint64_t blood_linux_present(
      uint64_t flags,
      uint64_t sidebar_w_milli
  ) {
@@ -223,7 +234,7 @@ index 7577119..6f2f585 100644
  }
  
  // Shows or hides the window; 1 when it changed. Wayland unmaps by committing no buffer, and maps
-@@ -2428,6 +2508,125 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
+@@ -2428,6 +2516,133 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
      return 0uLL;
  }
  
@@ -258,7 +269,7 @@ index 7577119..6f2f585 100644
 +    return ui_gpu_adapter_name(s->gpu, out, out_len);
 +}
 +
-+uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++static uint64_t linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev, bool strict) {
 +    if (host == 0uLL || window_id == 0uLL || stamp_rev == 0uLL) return 0uLL;
 +    BORROW_SHELL(s, host);
 +    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire) || ui_shell_core_is_closing(&s->core) || !s->gpu) {
@@ -274,6 +285,7 @@ index 7577119..6f2f585 100644
 +    uint64_t serial = ++s->receipt_next_serial;
 +    if (serial == 0uLL) serial = ++s->receipt_next_serial;
 +    s->receipt_armed = true;
++    s->receipt_arm_strict = strict;
 +    s->receipt_arm_host = host;
 +    s->receipt_arm_dgen = id.device_gen;
 +    s->receipt_arm_lgen = id.layer_gen;
@@ -282,6 +294,13 @@ index 7577119..6f2f585 100644
 +    s->receipt_arm_serial = serial;
 +    pthread_mutex_unlock(&s->mu);
 +    return serial;
++}
++
++uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    return linux_receipt_arm(host, window_id, stamp_rev, false);
++}
++uint64_t blood_linux_receipt_arm_strict(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    return linux_receipt_arm(host, window_id, stamp_rev, true);
 +}
 +
 +uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len) {
@@ -349,7 +368,7 @@ index 7577119..6f2f585 100644
  
  #else
  #include <errno.h>
-@@ -2720,6 +2919,40 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
+@@ -2720,6 +2935,43 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
      errno = ENOSYS;
      return 0uLL;
  }
@@ -367,6 +386,9 @@ index 7577119..6f2f585 100644
 +    (void)host; (void)window_id; (void)stamp_rev;
 +    errno = ENOSYS;
 +    return 0uLL;
++}
++uint64_t blood_linux_receipt_arm_strict(uint64_t host, uint64_t window_id, uint64_t stamp_rev) {
++    return blood_linux_receipt_arm(host, window_id, stamp_rev);
 +}
 +uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len) {
 +    (void)host; (void)out; (void)out_len;
@@ -391,7 +413,7 @@ index 7577119..6f2f585 100644
  
  // Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
 diff --git a/pkg/ui/linux/shell_linux.h b/pkg/ui/linux/shell_linux.h
-index 17cd2bd..b63f4dc 100644
+index 17cd2bd..9521534 100644
 --- a/pkg/ui/linux/shell_linux.h
 +++ b/pkg/ui/linux/shell_linux.h
 @@ -150,6 +150,7 @@ typedef struct LinuxShell {
@@ -402,12 +424,13 @@ index 17cd2bd..b63f4dc 100644
      struct wl_output     *wl_out[MAX_OUTPUTS];
      int32_t               out_x[MAX_OUTPUTS];
      int32_t               out_y[MAX_OUTPUTS];
-@@ -262,6 +263,18 @@ typedef struct LinuxShell {
+@@ -262,6 +263,19 @@ typedef struct LinuxShell {
  
      bool      theme_light;
  
 +    // Host-owned presentation receipt mailbox (guarded by mu).
 +    bool          receipt_armed;
++    bool          receipt_arm_strict;
 +    uint64_t      receipt_arm_host;
 +    uint64_t      receipt_arm_dgen;
 +    uint64_t      receipt_arm_lgen;
@@ -422,10 +445,10 @@ index 17cd2bd..b63f4dc 100644
      TextRun  *icon_runs;
      size_t    icon_runs_cap;
 diff --git a/pkg/ui/linux/ui_linux.h b/pkg/ui/linux/ui_linux.h
-index aba7165..1947672 100644
+index aba7165..85bfadd 100644
 --- a/pkg/ui/linux/ui_linux.h
 +++ b/pkg/ui/linux/ui_linux.h
-@@ -246,6 +246,83 @@ bool     ui_gpu_save_png(UiGpu *g, const char *path);
+@@ -246,6 +246,85 @@ bool     ui_gpu_save_png(UiGpu *g, const char *path);
  uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap);
  void     ui_gpu_destroy(UiGpu *g);
  
@@ -434,6 +457,7 @@ index aba7165..1947672 100644
 +#define UI_LINUX_RECEIPT_DISPLAYED 1u
 +#define UI_LINUX_RECEIPT_DROPPED   2u
 +#define UI_LINUX_RECEIPT_UNKNOWN   3u
++#define UI_LINUX_RECEIPT_SUBMITTED 4u /* API submit only; never displayed */
 +
 +#define UI_LINUX_RECEIPT_FLAG_PRESENTED_TIME (1u << 0)
 +#define UI_LINUX_RECEIPT_FLAG_OFFSCREEN      (1u << 1)
@@ -492,6 +516,7 @@ index aba7165..1947672 100644
 +uint64_t blood_linux_host_identity(uint64_t host, UiLinuxHostIdentity *out, uint64_t out_len);
 +uint64_t blood_linux_host_adapter_name(uint64_t host, uint8_t *out, uint64_t out_len);
 +uint64_t blood_linux_receipt_arm(uint64_t host, uint64_t window_id, uint64_t stamp_rev);
++uint64_t blood_linux_receipt_arm_strict(uint64_t host, uint64_t window_id, uint64_t stamp_rev);
 +uint64_t blood_linux_receipt_poll(uint64_t host, UiLinuxReceipt *out, uint64_t out_len);
 +uint64_t blood_linux_receipt_test_inject(
 +    uint64_t host,

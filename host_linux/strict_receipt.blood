@@ -1,0 +1,20 @@
+namespace vein_host_linux
+
+/// Pure strict WSI admission, independent of an OS connection. There is no
+/// exact compositor witness in the current WGPU presenter. The native mailbox
+/// can only settle an API submission or failure; never accept injected display.
+pub fn strict_wsi_receipt_admissible(rec: ui.LinuxReceiptRecord) -> bool {
+    if rec.presented_ns != 0u64 || (rec.flags & (ui.LINUX_RECEIPT_FLAG_INJECTED | ui.LINUX_RECEIPT_FLAG_PRESENTED_TIME)) != 0u32 { return false }
+    if rec.flags != 0u32 && rec.flags != ui.LINUX_RECEIPT_FLAG_OFFSCREEN && rec.flags != ui.LINUX_RECEIPT_FLAG_SWAPCHAIN { return false }
+    if rec.status == ui.LINUX_RECEIPT_SUBMITTED {
+        return rec.flags != 0u32
+    }
+    rec.status == ui.LINUX_RECEIPT_PENDING || rec.status == ui.LINUX_RECEIPT_DROPPED || rec.status == ui.LINUX_RECEIPT_UNKNOWN
+}
+
+/// Strict arm completion is synchronous in the current renderer; 250 ms is a
+/// bounded absent-receipt guard, not a compositor or GPU timing assertion.
+pub fn strict_wsi_receipt_expired(armed_ns: u64, now_ns: u64) -> bool {
+    if armed_ns == 0u64 || now_ns < armed_ns { return true }
+    now_ns - armed_ns >= 250000000u64
+}

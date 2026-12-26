@@ -125,7 +125,8 @@ priv fn retire_pending_for_bridge(mut s: LinuxSession) {
             device_gen: p.device_gen
             fence: p.submit_serial
         }
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if s.strict_receipts { s.tree.settle_unwitnessed_present(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         if p.submit_serial > s.last_finalized_serial {
             s.last_finalized_serial = p.submit_serial
         }
@@ -264,6 +265,24 @@ pub fn LinuxResourceBridge.step_and_present_with(
     mut s: LinuxSession,
     leases: [vein_ui_engine.ResourceLease],
 ) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
+    br.step_and_present_using(mut s, leases, false)
+}
+
+/// Same resource-flight semantics with the native FreeType text encoder.
+pub fn LinuxResourceBridge.step_and_present_freetype_with(
+    mut br: LinuxResourceBridge,
+    mut s: LinuxSession,
+    leases: [vein_ui_engine.ResourceLease],
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
+    br.step_and_present_using(mut s, leases, true)
+}
+
+priv fn LinuxResourceBridge.step_and_present_using(
+    mut br: LinuxResourceBridge,
+    mut s: LinuxSession,
+    leases: [vein_ui_engine.ResourceLease],
+    freetype: bool,
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
     match br.can_present(s) {
         .Ok(()) => ()
         .Err(e) => return .Err(e)
@@ -284,7 +303,8 @@ pub fn LinuxResourceBridge.step_and_present_with(
             .Err(e) => return .Err(br.record_err(e))
         }
     }
-    if !s.step_and_present() {
+    let submitted = if freetype { s.step_and_present_freetype() } else { s.step_and_present() }
+    if !submitted {
         return .Err(br.record_err(.PresentFailed))
     }
     let .Some(pending) = s.pending_receipt() else {
@@ -320,6 +340,16 @@ pub fn LinuxResourceBridge.poll_and_settle(
                     br.lifecycle.note_confirmed(receipt)
                     .Ok(out)
                 }
+                .Err(e) => .Err(br.record_err(e))
+            }
+        }
+        .Submitted { receipt } => {
+            // This only retires Vein's API-flight lease. WGPU owns in-flight
+            // references after queue submit. No displayed/lifecycle promotion.
+            let res = br.pool.settle_receipt(receipt)
+            let _ = br.reclaim_retired(mut s)
+            match res {
+                .Ok(()) => .Ok(out)
                 .Err(e) => .Err(br.record_err(e))
             }
         }
@@ -476,7 +506,7 @@ pub fn LinuxResourceBridge.recreate_window(
 ) -> Option<LinuxSession> needs { ui.WindowHost, ui.LinuxHost } {
     br.lifecycle.begin_recreate()
     let LinuxSession {
-        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        strict_receipts, window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         surface_kind: _, adapter_type: _, vendor_id: _, device_id: _, adapter_name: _,
         pixel_w: _, pixel_h: _, device_lost: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
@@ -523,6 +553,7 @@ pub fn LinuxResourceBridge.recreate_window(
         }
     }
     .Some(LinuxSession {
+        strict_receipts
         window: move new_win
         tree: move tree
         host_handle: new_handle
@@ -575,7 +606,7 @@ pub fn LinuxResourceBridge.recover_from_device_loss(
 ) -> Option<LinuxSession> needs { ui.WindowHost, ui.LinuxHost } {
     br.simulated_loss = false
     let LinuxSession {
-        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        strict_receipts, window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         surface_kind: _, adapter_type: _, vendor_id: _, device_id: _, adapter_name: _,
         pixel_w: _, pixel_h: _, device_lost: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
@@ -621,6 +652,7 @@ pub fn LinuxResourceBridge.recover_from_device_loss(
         }
     }
     .Some(LinuxSession {
+        strict_receipts
         window: move new_win
         tree: move tree
         host_handle: new_handle

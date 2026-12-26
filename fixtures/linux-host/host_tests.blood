@@ -15,6 +15,7 @@ test "LinuxHost ABI structs and constants match C layout and button bits" {
     assert ui.LINUX_RECEIPT_DISPLAYED == 1u32
     assert ui.LINUX_RECEIPT_DROPPED == 2u32
     assert ui.LINUX_RECEIPT_UNKNOWN == 3u32
+    assert ui.LINUX_RECEIPT_SUBMITTED == 4u32
     assert ui.engine.button_from_mods(0u32) == ui.Button.Left
     assert ui.engine.button_from_mods(1u32 << ui.engine.BUTTON_SHIFT) == ui.Button.Right
     assert ui.engine.button_from_mods(2u32 << ui.engine.BUTTON_SHIFT) == ui.Button.Middle
@@ -414,3 +415,171 @@ test "LinuxResourceBridge manages bounded leases, resize, suspend, recreate, rea
 }
 
 
+
+test "strict WSI receipt admission rejects display, wrong flags and timeout overflow" {
+    let rec = ui.LinuxReceiptRecord { status: ui.LINUX_RECEIPT_SUBMITTED, flags: ui.LINUX_RECEIPT_FLAG_SWAPCHAIN, ..ui.LinuxReceiptRecord.default() }
+    assert vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.flags = ui.LINUX_RECEIPT_FLAG_OFFSCREEN
+    assert vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.flags = 0u32
+    assert !vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.flags = ui.LINUX_RECEIPT_FLAG_OFFSCREEN | ui.LINUX_RECEIPT_FLAG_SWAPCHAIN
+    assert !vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.flags = ui.LINUX_RECEIPT_FLAG_SWAPCHAIN | ui.LINUX_RECEIPT_FLAG_INJECTED
+    assert !vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.status = ui.LINUX_RECEIPT_DISPLAYED
+    rec.flags = ui.LINUX_RECEIPT_FLAG_PRESENTED_TIME
+    rec.presented_ns = 100u64
+    assert !vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.status = ui.LINUX_RECEIPT_SUBMITTED
+    assert !vein_host_linux.strict_wsi_receipt_admissible(rec)
+    rec.status = ui.LINUX_RECEIPT_UNKNOWN
+    rec.flags = 0u32
+    rec.presented_ns = 0u64
+    assert vein_host_linux.strict_wsi_receipt_admissible(rec)
+    assert vein_host_linux.strict_wsi_receipt_expired(0u64, 1u64)
+    assert vein_host_linux.strict_wsi_receipt_expired(10u64, 9u64)
+    assert !vein_host_linux.strict_wsi_receipt_expired(10u64, 250000009u64)
+    assert vein_host_linux.strict_wsi_receipt_expired(10u64, 250000010u64)
+    assert !vein_host_linux.strict_wsi_receipt_expired(std.u64.MAX-2u64, std.u64.MAX)
+}
+
+test "strict native headless submit retires without display and compatibility window stays independent" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(
+            320.0, 220.0, "Strict WSI", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+        let .Some(other) = vein_host_linux.LinuxSession.open(
+            320.0, 220.0, "Legacy Compatibility", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move other)
+        assert s.strict_witness_required() && !other.strict_witness_required()
+        assert s.presentation_witness() is .Unsupported && other.presentation_witness() is .Unsupported
+        s.commit_nodes(0u64, slice2_nodes("Strict 1"))?
+        other.commit_nodes(0u64, slice2_nodes("Legacy"))?
+        assert other.step_and_present()
+        assert other.poll_receipts() is .Promoted { .. }
+        let other_stamp = other.presented_stamp()
+        assert s.step_and_present()
+        let .Some(p) = s.pending_receipt() else { assert false; return }
+        assert ui.LinuxHost.receipt_test_inject(s.host_handle(), s.host_handle()+99u64, p.device_gen,p.layer_gen,p.window_id,p.stamp.rev,p.submit_serial,ui.LINUX_RECEIPT_DISPLAYED,999u64)==1u64
+        let out = s.poll_receipts()
+        assert out is .Submitted { receipt } && receipt.status is .Unknown
+        assert !s.has_presented() && s.last_confirmed_receipt() is .None && s.pending_receipt() is .None
+        assert s.stats().submitted == 1u64 && s.stats().promoted == 0u64
+        assert other.has_presented() && other.presented_stamp() == other_stamp
+        let ev = ui.engine.HostEvent { kind:ui.engine.EV_DOWN, mods:0u32, a: 40*16, b:40*16, t_ns:1u64 }
+        assert s.route_host_event_displayed(ev) is .Some(.Rejected { .. })
+        let _ = s.route_host_event(ev)
+        assert s.take_action() is .None
+        assert ui.LinuxHost.receipt_test_inject(s.host_handle(),s.host_handle(),p.device_gen,p.layer_gen,p.window_id,p.stamp.rev,p.submit_serial,ui.LINUX_RECEIPT_DISPLAYED,1000u64)==1u64
+        assert s.poll_receipts() is .RejectedDuplicate
+        assert !s.has_presented()
+        // One bounded retry may be scheduled by the shared Tree. It must idle.
+        for i in 0u64..3u64 { if s.step_and_present() { assert s.poll_receipts() is .Submitted { .. } } }
+        assert !s.step_and_present()
+        let next = s.stats().submitted
+        s.commit_nodes(s.revision(), slice2_nodes("Strict 2"))?
+        assert s.step_and_present()
+        assert s.poll_receipts() is .Submitted { .. } && s.stats().submitted==next+1u64
+        assert !s.has_presented()
+    }
+}
+
+test "strict native API submission retires an image lease without confirmed lifecycle" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(
+            360.0,260.0,"Strict lease",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s,8u64,4u64,16u64)
+        let img = rgba_checker(16u64,16u64,240u8,60u8,40u8,30u8,30u8,40u8)
+        let .Ok(l) = br.upload_image(mut s,img.view_of(),16u64,16u64) else { assert false; return }
+        assert commit_s3(mut s,slice3_nodes(l.slot,"read-only","strict"))
+        assert br.step_and_present_with(mut s,[l]) is .Ok(_)
+        assert br.stats().pool.in_flight_count == 1u64
+        assert br.retire_image(mut s,l) is .Ok(())
+        assert br.stats().pool.retired_pending_count == 1u64
+        assert br.poll_and_settle(mut s) is .Ok(.Submitted { receipt }) && receipt.status is .Unknown
+        assert br.stats().pool.in_flight_count == 0u64
+        assert br.stats().pool.retired_pending_count == 0u64
+        assert br.stats().reclaimed_gpu_textures == 1u64
+        assert br.lifecycle().last_confirmed_ns == 0u64 && !s.has_presented()
+        br.teardown(mut s)
+    }
+}
+
+test "strict FreeType same arm and resource flight path, legacy and offscreen compatible" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(
+            360.0,260.0,"Strict FreeType",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+        let br = vein_host_linux.LinuxResourceBridge.open_for(s,8u64,4u64,16u64)
+        let img = rgba_checker(16u64,16u64,240u8,60u8,40u8,30u8,30u8,40u8)
+        let .Ok(l) = br.upload_image(mut s,img.view_of(),16u64,16u64) else { assert false; return }
+        assert commit_s3(mut s,slice3_nodes(l.slot,"read-only","strict FreeType"))
+        assert br.step_and_present_freetype_with(mut s,[l]) is .Ok(_)
+        assert br.stats().pool.in_flight_count == 1u64
+        assert br.retire_image(mut s,l) is .Ok(())
+        assert br.poll_and_settle(mut s) is .Ok(.Submitted { receipt }) && receipt.status is .Unknown
+        assert br.stats().pool.in_flight_count == 0u64 && br.stats().pool.retired_pending_count == 0u64
+        assert br.stats().reclaimed_gpu_textures == 1u64
+        assert br.lifecycle().last_confirmed_ns == 0u64 && !s.has_presented()
+        s.commit_nodes(s.revision(),slice2_nodes("Strict FT offscreen"))?
+        assert s.step_and_present_freetype_offscreen()
+        assert s.poll_receipts() is .Submitted { receipt } && receipt.status is .Unknown
+        assert s.stats().promoted == 0u64 && !s.has_presented()
+        br.teardown(mut s)
+
+        let .Some(legacy) = vein_host_linux.LinuxSession.open(
+            320.0,220.0,"Legacy FreeType",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move legacy)
+        legacy.commit_nodes(0u64,slice2_nodes("Legacy FT"))?
+        assert legacy.step_and_present_freetype()
+        assert legacy.poll_receipts() is .Promoted { .. }
+        assert legacy.has_presented() && legacy.stats().submitted == 0u64
+    }
+}
+
+test "strict accessibility render variants share arm and never project unconfirmed semantics" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(
+            360.0,260.0,"Strict a11y",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+        let b = vein_host_linux.LinuxA11yBridge.new(s.window_id())
+        for i in 0u64..6u64 {
+            s.commit_nodes(s.revision(),slice2_nodes("Strict a11y $i"))?
+            let ok = if i==0u64 { s.step_and_present() }
+                else if i==1u64 { s.step_and_present_freetype() }
+                else if i==2u64 { s.step_and_present_a11y() }
+                else if i==3u64 { s.step_and_present_a11y_offscreen() }
+                else if i==4u64 { s.step_and_present_freetype_a11y() }
+                else { s.step_and_present_freetype_a11y_offscreen() }
+            assert ok
+            assert s.poll_receipts() is .Submitted { receipt } && receipt.status is .Unknown
+            assert !s.has_presented() && s.last_confirmed_receipt() is .None && s.pending_receipt() is .None
+            assert s.semantic_snapshot() is .Err(_)
+            assert !s.sync_confirmed_a11y(mut b)
+            assert b.sync_count()==0u64 && b.last_snapshot() is .None
+        }
+        for i in 0u64..3u64 { if s.step_and_present_a11y() { assert s.poll_receipts() is .Submitted { .. } } }
+        assert !s.step_and_present_a11y() && s.stats().promoted==0u64
+
+        let .Some(legacy) = vein_host_linux.LinuxSession.open(
+            320.0,220.0,"Legacy a11y",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move legacy)
+        legacy.commit_nodes(0u64,slice2_nodes("Legacy a11y"))?
+        assert legacy.step_and_present_freetype_a11y()
+        assert legacy.poll_receipts() is .Promoted { .. }
+        assert legacy.has_presented() && legacy.stats().submitted == 0u64
+    }
+}

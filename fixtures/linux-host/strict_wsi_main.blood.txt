@@ -1,0 +1,22 @@
+namespace vein_linux_host
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let lane = std.sys.Env.var("VEIN_LINUX_HOST_LANE") ?? ""
+        if lane != "wayland" && lane != "x11" { return 2u8 }
+        let expected: vein_host_linux.LinuxBackendKind = if lane == "wayland" { .Wayland } else { .X11 }
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(320.0,220.0,"Strict native WSI",ui.tokens.Theme.Dark,ui.SurfaceMode.Standard {},64u64) else { return 3u8 }
+        defer vein_host_linux.LinuxSession.close(move s)
+        if s.adapter_info().backend_kind != expected || !(s.presentation_witness() is .Unsupported) { return 4u8 }
+        let _ = s.sync_backing()
+        let ok = try {
+            s.commit_nodes(0u64,[vein_ui_engine.Node {key:"root",kind:.Text {label:"Strict Wayland / X11"},layout:ui.Box.fixed(220.0,40.0)}])?
+            true
+        } catch { _ => false }
+        if !ok || !s.step_and_present() { return 5u8 }
+        let out=s.poll_receipts()
+        if !(out is .Submitted { receipt } && receipt.status is .Unknown) { return 6u8 }
+        if s.has_presented() || s.pending_receipt().is_some() || s.last_confirmed_receipt().is_some() || s.stats().promoted!=0u64 { return 7u8 }
+        std.sys.Stdio.eprintln("STRICT_NATIVE lane=$lane adapter=${s.adapter_info().classification} submitted=${s.stats().submitted} promoted=0 witness=Unsupported")
+        0u8
+    }
+}

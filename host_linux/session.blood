@@ -35,12 +35,16 @@ pub struct PendingReceipt {
     window_id: u64
     stamp: ui.authority.Stamp
     submit_serial: u64
+    /// Strict native completion is synchronous; deadline is only an absent-receipt guard.
+    armed_ns: u64 = 0u64
 }
 
 @derive(Copy, Eq, Show)
 pub enum ReceiptOutcome {
     None
     Promoted { receipt: vein_ui_engine.FrameReceipt }
+    /// Render submitted/returned, never compositor displayed. FrameReceipt.status is Unknown.
+    Submitted { receipt: vein_ui_engine.FrameReceipt }
     Dropped { receipt: vein_ui_engine.FrameReceipt }
     Unknown { receipt: vein_ui_engine.FrameReceipt }
     RejectedStale
@@ -53,6 +57,7 @@ pub enum ReceiptOutcome {
 @derive(Copy, Eq)
 pub struct LinuxReceiptStats {
     armed: u64 = 0u64
+    submitted: u64 = 0u64
     promoted: u64 = 0u64
     dropped: u64 = 0u64
     unknown: u64 = 0u64
@@ -64,9 +69,10 @@ pub struct LinuxReceiptStats {
 }
 
 /// Host-owned Linux window (`ui.Window` over Wayland/X11/Headless `wgpu-native v29` Vulkan) + Vein `Tree`.
-/// Consumers cannot invoke `Tree.confirm_present` directly; snapshot promotion occurs strictly when
-/// `LinuxHost` delivers a matching, positive-timestamp presentation receipt.
+/// Default open retains legacy submit-based interaction compatibility; it is NOT compositor-qualified.
+/// Strict open never promotes Vulkan WSI or headless submission as displayed.
 pub linear struct LinuxSession {
+    priv strict_receipts: bool = false
     priv window: ui.Window
     priv tree: vein_ui_engine.Tree
     priv host_handle: u64
@@ -173,6 +179,24 @@ pub fn LinuxSession.open(
     })
 }
 
+/// No Wayland/X11 WSI exact-commit feedback is connected to this host yet.
+@derive(Copy, Eq, Show)
+pub enum LinuxPresentationWitness { Unsupported }
+
+pub fn LinuxSession.presentation_witness(s: LinuxSession) -> LinuxPresentationWitness { .Unsupported }
+pub fn LinuxSession.strict_witness_required(s: LinuxSession) -> bool { s.strict_receipts }
+
+/// Explicit opt-in. Rendering and resource retirement continue; fresh input
+/// authority stays closed until an exact compositor witness can be supplied.
+pub fn LinuxSession.open_strict(
+    w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, cap: u64,
+) -> Option<LinuxSession> needs { ui.WindowHost, ui.LinuxHost } {
+    let .Some(s) = LinuxSession.open(w, h, title, theme, mode, cap) else { return .None }
+    s.strict_receipts = true
+    s.tree.disable_presentation_input()
+    .Some(move s)
+}
+
 pub fn LinuxSession.close(move s: LinuxSession) needs { ui.WindowHost } {
     let LinuxSession { window, tree, .. } = move s
     if window.is_open() { window.close() }
@@ -243,7 +267,8 @@ pub fn LinuxSession.commit_nodes(
 }
 
 pub fn LinuxSession.input(mut s: LinuxSession, ev: ui.Input) {
-    s.tree.input(ev)
+    // Raw compatibility path cannot bypass strict native display admission.
+    if !s.strict_receipts || ev is .Resize { .. } || ev is .Tick { .. } || ev is .Cancel { s.tree.input(ev) }
 }
 
 pub fn LinuxSession.set_logical_size(mut s: LinuxSession, w_pt: u32, h_pt: u32) needs { ui.WindowHost, ui.LinuxHost } {
@@ -270,7 +295,7 @@ pub fn LinuxSession.adopt(
     mode: ui.SurfaceMode,
 ) -> LinuxSession needs { ui.WindowHost, ui.LinuxHost } {
     let LinuxSession {
-        window, tree, host_handle, window_id, device_gen, layer_gen,
+        strict_receipts, window, tree, host_handle, window_id, device_gen, layer_gen,
         surface_kind, adapter_type, vendor_id, device_id, adapter_name,
         pixel_w, pixel_h, device_lost,
         pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats,
@@ -278,7 +303,7 @@ pub fn LinuxSession.adopt(
     } = move s
     if closed || host_handle == 0u64 {
         return LinuxSession {
-            window: move window, tree: move tree, host_handle, window_id,
+            strict_receipts, window: move window, tree: move tree, host_handle, window_id,
             device_gen, layer_gen, surface_kind, adapter_type, vendor_id, device_id,
             adapter_name: move adapter_name, pixel_w, pixel_h, device_lost,
             pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats,
@@ -288,6 +313,7 @@ pub fn LinuxSession.adopt(
     let detached = window.detach()
     let adopted = ui.Window.adopt(detached, theme, mode)
     let out = LinuxSession {
+        strict_receipts
         window: move adopted
         tree: move tree
         host_handle: 0u64
@@ -338,6 +364,10 @@ pub fn LinuxSession.poll_events(mut s: LinuxSession, wait_ms: u64, mut ev: [ui.e
 pub fn LinuxSession.route_host_event(mut s: LinuxSession, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.LinuxHost } {
     if ev.kind == ui.engine.EV_QUIT { return false }
     if s.closed || !s.window.is_open() { return false }
+    if s.strict_receipts {
+        let _ = s.route_host_event_displayed(ev)
+        return true
+    }
     if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
         s.pointer_x = ev.a.to_f32() / 16.0
         s.pointer_y = ev.b.to_f32() / 16.0
@@ -359,7 +389,8 @@ priv fn LinuxSession.retire_pending_as_dropped(mut s: LinuxSession) {
             device_gen: p.device_gen
             fence: p.submit_serial
         }
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if s.strict_receipts { s.tree.settle_unwitnessed_present(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         if p.submit_serial > s.last_finalized_serial {
             s.last_finalized_serial = p.submit_serial
         }
@@ -386,11 +417,49 @@ fn LinuxSession.sync_identity(mut s: LinuxSession) needs { ui.LinuxHost } {
     }
 }
 
+/// Shared receipt arm for OutlineText and FreeType; strict selection cannot
+/// be bypassed by a different text encoder or offscreen variant.
+fn LinuxSession.arm_pending_submission(mut s: LinuxSession, stamp: ui.authority.Stamp) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    let serial = if s.strict_receipts {
+        ui.LinuxHost.receipt_arm_strict(s.host_handle, stamp.window, stamp.rev)
+    } else {
+        ui.LinuxHost.receipt_arm(s.host_handle, stamp.window, stamp.rev)
+    }
+    if serial == 0u64 {
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
+    if !s.tree.submit_present(sub) { return false }
+    if s.strict_receipts { s.tree.hold_presentation_authority(stamp) }
+    s.pending = .Some(PendingReceipt {
+        host_handle: s.host_handle
+        device_gen: s.device_gen
+        layer_gen: s.layer_gen
+        window_id: stamp.window
+        stamp
+        submit_serial: serial
+        armed_ns: if s.strict_receipts { ui.WindowHost.now_ns() } else { 0u64 }
+    })
+    s.stats.armed += 1u64
+    true
+}
+
 priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool) -> bool needs { ui.WindowHost, ui.LinuxHost } {
     if s.closed || !s.window.is_open() { return false }
     s.sync_identity()
     if s.device_lost { return false }
     let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if s.strict_receipts { clear_staged_window_a11y(mut s.window) }
     if kind is .Idle && !s.window.has_pending_submit() { return false }
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }
@@ -413,31 +482,7 @@ priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool)
         s.last_outcome = .Unknown { receipt: rec }
         return false
     }
-    let serial = ui.LinuxHost.receipt_arm(s.host_handle, stamp.window, stamp.rev)
-    if serial == 0u64 {
-        let rec = vein_ui_engine.FrameReceipt {
-            host_handle: s.host_handle
-            device_gen: s.device_gen
-            layer_gen: s.layer_gen
-            stamp
-            submit_serial: 0u64
-            status: .Unknown
-        }
-        s.stats.unknown += 1u64
-        s.last_outcome = .Unknown { receipt: rec }
-        return false
-    }
-    let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
-    if !s.tree.submit_present(sub) { return false }
-    s.pending = .Some(PendingReceipt {
-        host_handle: s.host_handle
-        device_gen: s.device_gen
-        layer_gen: s.layer_gen
-        window_id: stamp.window
-        stamp
-        submit_serial: serial
-    })
-    s.stats.armed += 1u64
+    if !s.arm_pending_submission(stamp) { return false }
     let empty: [u8; 0] = []
     let _ = if offscreen {
         s.window.flush_offscreen(empty, kind, false)
@@ -499,14 +544,32 @@ priv fn LinuxSession.validate_record(mut s: LinuxSession, rec: ui.LinuxReceiptRe
         s.last_outcome = .RejectedStale
         return s.last_outcome
     }
+    // In strict WSI mode no DISPLAYED receipt is valid yet. Reject injected,
+    // fabricated or contradictory receipts without consuming a pending submit.
+    if s.strict_receipts && !strict_wsi_receipt_admissible(rec) {
+        s.stats.rejected_stale += 1u64
+        s.last_outcome = .RejectedStale
+        return s.last_outcome
+    }
     if rec.status == ui.LINUX_RECEIPT_PENDING {
         return .None
     }
     s.pending = .None
     s.last_finalized_serial = rec.submit_serial
     let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
+    if s.strict_receipts && rec.status == ui.LINUX_RECEIPT_SUBMITTED {
+        s.tree.settle_unwitnessed_present(sub)
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: rec.host_handle, device_gen: rec.device_gen, layer_gen: rec.layer_gen,
+            stamp: p.stamp, submit_serial: rec.submit_serial, status: .Unknown
+        }
+        s.stats.submitted += 1u64
+        s.last_outcome = .Submitted { receipt: fr }
+        return s.last_outcome
+    }
     if rec.status == ui.LINUX_RECEIPT_UNKNOWN {
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if s.strict_receipts { s.tree.settle_unwitnessed_present(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -520,7 +583,8 @@ priv fn LinuxSession.validate_record(mut s: LinuxSession, rec: ui.LinuxReceiptRe
         return s.last_outcome
     }
     if rec.status == ui.LINUX_RECEIPT_DROPPED {
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if s.strict_receipts { s.tree.settle_unwitnessed_present(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -565,7 +629,7 @@ priv fn LinuxSession.validate_record(mut s: LinuxSession, rec: ui.LinuxReceiptRe
 }
 
 priv fn ReceiptOutcome.is_settlement(o: ReceiptOutcome) -> bool {
-    o is .Promoted { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
+    o is .Promoted { .. } | .Submitted { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
 }
 
 pub fn LinuxSession.poll_receipts(mut s: LinuxSession) -> ReceiptOutcome needs { ui.WindowHost, ui.LinuxHost } {
@@ -581,6 +645,17 @@ pub fn LinuxSession.poll_receipts(mut s: LinuxSession) -> ReceiptOutcome needs {
                 latest = out
             }
         }
+    }
+    if s.strict_receipts && s.pending is .Some(p) && strict_wsi_receipt_expired(p.armed_ns, ui.WindowHost.now_ns()) {
+        // Native flush has already returned synchronously. A missing mailbox
+        // receipt cannot prove display. Retire this exact submission once.
+        s.retire_pending_as_dropped()
+        let fr = vein_ui_engine.FrameReceipt {
+            host_handle: p.host_handle, device_gen: p.device_gen, layer_gen: p.layer_gen,
+            stamp: p.stamp, submit_serial: p.submit_serial, status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        latest = .Unknown { receipt: fr }
     }
     if !(latest is .None) { s.last_outcome = latest }
     latest

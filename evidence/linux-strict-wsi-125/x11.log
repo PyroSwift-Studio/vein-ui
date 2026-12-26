@@ -1,0 +1,1 @@
+ui linux: no Wayland (WAYLAND_DISPLAY) or X11 (DISPLAY) display to open a window on

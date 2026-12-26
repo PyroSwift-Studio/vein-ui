@@ -1,0 +1,17 @@
+query-v2 test scope=reaching
+vein_linux_host.LinuxResourceBridge manages bounded leases, resize, suspend, recreate, real device loss, and zero-leak teardown (depth 0, Direct) unprepared
+vein_linux_host.strict FreeType same arm and resource flight path, legacy and offscreen compatible (depth 0, Direct) unprepared
+vein_linux_host.strict native API submission retires an image lease without confirmed lifecycle (depth 0, Direct) unprepared
+refused vein_linux_host.LinuxResourceBridge manages bounded leases, resize, suspend, recreate, real device loss, and zero-leak teardown: [check] rejected dot_call: no method `.arm_pending_submission` on `vein_host_linux.LinuxSession` (vein_host_linux.LinuxSession.step_and_present_freetype_with) at host_linux/ime_clipboard.blood:222:9 (expr 119)
+   --> host_linux/ime_clipboard.blood:222:9
+    |
+222 |     if !s.arm_pending_submission(stamp) { return false }
+refused vein_linux_host.strict FreeType same arm and resource flight path, legacy and offscreen compatible: [check] rejected dot_call: no method `.arm_pending_submission` on `vein_host_linux.LinuxSession` (vein_host_linux.LinuxSession.step_and_present_freetype_with) at host_linux/ime_clipboard.blood:222:9 (expr 119)
+   --> host_linux/ime_clipboard.blood:222:9
+    |
+222 |     if !s.arm_pending_submission(stamp) { return false }
+refused vein_linux_host.strict native API submission retires an image lease without confirmed lifecycle: [check] rejected dot_call: no method `.arm_pending_submission` on `vein_host_linux.LinuxSession` (vein_host_linux.LinuxSession.step_and_present_freetype_with) at host_linux/ime_clipboard.blood:222:9 (expr 119)
+   --> host_linux/ime_clipboard.blood:222:9
+    |
+222 |     if !s.arm_pending_submission(stamp) { return false }
+listed=0 picked=9 executed=6 passed=6 failed=0 skipped=0 refused=3
