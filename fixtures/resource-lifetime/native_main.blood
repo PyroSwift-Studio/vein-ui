@@ -1,0 +1,369 @@
+namespace vein_resource_lifetime
+
+fn rgba_checker(w: u64, h: u64, r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 4u64 + y / 4u64) % 2u64) == 0u64
+            px.push(if even { r1 } else { r2 })
+            px.push(if even { g1 } else { g2 })
+            px.push(if even { b1 } else { b2 })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn fixture_nodes(slot: u32, note_val: str, status: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: status.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(64.0, 64.0)
+                },
+                vein_ui_engine.Node {
+                    key: "canvas_box"
+                    kind: .Rect
+                    layout: ui.Box.fixed(120.0, 32.0)
+                    paint: vein_ui_engine.NodePaint {
+                        bg: .Some(ui.Color.from_rgb(0x1f6febu32, 1.0))
+                        radius: 8.0
+                    }
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "State", value: note_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 34.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "action"
+                    kind: .Button { label: "Commit Action", action: 901u64, enabled: true }
+                    layout: ui.Box.fixed(130.0, 32.0)
+                },
+            ]
+        }
+    ]
+}
+
+fn commit_nodes_ok(mut s: vein_host_mac.MacSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+fn pump_until_confirmed(
+    mut br: vein_host_mac.MacResourceBridge,
+    mut s: vein_host_mac.MacSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _tick in 0u64..180u64 {
+        match br.poll_and_settle(mut s) {
+            .Ok(.Promoted { receipt }) => return .Some(receipt)
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        let n = s.poll_events(16u64, mut ev)
+        for i in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+fn warmup_until_promoted(
+    mut br: vein_host_mac.MacResourceBridge,
+    mut s: vein_host_mac.MacSession,
+    leases: [vein_ui_engine.ResourceLease],
+    slot: u32,
+    note_val: str,
+    title: str,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.MacReceiptHost } {
+    for _attempt in 0u64..10u64 {
+        for _d in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n {
+                let _ = s.route_host_event(ev[i])
+                if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+            }
+        }
+        if s.backing_request() is .Some(_) { let _ = s.sync_backing() }
+        if !commit_nodes_ok(mut s, fixture_nodes(slot, note_val.clone(), title.clone())) { return .None }
+        match br.step_and_present_with(mut s, leases) {
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) {
+            return .Some(rec)
+        }
+    }
+    .None
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+priv fn run_native_resource_lifetime() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
+    let .Some(s) = vein_host_mac.MacSession.open(
+        360.0, 260.0, "Vein Mac Resource Lifetime Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 2u8 }
+    let br = vein_host_mac.MacResourceBridge.open_for(s, 8u64, 4u64, 16u64)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let code: u8 = 0u8
+    let note_id = vein_ui_engine.node_id("panel", "note")
+    let tex_id = vein_ui_engine.node_id("panel", "texture")
+
+    // Stage 1: Upload initial RGBA8 resource lease, commit initial field state, edit field,
+    // and verify genuine #27 MTLDrawable confirmation.
+    let img1 = rgba_checker(16u64, 16u64, 240u8, 60u8, 40u8, 30u8, 30u8, 40u8)
+    let l1 = match br.upload_image(mut s, img1.view_of(), 16u64, 16u64) {
+        .Ok(lease) => lease
+        .Err(_) => { code = 10u8; vein_ui_engine.ResourceLease.invalid() }
+    }
+    let stamp1 = ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    let pt1: u64 = 0u64
+    let dgen1 = s.device_gen()
+    let lgen1 = s.layer_gen()
+    if code == 0u8 {
+        if warmup_until_promoted(mut br, mut s, [l1], l1.slot, "initial", "Stage 1 Live", mut ev) is .Some(rec1) {
+            stamp1 = rec1.stamp
+            pt1 = rec1.presented_ns() ?? 0u64
+            if pt1 == 0u64 { code = 11u8 }
+        } else { code = 12u8 }
+    }
+    // Mutate logical field state through public Tree.edit_field contract so later stages prove preservation.
+    if code == 0u8 {
+        s.input(.Focus { id: note_id })
+        let .Some(pick_note) = s.control(note_id) else { code = 13u8; vein_host_mac.MacSession.close(move s); return code }
+        let .Some(route_note) = s.field_route(note_id) else { code = 14u8; vein_host_mac.MacSession.close(move s); return code }
+        if !s.edit_field(pick_note, ui.FieldChange {
+            operation: .Paste
+            selection: ui.FieldSelection { anchor: 0u64, caret: 7u64 }
+            text: "persisted-across-recovery"
+            basis: .Some(route_note.text_rev)
+        }) { code = 15u8 }
+        if s.value_of(note_id) != .Some("persisted-across-recovery") { code = 16u8 }
+    }
+    if code == 0u8 {
+        log_line("RESOURCE_LIVE_1 dgen=$dgen1 lgen=$lgen1 slot=${l1.slot} presented_ns=$pt1")
+    }
+
+    // Stage 2: In-flight replacement + real Mac resize (BlockedOnResize -> finish_resize -> layer_gen bump).
+    let l2 = vein_ui_engine.ResourceLease.invalid()
+    let stamp2 = stamp1
+    let pt2: u64 = 0u64
+    let lgen2 = lgen1
+    if code == 0u8 {
+        // Submit a live frame referencing l1 first so l1 is in-flight when replaced.
+        if !commit_nodes_ok(mut s, fixture_nodes(l1.slot, s.value_of(note_id) ?? "", "Stage 2 Pre-Replace")) { code = 20u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, [l1]) is .Ok(_)) { code = 21u8 }
+        let img2 = rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
+        if code == 0u8 {
+            match br.replace_image(mut s, l1, img2.view_of(), 32u64, 32u64) {
+                .Ok(next_l) => { l2 = next_l }
+                .Err(_) => { code = 22u8 }
+            }
+        }
+        // l1 is retired-pending while its flight is in progress; must NOT be reclaimed yet!
+        if code == 0u8 && br.stats().pool.retired_pending_count != 1u64 { code = 23u8 }
+        if code == 0u8 && !(br.pool.validate_lease(l1) is .Err(.StaleHandle)) { code = 24u8 }
+        // Settle the in-flight frame -> l1 is now reclaimed and its Metal image released.
+        if code == 0u8 {
+            if pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 25u8 }
+            if code == 0u8 && (br.stats().pool.retired_pending_count != 0u64 || br.stats().reclaimed_gpu_textures != 1u64) {
+                code = 26u8
+            }
+        }
+        // Now trigger real macOS resize -> BlockedOnResize until finish_resize -> new #27 receipt.
+        if code == 0u8 {
+            if !(br.begin_resize(mut s, 520u32, 340u32) is .Ok(_)) { code = 27u8 }
+            if code == 0u8 && !(br.can_present(s) is .Err(.BlockedOnResize)) { code = 28u8 }
+            for _d in 0u64..4u64 {
+                let n = s.poll_events(16u64, mut ev)
+                for i in 0u64..n { let _ = s.route_host_event(ev[i]) }
+            }
+            if code == 0u8 && !(br.finish_resize(mut s) is .Ok(_)) { code = 29u8 }
+            lgen2 = s.layer_gen()
+            if code == 0u8 && lgen2 == lgen1 { code = 30u8 }
+            if code == 0u8 && !commit_nodes_ok(mut s, fixture_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Resized")) { code = 31u8 }
+            if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 32u8 }
+            if code == 0u8 {
+                if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec2) {
+                    stamp2 = rec2.stamp
+                    pt2 = rec2.presented_ns() ?? 0u64
+                    if pt2 <= pt1 { code = 33u8 }
+                } else { code = 34u8 }
+            }
+        }
+    }
+    if code == 0u8 {
+        log_line("RESIZE_REPLACE_2 lgen=$lgen2 old_reclaimed=${br.stats().reclaimed_gpu_textures} new_slot=${l2.slot} presented_ns=$pt2")
+    }
+
+    // Stage 3: Real macOS hide / suspend -> Hidden disarm (0 encodes) -> resume -> confirmed receipt.
+    let pt3: u64 = 0u64
+    if code == 0u8 {
+        if !(br.suspend(mut s) is .Ok(_)) { code = 40u8 }
+        if code == 0u8 && !(br.can_present(s) is .Err(.SurfaceUnavailable)) { code = 41u8 }
+        if code == 0u8 && s.frame_schedule().decision != .Hidden { code = 42u8 }
+        let enc_before = s.encodes_count()
+        for _k in 0u64..6u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i in 0u64..n { let _ = s.route_host_event(ev[i]) }
+            if br.step_and_present_with(mut s, [l2]) is .Ok(_) { code = 43u8 }
+        }
+        if code == 0u8 && s.encodes_count() != enc_before { code = 44u8 }
+        if code == 0u8 && !(br.resume(mut s) is .Ok(_)) { code = 45u8 }
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, [l2], l2.slot, s.value_of(note_id) ?? "", "Stage 3 Resumed", mut ev) is .Some(rec3) {
+                pt3 = rec3.presented_ns() ?? 0u64
+                if pt3 <= pt2 { code = 46u8 }
+            } else { code = 47u8 }
+        }
+        if code == 0u8 && s.value_of(note_id) != .Some("persisted-across-recovery") { code = 48u8 }
+    }
+    if code == 0u8 {
+        log_line("HIDE_SUSPEND_3 encodes_during_suspend=0 presented_ns=$pt3")
+    }
+
+    // Stage 4: Live Window.detach + Window.adopt surface recreation -> layer_gen bump + stale stamp rejected.
+    let pt4: u64 = 0u64
+    let lgen4 = lgen2
+    if code == 0u8 {
+        let (adopted_s, adopt_res) = br.adopt_surface(move s, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        s = move adopted_s
+        if !(adopt_res is .Ok(_)) { code = 50u8 }
+        lgen4 = s.layer_gen()
+        if code == 0u8 && lgen4 == lgen2 { code = 51u8 }
+        if code == 0u8 && s.value_of(note_id) != .Some("persisted-across-recovery") { code = 52u8 }
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, [l2], l2.slot, s.value_of(note_id) ?? "", "Stage 4 Adopted", mut ev) is .Some(rec4) {
+                pt4 = rec4.presented_ns() ?? 0u64
+                if pt4 <= pt3 { code = 53u8 }
+                // Old stamp1 from before recreation/resize must fail input routing with StaleEpoch!
+                if !(s.route_input(stamp1, .PointerMove { x: 20.0, y: 20.0 }) is .Rejected { reason: .StaleEpoch }) {
+                    code = 54u8
+                }
+            } else { code = 55u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("ADOPT_RECREATE_4 lgen=$lgen4 presented_ns=$pt4")
+    }
+
+    // Stage 5: Full NSWindow recreation (new host_handle + new device_gen) -> old device_gen lease rejected!
+    let l3 = vein_ui_engine.ResourceLease.invalid()
+    let pt5: u64 = 0u64
+    let dgen5 = dgen1
+    if code == 0u8 {
+        let .Some(s_new) = br.recreate_window(
+            move s, 420.0, 280.0, "Vein Mac Recreated Window", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {},
+        ) else { return 60u8 }
+        s = move s_new
+        dgen5 = s.device_gen()
+        if dgen5 == dgen1 || dgen5 == 0u64 { code = 61u8 }
+        // Old l2 from dgen1 MUST be rejected with StaleHandle on the recreated device_gen!
+        if code == 0u8 && !(br.pool.validate_lease(l2) is .Err(.StaleHandle)) { code = 62u8 }
+        if code == 0u8 && br.step_and_present_with(mut s, [l2]) != .Err(.StaleHandle) { code = 63u8 }
+        if code == 0u8 && s.value_of(note_id) != .Some("persisted-across-recovery") { code = 64u8 }
+        let img3 = rgba_checker(24u64, 24u64, 240u8, 190u8, 30u8, 40u8, 30u8, 20u8)
+        if code == 0u8 {
+            match br.upload_image(mut s, img3.view_of(), 24u64, 24u64) {
+                .Ok(next_l) => { l3 = next_l }
+                .Err(_) => { code = 65u8 }
+            }
+        }
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, [l3], l3.slot, s.value_of(note_id) ?? "", "Stage 5 Recreated", mut ev) is .Some(rec5) {
+                pt5 = rec5.presented_ns() ?? 0u64
+                if pt5 <= pt4 { code = 66u8 }
+            } else { code = 67u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("WINDOW_RECREATE_5 dgen=$dgen5 slot=${l3.slot} presented_ns=$pt5")
+    }
+
+    // Stage 6: Simulated device loss + explicit NoAdapter/DeviceLost errors -> recovery with preserved state!
+    let l4 = vein_ui_engine.ResourceLease.invalid()
+    let pt6: u64 = 0u64
+    let dgen6 = dgen5
+    if code == 0u8 {
+        br.set_simulated_no_adapter(true)
+        if !(br.can_present(s) is .Err(.NoAdapter)) { code = 70u8 }
+        br.set_simulated_no_adapter(false)
+
+        br.simulate_device_loss(mut s)
+        if code == 0u8 && !(br.can_present(s) is .Err(.DeviceLost)) { code = 71u8 }
+        if code == 0u8 && br.step_and_present_with(mut s, [l3]) != .Err(.DeviceLost) { code = 72u8 }
+        if code == 0u8 && s.value_of(note_id) != .Some("persisted-across-recovery") { code = 73u8 }
+
+        let .Some(s_rec) = br.recover_from_device_loss(
+            move s, 420.0, 280.0, "Vein Mac Recovered Window", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {},
+        ) else { return 74u8 }
+        s = move s_rec
+        dgen6 = s.device_gen()
+        if dgen6 == dgen5 || dgen6 == 0u64 { code = 75u8 }
+        let img4 = rgba_checker(16u64, 16u64, 140u8, 80u8, 250u8, 20u8, 20u8, 50u8)
+        if code == 0u8 {
+            match br.upload_image(mut s, img4.view_of(), 16u64, 16u64) {
+                .Ok(next_l) => { l4 = next_l }
+                .Err(_) => { code = 76u8 }
+            }
+        }
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, [l4], l4.slot, s.value_of(note_id) ?? "", "Stage 6 Recovered", mut ev) is .Some(rec6) {
+                pt6 = rec6.presented_ns() ?? 0u64
+                if pt6 <= pt5 { code = 77u8 }
+                if s.presented_rect_of(tex_id) is .None { code = 78u8 }
+            } else { code = 79u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("SIM_DEVICE_LOSS_6 dgen=$dgen6 slot=${l4.slot} presented_ns=$pt6 state_preserved=1")
+    }
+
+    // Stage 7: Teardown & strict zero-leak verification.
+    br.teardown(mut s)
+    let st = br.stats()
+    if code == 0u8 {
+        if st.pool.active_count != 0u64 || st.pool.retired_pending_count != 0u64
+            || st.pool.in_flight_count != 0u64 || st.pool.live_bytes_estimate != 0u64 {
+            code = 80u8
+        }
+        if st.pool.allocated_total != st.pool.reclaimed_total || st.reclaimed_gpu_textures != st.metal_uploads {
+            code = 81u8
+        }
+        if st.explicit_errors < 4u64 || st.warm_heap_allocs_delta != 0u64 {
+            code = 82u8
+        }
+    }
+    if code == 0u8 {
+        log_line("TEARDOWN_ZERO_LEAKS_7 allocated=${st.pool.allocated_total} reclaimed=${st.pool.reclaimed_total} gpu_uploads=${st.metal_uploads} gpu_reclaimed=${st.reclaimed_gpu_textures} warm_alloc_delta=${st.warm_heap_allocs_delta} explicit_errors=${st.explicit_errors}")
+        log_line("RESOURCE_LIFETIME_NATIVE_OK")
+    } else {
+        std.sys.Stdio.eprintln("RESOURCE_LIFETIME_NATIVE_FAIL code=$code active=${st.pool.active_count} pending=${st.pool.retired_pending_count} flights=${st.pool.in_flight_count} alloc=${st.pool.allocated_total} reclaim=${st.pool.reclaimed_total} gpu_up=${st.metal_uploads} gpu_rel=${st.reclaimed_gpu_textures} errs=${st.explicit_errors} warm_alloc=${st.warm_heap_allocs_delta}")
+    }
+    vein_host_mac.MacSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacReceiptHost, std.sys.SystemStdio } { run_native_resource_lifetime() }
+}

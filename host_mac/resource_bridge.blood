@@ -1,0 +1,619 @@
+namespace vein_host_mac
+
+@derive(Copy, Eq, Show)
+pub struct MacResourceStats {
+    pool: vein_ui_engine.ResourceStats
+    reclaimed_gpu_textures: u64
+    metal_uploads: u64
+    resizes: u64
+    recreates: u64
+    adopts: u64
+    suspends: u64
+    simulated_losses: u64
+    recoveries: u64
+    explicit_errors: u64
+    warm_heap_allocs_delta: u64
+}
+
+/// Bridges `MacSession` (`Window` + `Tree` + `#27` `MacReceiptHost`) to Vein's portable
+/// `ResourcePool` and `SurfaceLifecycle` (`#17`), guaranteeing retire-after-in-flight
+/// Metal texture release, explicit typed recovery errors, and zero leaked leases.
+pub struct MacResourceBridge {
+    pool: vein_ui_engine.ResourcePool
+    lifecycle: vein_ui_engine.SurfaceLifecycle
+    simulated_no_adapter: bool = false
+    simulated_loss: bool = false
+    reclaimed_gpu_textures: u64 = 0u64
+    metal_uploads: u64 = 0u64
+    adopts: u64 = 0u64
+    explicit_errors: u64 = 0u64
+    warm_heap_allocs_delta: u64 = 0u64
+}
+
+pub fn MacSession.backing_request(s: MacSession) -> Option<vein_ui_engine.BackingRequest> {
+    s.tree.backing_request()
+}
+
+pub fn MacSession.frame_schedule(s: MacSession) -> vein_ui_engine.FrameSchedule {
+    s.tree.frame_schedule()
+}
+
+pub fn MacSession.route_input(
+    mut s: MacSession,
+    stamp: ui.authority.Stamp,
+    ev: vein_ui_engine.NormalizedInput,
+) -> vein_ui_engine.RoutedInput {
+    s.tree.route_input(stamp, ev)
+}
+
+pub fn MacSession.field_route(s: MacSession, id: ui.Id) -> Option<ui.authority.FieldRoute> {
+    s.tree.field_route(id)
+}
+
+pub fn MacSession.edit_field(
+    mut s: MacSession,
+    pick: ui.authority.Pick,
+    change: ui.FieldChange,
+) -> bool {
+    s.tree.edit_field(pick, change)
+}
+
+pub fn MacSession.encodes_count(s: MacSession) -> u64 {
+    s.window.core.presented
+}
+
+pub fn MacResourceBridge.open_for(
+    s: MacSession,
+    max_textures: u64,
+    max_flights: u64,
+    max_uses: u64,
+) -> MacResourceBridge {
+    let pool = vein_ui_engine.ResourcePool.new(
+        max_textures,
+        max_flights,
+        max_uses,
+        s.device_gen,
+        s.layer_gen,
+    )
+    let lifecycle = vein_ui_engine.SurfaceLifecycle.new(
+        s.window_id,
+        s.host_handle,
+        s.device_gen,
+        s.layer_gen,
+    )
+    MacResourceBridge { pool, lifecycle }
+}
+
+pub fn MacResourceBridge.stats(br: MacResourceBridge) -> MacResourceStats {
+    MacResourceStats {
+        pool: br.pool.stats()
+        reclaimed_gpu_textures: br.reclaimed_gpu_textures
+        metal_uploads: br.metal_uploads
+        resizes: br.lifecycle.resize_count
+        recreates: br.lifecycle.recreate_count
+        adopts: br.adopts
+        suspends: br.lifecycle.suspend_count
+        simulated_losses: br.lifecycle.device_loss_count
+        recoveries: br.lifecycle.recovery_count
+        explicit_errors: br.explicit_errors
+        warm_heap_allocs_delta: br.warm_heap_allocs_delta
+    }
+}
+
+pub fn MacResourceBridge.lifecycle(br: MacResourceBridge) -> vein_ui_engine.SurfaceLifecycle {
+    br.lifecycle
+}
+
+pub fn MacResourceBridge.set_simulated_no_adapter(mut br: MacResourceBridge, absent: bool) {
+    br.simulated_no_adapter = absent
+}
+
+priv fn MacResourceBridge.record_err(
+    mut br: MacResourceBridge,
+    err: vein_ui_engine.RecoveryError,
+) -> vein_ui_engine.RecoveryError {
+    br.explicit_errors += 1u64
+    br.lifecycle.last_error = .Some(err)
+    err
+}
+
+priv fn retire_pending_for_bridge(mut s: MacSession) {
+    if s.pending is .Some(p) {
+        let sub = ui.authority.Submission {
+            stamp: p.stamp
+            device_gen: p.device_gen
+            fence: p.submit_serial
+        }
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.submit_serial > s.last_finalized_serial {
+            s.last_finalized_serial = p.submit_serial
+        }
+        s.pending = .None
+    }
+}
+
+pub fn MacResourceBridge.can_present(
+    mut br: MacResourceBridge,
+    s: MacSession,
+) -> Result<(), vein_ui_engine.RecoveryError> {
+    if br.simulated_no_adapter {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if br.simulated_loss {
+        return .Err(br.record_err(.DeviceLost))
+    }
+    if s.closed || !s.window.is_open() {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    if s.device_gen == 0u64 {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if s.layer_gen == 0u64 || !s.tree.environment().visible {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    if s.tree.backing_request() is .Some(_) {
+        return .Err(br.record_err(.BlockedOnResize))
+    }
+    match br.lifecycle.can_present() {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Uploads `rgba` to Metal via `Window.upload_image` and acquires a generation-checked
+/// `ResourceLease` from `ResourcePool`. Releases the Metal texture immediately if pool
+/// capacity rejects the lease, preventing GPU resource leaks.
+pub fn MacResourceBridge.upload_image(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+    rgba: [u8],
+    w: u64,
+    h: u64,
+) -> Result<vein_ui_engine.ResourceLease, vein_ui_engine.RecoveryError> needs { ui.WindowHost } {
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    if w == 0u64 || h == 0u64 || w > 16384u64 || h > 16384u64 || rgba.len < w * h * 4u64 {
+        return .Err(br.record_err(.InvalidHandle))
+    }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() {
+        return .Err(br.record_err(.CapacityExhausted))
+    }
+    br.metal_uploads += 1u64
+    match br.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(lease) => .Ok(lease)
+        .Err(e) => {
+            s.window.release_image(img)
+            .Err(br.record_err(e))
+        }
+    }
+}
+
+/// Uploads a fresh Metal image generation and retires `old_lease` without calling
+/// `Window.release_image` until all in-flight `#27` receipts referencing `old_lease` settle.
+pub fn MacResourceBridge.replace_image(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+    old_lease: vein_ui_engine.ResourceLease,
+    rgba: [u8],
+    w: u64,
+    h: u64,
+) -> Result<vein_ui_engine.ResourceLease, vein_ui_engine.RecoveryError> needs { ui.WindowHost } {
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    if w == 0u64 || h == 0u64 || w > 16384u64 || h > 16384u64 || rgba.len < w * h * 4u64 {
+        return .Err(br.record_err(.InvalidHandle))
+    }
+    match br.pool.validate_lease(old_lease) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(br.record_err(e))
+    }
+    let img = s.window.upload_image(rgba, w, h)
+    if img.is_none() {
+        return .Err(br.record_err(.CapacityExhausted))
+    }
+    br.metal_uploads += 1u64
+    let new_lease = match br.pool.acquire(img.raw, .Image, w.to_u32(), h.to_u32()) {
+        .Ok(l) => l
+        .Err(e) => {
+            s.window.release_image(img)
+            return .Err(br.record_err(e))
+        }
+    }
+    match br.pool.retire(old_lease) {
+        .Ok(()) => .Ok(new_lease)
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Retires `lease` in `ResourcePool` and releases its Metal image only if no in-flight
+/// `#27` frame references it.
+pub fn MacResourceBridge.retire_image(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+    lease: vein_ui_engine.ResourceLease,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost } {
+    match br.pool.retire(lease) {
+        .Ok(()) => {
+            let _ = br.reclaim_retired(mut s)
+            .Ok(())
+        }
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Drains all unreferenced retired leases from `ResourcePool` and frees their Metal textures.
+pub fn MacResourceBridge.reclaim_retired(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) -> u64 needs { ui.WindowHost } {
+    let released: u64 = 0u64
+    while br.pool.reclaim_one() is .Some(dead) {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+        released += 1u64
+    }
+    released
+}
+
+/// Validates every lease in `leases`, steps & submits the native Mac frame with `#27` arming,
+/// and records the bounded `ResourceFlight` tied to the armed submission serial.
+pub fn MacResourceBridge.step_and_present_with(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+    leases: [vein_ui_engine.ResourceLease],
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    match br.can_present(s) {
+        .Ok(()) => ()
+        .Err(e) => return .Err(e)
+    }
+    for i in 0u64..leases.len {
+        match br.pool.validate_lease(leases[i]) {
+            .Ok(()) => ()
+            .Err(e) => return .Err(br.record_err(e))
+        }
+    }
+    if !s.step_and_present() {
+        return .Err(br.record_err(.PresentFailed))
+    }
+    let .Some(pending) = s.pending_receipt() else {
+        return .Err(br.record_err(.PresentFailed))
+    }
+    match br.pool.submit_frame(pending.stamp, pending.submit_serial, leases) {
+        .Ok(flight) => .Ok(flight)
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Polls `#27` `MacReceiptHost` receipts, settles the matching `ResourcePool` flight, and
+/// reclaims retired Metal textures whose in-flight references have all completed.
+pub fn MacResourceBridge.poll_and_settle(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) -> Result<ReceiptOutcome, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if br.simulated_no_adapter {
+        return .Err(br.record_err(.NoAdapter))
+    }
+    if br.simulated_loss {
+        return .Err(br.record_err(.DeviceLost))
+    }
+    let pre_pending = s.pending_receipt()
+    let out = s.poll_receipts()
+    match out {
+        .Promoted { receipt } => {
+            let a0 = std.perf.heap_allocs()
+            let res = br.pool.settle_receipt(receipt)
+            let _ = br.reclaim_retired(mut s)
+            let da = std.perf.heap_allocs() - a0
+            br.warm_heap_allocs_delta += da
+            match res {
+                .Ok(()) => {
+                    br.lifecycle.note_confirmed(receipt)
+                    .Ok(out)
+                }
+                .Err(e) => .Err(br.record_err(e))
+            }
+        }
+        .Dropped { receipt } | .Unknown { receipt } => {
+            let _ = br.pool.settle_receipt(receipt)
+            let _ = br.reclaim_retired(mut s)
+            .Err(br.record_err(.PresentFailed))
+        }
+        .RejectedZeroTime => {
+            if pre_pending is .Some(p) {
+                let drop_rec = vein_ui_engine.FrameReceipt {
+                    host_handle: p.host_handle
+                    device_gen: p.device_gen
+                    layer_gen: p.layer_gen
+                    stamp: p.stamp
+                    submit_serial: p.submit_serial
+                    status: .Dropped
+                }
+                let _ = br.pool.settle_receipt(drop_rec)
+                let _ = br.reclaim_retired(mut s)
+            }
+            .Err(br.record_err(.PresentFailed))
+        }
+        .RejectedClosed => .Err(br.record_err(.SurfaceUnavailable))
+        .RejectedStale | .RejectedForeign | .RejectedDuplicate => {
+            .Err(br.record_err(.StaleHandle))
+        }
+        .None => .Ok(.None)
+    }
+}
+
+/// Begins a native Mac resize (`set_logical_size` -> `BackingRequest` + `layer_gen` bump).
+pub fn MacResourceBridge.begin_resize(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+    w_pt: u32,
+    h_pt: u32,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    br.lifecycle.begin_resize()
+    s.set_logical_size(w_pt, h_pt)
+    let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    .Ok(())
+}
+
+/// Observes live `NSWindow` / `CAMetalLayer` backing geometry and completes the resize.
+pub fn MacResourceBridge.finish_resize(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if !s.sync_backing() {
+        return .Err(br.record_err(.BlockedOnResize))
+    }
+    match br.lifecycle.complete_resize(s.layer_gen) {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Suspends / hides the native Mac surface (`set_visible(false)` + `Environment.visible = false`),
+/// disarming scheduling while preserving logical state and live leases.
+pub fn MacResourceBridge.suspend(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    s.window.set_visible(false)
+    let env = vein_ui_engine.Environment { visible: false, ..s.tree.environment() }
+    if !s.tree.set_environment(env) {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    retire_pending_for_bridge(mut s)
+    let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, false)
+    for dead in dead_list {
+        s.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    br.lifecycle.suspend()
+    .Ok(())
+}
+
+/// Resumes a suspended/hidden Mac surface (`set_visible(true)` + `Environment.visible = true`).
+pub fn MacResourceBridge.resume(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) -> Result<(), vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.MacReceiptHost } {
+    if br.simulated_loss { return .Err(br.record_err(.DeviceLost)) }
+    if s.closed || !s.window.is_open() { return .Err(br.record_err(.SurfaceUnavailable)) }
+    s.window.set_visible(true)
+    s.sync_identity()
+    let env = vein_ui_engine.Environment { visible: true, ..s.tree.environment() }
+    if !s.tree.set_environment(env) {
+        return .Err(br.record_err(.SurfaceUnavailable))
+    }
+    match br.lifecycle.resume(s.host_handle, s.device_gen, s.layer_gen) {
+        .Ok(()) => .Ok(())
+        .Err(e) => .Err(br.record_err(e))
+    }
+}
+
+/// Recreates the underlying Mac shell via `Window.detach` + `Window.adopt`, bumping `layer_gen`
+/// and retiring any pending receipt while preserving `Tree` logical state.
+pub fn MacResourceBridge.adopt_surface(
+    mut br: MacResourceBridge,
+    move s: MacSession,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> (MacSession, Result<(), vein_ui_engine.RecoveryError>) needs { ui.WindowHost, ui.MacReceiptHost } {
+    br.lifecycle.begin_recreate()
+    br.adopts += 1u64
+    let adopted = s.adopt(theme, mode)
+    if adopted.closed || !adopted.window.is_open() {
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let err = br.record_err(.SurfaceUnavailable)
+        return (move adopted, .Err(err))
+    }
+    adopted.tree.prepare_surface_recovery()
+    let dead_list = br.pool.invalidate_for_recovery(adopted.device_gen, adopted.layer_gen, false)
+    for dead in dead_list {
+        adopted.window.release_image(ui.ImageId { raw: dead.slot })
+        br.reclaimed_gpu_textures += 1u64
+    }
+    match br.lifecycle.complete_recreate(adopted.host_handle, adopted.device_gen, adopted.layer_gen) {
+        .Ok(()) => (move adopted, .Ok(()))
+        .Err(e) => (move adopted, .Err(br.record_err(e)))
+    }
+}
+
+/// Destroys the old `ui.Window` and opens a fresh `ui.Window` (new `host_handle`, new `device_gen`,
+/// new `layer_gen`), retiring all old-device Metal textures and preserving `Tree` logical state.
+pub fn MacResourceBridge.recreate_window(
+    mut br: MacResourceBridge,
+    move s: MacSession,
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Option<MacSession> needs { ui.WindowHost, ui.MacReceiptHost } {
+    br.lifecycle.begin_recreate()
+    let MacSession {
+        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+    } = move s
+    let old_dead = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in old_dead {
+        if window.is_open() {
+            window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    if window.is_open() { window.close() }
+
+    let new_win = ui.Window.open(w, h, title, theme, mode)
+    if !new_win.is_open() {
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let _ = br.record_err(.SurfaceUnavailable)
+        return .None
+    }
+    let new_handle = new_win.host_handle()
+    let .Some(ident) = query_identity(new_handle) else {
+        new_win.close()
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.lifecycle.complete_recreate(0u64, 0u64, 0u64)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    tree.prepare_surface_recovery()
+    let _ = br.pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, true)
+    match br.lifecycle.complete_recreate(new_handle, ident.device_gen, ident.layer_gen) {
+        .Ok(()) => ()
+        .Err(.SurfaceUnavailable) => {
+            let _ = br.record_err(.SurfaceUnavailable)
+        }
+        .Err(e) => {
+            let _ = br.record_err(e)
+            new_win.close()
+            vein_ui_engine.Tree.close(move tree)
+            return .None
+        }
+    }
+    .Some(MacSession {
+        window: move new_win
+        tree: move tree
+        host_handle: new_handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+/// Simulates GPU device loss on the active Mac session, invalidating pending frames,
+/// cancelling pointer capture, retiring/releasing old-device leases, and preserving `Tree` state.
+pub fn MacResourceBridge.simulate_device_loss(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) needs { ui.WindowHost } {
+    br.simulated_loss = true
+    br.lifecycle.mark_device_lost(.DeviceLost)
+    retire_pending_for_bridge(mut s)
+    s.tree.prepare_surface_recovery()
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+}
+
+/// Recovers from simulated device loss by opening a fresh native Metal window/device generation
+/// while preserving `Tree`'s logical model, revision, and field values.
+pub fn MacResourceBridge.recover_from_device_loss(
+    mut br: MacResourceBridge,
+    move s: MacSession,
+    w: f32,
+    h: f32,
+    title: str,
+    theme: ui.tokens.Theme,
+    mode: ui.SurfaceMode,
+) -> Option<MacSession> needs { ui.WindowHost, ui.MacReceiptHost } {
+    br.simulated_loss = false
+    let MacSession {
+        window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
+        pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+    } = move s
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if window.is_open() {
+            window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    if window.is_open() { window.close() }
+
+    let new_win = ui.Window.open(w, h, title, theme, mode)
+    if !new_win.is_open() {
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    let new_handle = new_win.host_handle()
+    let .Some(ident) = query_identity(new_handle) else {
+        new_win.close()
+        vein_ui_engine.Tree.close(move tree)
+        let _ = br.record_err(.NoAdapter)
+        return .None
+    }
+    tree.prepare_surface_recovery()
+    let _ = br.pool.invalidate_for_recovery(ident.device_gen, ident.layer_gen, true)
+    match br.lifecycle.recover_device(new_handle, ident.device_gen, ident.layer_gen) {
+        .Ok(()) => ()
+        .Err(.SurfaceUnavailable) => {
+            let _ = br.record_err(.SurfaceUnavailable)
+        }
+        .Err(e) => {
+            let _ = br.record_err(e)
+            new_win.close()
+            vein_ui_engine.Tree.close(move tree)
+            return .None
+        }
+    }
+    .Some(MacSession {
+        window: move new_win
+        tree: move tree
+        host_handle: new_handle
+        window_id
+        device_gen: ident.device_gen
+        layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
+    })
+}
+
+/// Retires and releases all remaining active and pending leases cleanly on shutdown.
+pub fn MacResourceBridge.teardown(
+    mut br: MacResourceBridge,
+    mut s: MacSession,
+) needs { ui.WindowHost } {
+    retire_pending_for_bridge(mut s)
+    let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
+    for dead in dead_list {
+        if !s.closed && s.window.is_open() {
+            s.window.release_image(ui.ImageId { raw: dead.slot })
+        }
+        br.reclaimed_gpu_textures += 1u64
+    }
+    br.lifecycle.mark_closed()
+}

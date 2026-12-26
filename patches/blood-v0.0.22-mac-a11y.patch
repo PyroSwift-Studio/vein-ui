@@ -1,0 +1,229 @@
+--- a/pkg/ui/mac/a11y_mac.m
++++ b/pkg/ui/mac/a11y_mac.m
+@@ -64,12 +64,29 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+     return s;
+ }
+ 
++static bool parse_range_tuple(NSString *s, long long *val, long long *rmin, long long *rmax) {
++    if (!s || s.length == 0) return false;
++    NSArray<NSString *> *parts = [s componentsSeparatedByString:@"|"];
++    if (parts.count < 3) {
++        *val = [s longLongValue];
++        *rmin = 0;
++        *rmax = 100;
++        return true;
++    }
++    *val = [parts[0] longLongValue];
++    *rmin = [parts[1] longLongValue];
++    *rmax = [parts[2] longLongValue];
++    return true;
++}
++
+ @interface UiA11yElement : NSAccessibilityElement
+ @property (nonatomic, weak)   UiA11yStore *store;
+ @property (nonatomic, assign) uint64_t     nodeId;
+ @property (nonatomic, assign) uint64_t     parentId;
+ @property (nonatomic, assign) uint8_t      roleRaw;
+ @property (nonatomic, assign) uint8_t      flagsRaw;
++@property (nonatomic, assign) uint8_t      compRole;
++@property (nonatomic, assign) uint8_t      compChecked;
+ @property (nonatomic, assign) float        relX;
+ @property (nonatomic, assign) float        relY;
+ @property (nonatomic, assign) float        relW;
+@@ -122,16 +139,33 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+ }
+ 
+ - (NSAccessibilityRole)accessibilityRole {
++    switch (self.compRole) {
++        case UI_MAC_A11Y_COMP_LIST_BOX:   return NSAccessibilityListRole;
++        case UI_MAC_A11Y_COMP_OPTION:     return NSAccessibilityRowRole;
++        case UI_MAC_A11Y_COMP_TAB_LIST:   return NSAccessibilityTabGroupRole;
++        case UI_MAC_A11Y_COMP_TAB:        return NSAccessibilityRadioButtonRole;
++        case UI_MAC_A11Y_COMP_TAB_PANEL:  return NSAccessibilityGroupRole;
++        case UI_MAC_A11Y_COMP_RANGE:      return NSAccessibilitySliderRole;
++        case UI_MAC_A11Y_COMP_CHECKBOX:   return NSAccessibilityCheckBoxRole;
++        case UI_MAC_A11Y_COMP_RADIO:      return NSAccessibilityRadioButtonRole;
++        case UI_MAC_A11Y_COMP_ALERT:      return NSAccessibilityGroupRole;
++        case UI_MAC_A11Y_COMP_TEXT_ENTRY: return NSAccessibilityTextFieldRole;
++        default: break;
++    }
+     return ns_role_for(self.roleRaw);
+ }
+ 
+ - (NSAccessibilitySubrole)accessibilitySubrole {
++    if (self.compRole == UI_MAC_A11Y_COMP_TAB) return NSAccessibilityTabButtonSubrole;
+     if (self.roleRaw == UI_A11Y_ROLE_LIST_ITEM) return NSAccessibilityTableRowSubrole;
+     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return NSAccessibilityDialogSubrole;
+     return nil;
+ }
+ 
+ - (NSString *)accessibilityRoleDescription {
++    if (self.compRole == UI_MAC_A11Y_COMP_TAB) return @"tab";
++    if (self.compRole == UI_MAC_A11Y_COMP_TAB_PANEL) return @"tab panel";
++    if (self.compRole == UI_MAC_A11Y_COMP_ALERT) return @"alert";
+     if (self.roleRaw == UI_A11Y_ROLE_HEADING) return @"heading";
+     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return @"dialog";
+     if (self.setSize > 0u && self.posInSet > 0u) {
+@@ -146,6 +180,12 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+ - (NSString *)accessibilityLabel {
+     if (self.labelText.length == 0) return nil;
+     if (self.roleRaw == UI_A11Y_ROLE_BUTTON) return nil;
++    if (self.compRole == UI_MAC_A11Y_COMP_TAB ||
++        self.compRole == UI_MAC_A11Y_COMP_RANGE ||
++        self.compRole == UI_MAC_A11Y_COMP_CHECKBOX ||
++        self.compRole == UI_MAC_A11Y_COMP_RADIO) {
++        return nil;
++    }
+     // A switch speaks its label through accessibilityTitle and its state through the @0/@1 value.
+     if (self.roleRaw == UI_A11Y_ROLE_SWITCH) return nil;
+     if ((self.roleRaw == UI_A11Y_ROLE_LABEL || self.roleRaw == UI_A11Y_ROLE_HEADING) &&
+@@ -157,7 +197,9 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+ }
+ 
+ - (NSString *)accessibilityTitle {
+-    if ((self.roleRaw == UI_A11Y_ROLE_BUTTON || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
++    if ((self.roleRaw == UI_A11Y_ROLE_BUTTON || self.roleRaw == UI_A11Y_ROLE_SWITCH ||
++         self.compRole == UI_MAC_A11Y_COMP_TAB || self.compRole == UI_MAC_A11Y_COMP_RANGE ||
++         self.compRole == UI_MAC_A11Y_COMP_CHECKBOX || self.compRole == UI_MAC_A11Y_COMP_RADIO) &&
+         self.labelText.length > 0) {
+         return self.labelText;
+     }
+@@ -165,6 +207,20 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+ }
+ 
+ - (id)accessibilityValue {
++    if (self.compRole == UI_MAC_A11Y_COMP_RANGE) {
++        long long v = 0, mn = 0, mx = 0;
++        if (parse_range_tuple(self.valueText, &v, &mn, &mx)) return @(v);
++        return @0;
++    }
++    if (self.compRole == UI_MAC_A11Y_COMP_CHECKBOX || self.compRole == UI_MAC_A11Y_COMP_RADIO) {
++        if (self.compChecked == UI_MAC_A11Y_CHECK_ON || (self.flagsRaw & UI_A11Y_FLAG_CHECKED) != 0u) return @1;
++        if (self.compChecked == UI_MAC_A11Y_CHECK_MIXED || [self.valueText isEqualToString:@"mixed"]) return @2;
++        return @0;
++    }
++    if (self.compRole == UI_MAC_A11Y_COMP_ALERT) {
++        if (self.valueText.length > 0) return self.valueText;
++        return self.labelText.length > 0 ? self.labelText : nil;
++    }
+     // A check box value is always an explicit NSNumber: 0 = off, 1 = on, 2 = mixed.
+     if (self.roleRaw == UI_A11Y_ROLE_SWITCH) {
+         if ((self.flagsRaw & UI_A11Y_FLAG_CHECKED) != 0u) return @1;
+@@ -184,10 +240,40 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+     return nil;
+ }
+ 
++- (id)accessibilityMinValue {
++    if (self.compRole != UI_MAC_A11Y_COMP_RANGE) return nil;
++    long long v = 0, mn = 0, mx = 0;
++    return parse_range_tuple(self.valueText, &v, &mn, &mx) ? @(mn) : @0;
++}
++
++- (id)accessibilityMaxValue {
++    if (self.compRole != UI_MAC_A11Y_COMP_RANGE) return nil;
++    long long v = 0, mn = 0, mx = 0;
++    return parse_range_tuple(self.valueText, &v, &mn, &mx) ? @(mx) : @100;
++}
++
++- (BOOL)accessibilityPerformIncrement {
++    if (self.compRole != UI_MAC_A11Y_COMP_RANGE || (self.flagsRaw & UI_A11Y_FLAG_DISABLED) != 0u) return NO;
++    UiA11yStore *st = self.store;
++    if (!st) return NO;
++    [st emitAction:UI_MAC_A11Y_ACT_INCREMENT nodeId:self.nodeId];
++    return YES;
++}
++
++- (BOOL)accessibilityPerformDecrement {
++    if (self.compRole != UI_MAC_A11Y_COMP_RANGE || (self.flagsRaw & UI_A11Y_FLAG_DISABLED) != 0u) return NO;
++    UiA11yStore *st = self.store;
++    if (!st) return NO;
++    [st emitAction:UI_MAC_A11Y_ACT_DECREMENT nodeId:self.nodeId];
++    return YES;
++}
++
+ // The OS may retain a removed object across a later reuse of the same id.
+ - (void)invalidateElement {
+     self.store = nil;
+     self.flagsRaw = UI_A11Y_FLAG_DISABLED;
++    self.compRole = 0u;
++    self.compChecked = 0u;
+     [self.childList removeAllObjects];
+ }
+ 
+@@ -214,7 +300,8 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
+ 
+ - (NSRange)accessibilitySelectedTextRange {
+     NSView *view = self.store.hostView;
+-    if (self.roleRaw != UI_A11Y_ROLE_TEXT_FIELD || !self.isAccessibilityFocused ||
++    if ((self.roleRaw != UI_A11Y_ROLE_TEXT_FIELD && self.compRole != UI_MAC_A11Y_COMP_TEXT_ENTRY) ||
++        !self.isAccessibilityFocused ||
+         ![view conformsToProtocol:@protocol(NSTextInputClient)]) return NSMakeRange(NSNotFound, 0);
+     NSRange r = [(id<NSTextInputClient>)view selectedRange];
+     // The host value excludes a marked, provisional replacement.
+@@ -636,16 +723,22 @@ bool ui_mac_a11y_update(
+             }
+             NSString *next_label = utf8_slice(text_bytes, text_len, n->label_at, n->label_len);
+             NSString *next_value = utf8_slice(text_bytes, text_len, n->value_at, n->value_len);
++            uint8_t next_comp_role = (uint8_t)(n->reserved & 0x0Fu);
++            uint8_t next_comp_checked = (uint8_t)((n->reserved >> 4u) & 0x03u);
+             if (!is_new) {
+                 if (el.relX != n->x || el.relY != n->y || el.relW != n->w || el.relH != n->h ||
+-                    el.roleRaw != n->role) {
++                    el.roleRaw != n->role || el.compRole != next_comp_role) {
+                     bounds_changed = true;
+                 }
+                 if (view) {
+                     bool label_diff = ![el.labelText isEqualToString:next_label];
+                     bool value_diff = ![el.valueText isEqualToString:next_value];
+-                    bool checked_diff = ((el.flagsRaw ^ n->flags) & UI_A11Y_FLAG_CHECKED) != 0u;
+-                    if ((n->role == UI_A11Y_ROLE_BUTTON || n->role == UI_A11Y_ROLE_SWITCH) && label_diff) {
++                    bool checked_diff = (((el.flagsRaw ^ n->flags) & UI_A11Y_FLAG_CHECKED) != 0u) ||
++                                        (el.compChecked != next_comp_checked);
++                    if ((n->role == UI_A11Y_ROLE_BUTTON || n->role == UI_A11Y_ROLE_SWITCH ||
++                         next_comp_role == UI_MAC_A11Y_COMP_TAB || next_comp_role == UI_MAC_A11Y_COMP_RANGE ||
++                         next_comp_role == UI_MAC_A11Y_COMP_CHECKBOX || next_comp_role == UI_MAC_A11Y_COMP_RADIO) &&
++                        label_diff) {
+                         if (!title_changed_els) title_changed_els = [NSMutableArray array];
+                         [title_changed_els addObject:el];
+                     }
+@@ -674,6 +767,8 @@ bool ui_mac_a11y_update(
+             el.parentId = n->parent;
+             el.roleRaw = n->role;
+             el.flagsRaw = n->flags;
++            el.compRole = next_comp_role;
++            el.compChecked = next_comp_checked;
+             el.relX = n->x;
+             el.relY = n->y;
+             el.relW = n->w;
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -51,6 +51,29 @@ void  blood_mac_set_post_pass(uint64_t host, UiMetalPostPassFn fn, void *ctx);
+ uint32_t blood_mac_register_material(uint64_t host, uint32_t slot, const char *msl_src, uint64_t msl_len, const char *fn_name, uint64_t fn_len);
+ 
+ // Native macOS accessibility adapter internal C interface (a11y_mac.m -> shell_mac.m).
++// Additive Mac composite accessibility constants encoded in UiA11yNode.reserved
++// (0 keeps legacy behavior unchanged; bits 0..3 = comp_role, bits 4..5 = check_state).
++#define UI_MAC_A11Y_COMP_NONE       0u
++#define UI_MAC_A11Y_COMP_LIST_BOX   1u
++#define UI_MAC_A11Y_COMP_OPTION     2u
++#define UI_MAC_A11Y_COMP_TAB_LIST   3u
++#define UI_MAC_A11Y_COMP_TAB        4u
++#define UI_MAC_A11Y_COMP_TAB_PANEL  5u
++#define UI_MAC_A11Y_COMP_RANGE      6u
++#define UI_MAC_A11Y_COMP_CHECKBOX   7u
++#define UI_MAC_A11Y_COMP_RADIO      8u
++#define UI_MAC_A11Y_COMP_ALERT      9u
++#define UI_MAC_A11Y_COMP_TEXT_ENTRY 10u
++
++#define UI_MAC_A11Y_CHECK_UNSET     0u
++#define UI_MAC_A11Y_CHECK_OFF       1u
++#define UI_MAC_A11Y_CHECK_ON        2u
++#define UI_MAC_A11Y_CHECK_MIXED     3u
++
++// Additive EV_A11Y_ACTION action codes beyond UI_A11Y_ACT_{PRESS,FOCUS,VOICE}.
++#define UI_MAC_A11Y_ACT_INCREMENT   4u
++#define UI_MAC_A11Y_ACT_DECREMENT   5u
++
+ typedef struct UiMacA11y UiMacA11y;
+ typedef void (*UiA11yActionCb)(void *ctx, uint32_t action, uint64_t node_id);
+ UiMacA11y *ui_mac_a11y_create(void *ns_view_or_null, UiA11yActionCb cb, void *ctx);

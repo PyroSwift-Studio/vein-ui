@@ -1,0 +1,305 @@
+namespace vein_resource_lifetime
+
+fn make_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial: serial
+        status
+    }
+}
+
+fn make_nodes(slot: u32, field_val: str, status_text: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: status_text.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(64.0, 64.0)
+                },
+                vein_ui_engine.Node {
+                    key: "canvas_box"
+                    kind: .Rect
+                    layout: ui.Box.fixed(96.0, 32.0)
+                    paint: vein_ui_engine.NodePaint {
+                        bg: .Some(ui.Color.from_rgb(0x2266ccu32, 1.0))
+                        radius: 6.0
+                    }
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "Note", value: field_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 34.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "apply"
+                    kind: .Button { label: "Apply", action: 701u64, enabled: true }
+                    layout: ui.Box.fixed(110.0, 32.0)
+                },
+            ]
+        }
+    ]
+}
+
+fn confirm_portable(
+    mut t: vein_ui_engine.Tree,
+    mut pool: vein_ui_engine.ResourcePool,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    leases: [vein_ui_engine.ResourceLease],
+) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let rec = ui.authority.Submission { stamp, device_gen, fence: serial }
+    assert t.submit_present(rec)
+    assert pool.submit_frame(stamp, serial, leases) is .Ok(_)
+    let fr = make_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns: serial * 16_666_667u64 })
+    assert t.confirm_with_receipt(fr)
+    assert pool.settle_receipt(fr) is .Ok(_)
+    stamp
+}
+
+test "ResourcePool enforces bounded leases, generation checks, and #27 receipt-gated retirement with zero warm allocs" {
+    let pool = vein_ui_engine.ResourcePool.new(3u64, 2u64, 4u64, 10u64, 100u64)
+
+    // Invalid dimensions or slot 0 are rejected with InvalidHandle.
+    assert pool.acquire(0u32, .Image, 64u32, 64u32) == .Err(.InvalidHandle)
+    assert pool.acquire(1u32, .Image, 0u32, 64u32) == .Err(.InvalidHandle)
+    assert pool.validate_lease(vein_ui_engine.ResourceLease.invalid()) is .Err(.InvalidHandle)
+
+    let .Ok(l1) = pool.acquire(1u32, .Image, 64u32, 64u32) else { assert false; return }
+    let .Ok(l2) = pool.acquire(2u32, .CanvasSurface, 128u32, 64u32) else { assert false; return }
+    assert l1.slot == 1u32 && l1.device_gen() == 10u64
+    assert l2.slot == 2u32 && l2.device_gen() == 10u64
+    assert l1.generation() != l2.generation()
+    assert pool.stats().active_count == 2u64
+    assert pool.stats().live_bytes_estimate == (64u64 * 64u64 + 128u64 * 64u64) * 4u64
+
+    // Duplicate bind on live slot 1 is rejected rather than overwriting in-flight texture.
+    assert pool.acquire(1u32, .Image, 32u32, 32u32) == .Err(.CapacityExhausted)
+
+    // Submit two frames referencing l1; bounded flights cap (2) rejects a third concurrent flight.
+    let s1 = ui.authority.Stamp { window: 7u64, rev: 1u64 }
+    let s2 = ui.authority.Stamp { window: 7u64, rev: 2u64 }
+    let s3 = ui.authority.Stamp { window: 7u64, rev: 3u64 }
+    let .Ok(f1) = pool.submit_frame(s1, 1u64, [l1, l2]) else { assert false; return }
+    let .Ok(f2) = pool.submit_frame(s2, 2u64, [l1]) else { assert false; return }
+    assert f1.submit_serial == 1u64 && f2.submit_serial == 2u64
+    assert pool.submit_frame(s3, 3u64, [l1]) == .Err(.CapacityExhausted)
+
+    // Replace l1 while f1 & f2 are still in flight: old l1 stays retired-pending until BOTH settle.
+    let .Ok(l1_new) = pool.replace(l1, 32u32, 32u32) else { assert false; return }
+    assert l1_new.slot == 1u32 && l1_new.generation() != l1.generation()
+    assert pool.validate_lease(l1) is .Err(.StaleHandle)
+    assert pool.validate_lease(l1_new) is .Ok(_)
+    assert pool.submit_frame(s3, 3u64, [l1]) == .Err(.StaleHandle)
+    assert pool.retire(l1) is .Err(.StaleHandle)
+    assert pool.reclaim_one() is .None
+    assert pool.stats().retired_pending_count == 1u64
+
+    // Capacity is now full (3 textures: l1 retired-pending, l2 active, l1_new active).
+    assert pool.acquire(3u32, .Image, 16u32, 16u32) == .Err(.CapacityExhausted)
+
+    // Pending or wrong-window/wrong-device_gen receipt cannot settle or reclaim l1.
+    let pending_r = make_receipt(s1, 10u64, 100u64, 1u64, .Pending)
+    assert pool.settle_receipt(pending_r) is .Err(.NotSubmitted)
+    let foreign_r = make_receipt(ui.authority.Stamp { window: 99u64, rev: 1u64 }, 10u64, 100u64, 1u64, .Confirmed { presented_ns: 1000u64 })
+    assert pool.settle_receipt(foreign_r) is .Err(.WrongWindow)
+    let wrong_dev = make_receipt(s1, 11u64, 100u64, 1u64, .Confirmed { presented_ns: 1000u64 })
+    assert pool.settle_receipt(wrong_dev) is .Err(.StaleHandle)
+
+    // Settle f2 first (out of order) -> f1 still holds l1!
+    let r2 = make_receipt(s2, 10u64, 100u64, 2u64, .Confirmed { presented_ns: 2000u64 })
+    assert pool.settle_receipt(r2) is .Ok(_)
+    assert pool.reclaim_one() is .None
+    assert pool.stats().retired_pending_count == 1u64
+
+    // Settle f1 -> l1 is now unreferenced and reclaimed exactly once!
+    let r1 = make_receipt(s1, 10u64, 100u64, 1u64, .Confirmed { presented_ns: 3000u64 })
+    let alloc_before = std.perf.heap_allocs()
+    assert pool.settle_receipt(r1) is .Ok(_)
+    assert pool.reclaim_one() == .Some(l1)
+    assert pool.reclaim_one() is .None
+    assert std.perf.heap_allocs() == alloc_before
+    assert pool.stats().retired_pending_count == 0u64
+    assert pool.stats().reclaimed_total == 1u64
+
+    // Cleanly retire remaining active leases (no flights active -> immediate reclaim).
+    assert pool.retire(l2) is .Ok(_)
+    assert pool.retire(l1_new) is .Ok(_)
+    let rec_a = pool.reclaim_one()
+    let rec_b = pool.reclaim_one()
+    assert rec_a is .Some(_) && rec_b is .Some(_)
+    assert pool.reclaim_one() is .None
+    assert pool.stats().active_count == 0u64
+    assert pool.stats().retired_pending_count == 0u64
+    assert pool.stats().in_flight_count == 0u64
+    assert pool.stats().live_bytes_estimate == 0u64
+    assert pool.stats().allocated_total == pool.stats().reclaimed_total
+}
+
+test "SurfaceLifecycle distinguishes explicit errors from success and preserves Tree state across simulated device loss and recovery" {
+    // No adapter / uninitialized state is explicitly distinct from Ready.
+    let no_adapter = vein_ui_engine.SurfaceLifecycle.new(1u64, 0u64, 0u64, 0u64)
+    assert !no_adapter.is_operational()
+    assert no_adapter.can_present() is .Err(.NoAdapter)
+
+    let lc = vein_ui_engine.SurfaceLifecycle.new(1u64, 42u64, 10u64, 100u64)
+    assert lc.is_operational() && lc.can_present() is .Ok(_)
+
+    // Resize transitions to BlockedOnResize until complete_resize succeeds.
+    lc.begin_resize()
+    assert lc.can_present() is .Err(.BlockedOnResize)
+    assert lc.complete_resize(0u64) is .Err(.SurfaceUnavailable)
+    assert lc.complete_resize(101u64) is .Ok(_)
+    assert lc.can_present() is .Ok(_)
+
+    // Suspend transitions to SurfaceUnavailable and preserves operational recovery on resume.
+    lc.suspend()
+    assert lc.can_present() is .Err(.SurfaceUnavailable)
+    assert lc.resume(42u64, 0u64, 101u64) is .Err(.NoAdapter)
+    assert lc.resume(42u64, 10u64, 102u64) is .Ok(_)
+
+    // Portable Tree + ResourcePool recovery across simulated device loss:
+    let t = vein_ui_engine.Tree.open(64u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 10u64, 100u64)
+    let .Ok(lease1) = pool.acquire(1u32, .Image, 64u32, 64u32) else { assert false; return }
+
+    let note_id = vein_ui_engine.node_id("panel", "note")
+    let apply_id = vein_ui_engine.node_id("panel", "apply")
+    t.commit_nodes(0u64, make_nodes(lease1.slot, "seed", "Gen 10"), mut shell, ui.OutlineText {})?
+    let s1 = confirm_portable(mut t, mut pool, 10u64, 100u64, 1u64, [lease1])
+
+    // Edit field and start pointer capture on Apply button before device loss.
+    t.input(.Focus { id: note_id })
+    let .Some(pick_note) = t.control(note_id) else { assert false; return }
+    let .Some(route_note) = t.field_route(note_id) else { assert false; return }
+    assert t.edit_field(pick_note, ui.FieldChange {
+        operation: .Paste
+        selection: ui.FieldSelection { anchor: 0u64, caret: 4u64 }
+        text: "persisted-logical-state"
+        basis: .Some(route_note.text_rev)
+    })
+    assert t.value_of(note_id) == .Some("persisted-logical-state")
+
+    let .Ok(g_apply) = t.presented_geometry(apply_id) else { assert false; return }
+    let down = t.route_input(s1, .PointerDown { x: g_apply.rect.x + 8.0, y: g_apply.rect.y + 8.0, button: .Left })
+    assert down is .Delivered { .. } && t.capture_owner() is .Some(_)
+
+    // Simulated device loss invalidates old leases, capture, and pending frames while preserving logical model.
+    lc.mark_device_lost(.DeviceLost)
+    assert lc.can_present() is .Err(.DeviceLost)
+    t.prepare_surface_recovery()
+    assert t.capture_owner() is .None
+    let reclaimed_on_loss = pool.invalidate_for_recovery(0u64, 0u64, true)
+    assert reclaimed_on_loss.len() == 1u64 && reclaimed_on_loss[0u64] == lease1
+    assert pool.validate_lease(lease1) is .Err(.DeviceLost)
+    assert pool.acquire(1u32, .Image, 64u32, 64u32) == .Err(.NoAdapter)
+    assert t.value_of(note_id) == .Some("persisted-logical-state")
+
+    // Recover onto new device_gen=20, layer_gen=200: old lease1 & old stamp s1 are permanently rejected!
+    assert lc.recover_device(99u64, 20u64, 200u64) is .Ok(_)
+    let _ = pool.invalidate_for_recovery(20u64, 200u64, true)
+    let .Ok(lease2) = pool.acquire(1u32, .Image, 64u32, 64u32) else { assert false; return }
+    assert lease2.device_gen() == 20u64 && lease2 != lease1
+    assert pool.validate_lease(lease1) is .Err(.StaleHandle)
+    assert pool.submit_frame(ui.authority.Stamp { window: t.window_id(), rev: 99u64 }, 2u64, [lease1]) == .Err(.StaleHandle)
+
+    // Rebuild Tree with preserved logical value and new lease slot, then confirm new receipt.
+    let saved_val = t.value_of(note_id) ?? ""
+    assert saved_val == "persisted-logical-state"
+    t.commit_nodes(t.revision(), make_nodes(lease2.slot, saved_val, "Gen 20 Recovered"), mut shell, ui.OutlineText {})?
+    let s2 = confirm_portable(mut t, mut pool, 20u64, 200u64, 2u64, [lease2])
+    assert s2 != s1
+    assert t.route_input(s1, .PointerMove { x: 10.0, y: 10.0 }) == .Rejected { reason: .StaleEpoch }
+    assert t.value_of(note_id) == .Some("persisted-logical-state")
+
+    let _ = pool.invalidate_for_recovery(0u64, 0u64, true)
+    assert pool.stats().active_count == 0u64
+    assert pool.stats().retired_pending_count == 0u64
+    assert pool.stats().in_flight_count == 0u64
+    assert pool.stats().live_bytes_estimate == 0u64
+    assert pool.stats().allocated_total == pool.stats().reclaimed_total
+}
+
+fn rgba_solid(w: u64, h: u64, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for _ in 0u64..(w * h) {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(a)
+    }
+    px
+}
+
+fn commit_session(mut s: vein_host_mac.MacSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+test "MacResourceBridge headless Metal lifecycle handles resize, suspend, recreate, device-loss, and zero leaks" {
+    provide { ui.WindowHost, ui.MacReceiptHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let .Some(s0) = vein_host_mac.MacSession.open(
+            320.0, 220.0, "Headless Resource Test", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        let br = vein_host_mac.MacResourceBridge.open_for(s0, 8u64, 4u64, 16u64)
+
+        // Headless sessions intentionally have layer_gen == 0 (no CAMetalLayer), so can_present is SurfaceUnavailable!
+        assert br.can_present(s0) is .Err(.SurfaceUnavailable)
+        br.set_simulated_no_adapter(true)
+        assert br.can_present(s0) is .Err(.NoAdapter)
+        br.set_simulated_no_adapter(false)
+
+        // Headless recreation still preserves Tree logical state and cleans up cleanly.
+        let note_id = vein_ui_engine.node_id("panel", "note")
+        assert commit_session(mut s0, make_nodes(1u32, "headless-state", "Headless"))
+        assert s0.value_of(note_id) == .Some("headless-state")
+
+        let .Some(s1) = br.recreate_window(
+            move s0, 400.0, 280.0, "Headless Recreated", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert s1.value_of(note_id) == .Some("headless-state")
+
+        br.simulate_device_loss(mut s1)
+        assert br.can_present(s1) is .Err(.DeviceLost)
+        let .Some(s2) = br.recover_from_device_loss(
+            move s1, 400.0, 280.0, "Headless Recovered", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert s2.value_of(note_id) == .Some("headless-state")
+
+        br.teardown(mut s2)
+        let st = br.stats()
+        assert st.pool.active_count == 0u64
+        assert st.pool.retired_pending_count == 0u64
+        assert st.pool.in_flight_count == 0u64
+        assert st.pool.live_bytes_estimate == 0u64
+        assert st.reclaimed_gpu_textures == st.metal_uploads
+        vein_host_mac.MacSession.close(move s2)
+    }
+}

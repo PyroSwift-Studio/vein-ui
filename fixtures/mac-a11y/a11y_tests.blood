@@ -1,0 +1,474 @@
+namespace vein_mac_a11y
+
+fn confirm_receipt(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    let sub = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(sub)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn base_scene(title: str, field_val: str, checked: ui.CheckState, range_val: u64) -> Vec<vein_ui_engine.Node> {
+    let grp = vein_ui_engine.group_id("panel")
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "heading"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "help"
+                    kind: .Text { label: "Adjust level" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "input"
+                    kind: .Field { label: "Name", value: field_val.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 32.0 } }
+                    semantics: .Some(ui.CompositeSem { role: .TextEntry, label: grp.child("heading") })
+                },
+                vein_ui_engine.Node {
+                    key: "agree"
+                    kind: .Button { label: "Agree", action: 101u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Checkbox, checked, expanded: true })
+                },
+                vein_ui_engine.Node {
+                    key: "level"
+                    kind: .Button { label: "Level", action: 102u64, enabled: true }
+                    layout: ui.Box.fixed(160.0, 28.0)
+                    semantics: .Some(ui.CompositeSem {
+                        role: .Range
+                        description: grp.child("help")
+                        range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: range_val, step: 2u64 })
+                    })
+                },
+            ]
+        }
+    ]
+}
+
+fn rich_scene(
+    include_extra: bool,
+    include_remount: bool,
+    modal_open: bool,
+    range_val: u64,
+    checked: ui.CheckState,
+    field_val: str,
+) -> Vec<vein_ui_engine.Node> {
+    let grp = vein_ui_engine.group_id("workspace")
+    let tabs_id = grp.child("tabs")
+    let list_id = grp.child("listbox")
+    let body_id = grp.child("tabpanel")
+
+    let ws_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "banner"
+            kind: .Text { label: "Settings" }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+            semantics: .Some(ui.CompositeSem { role: .Alert })
+        },
+        vein_ui_engine.Node {
+            key: "tabs"
+            kind: .Row
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 6.0 }
+            semantics: .Some(ui.CompositeSem { role: .TabList, active: tabs_id.child("tab_a") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "tab_a"
+                    kind: .Button { label: "General", action: 201u64, enabled: true }
+                    layout: ui.Box.fixed(90.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Tab, selected: true, controls: body_id })
+                },
+                vein_ui_engine.Node {
+                    key: "tab_b"
+                    kind: .Button { label: "Advanced", action: 202u64, enabled: true }
+                    layout: ui.Box.fixed(90.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Tab, selected: false })
+                },
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "tabpanel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 210.0 }, gap: 6.0 }
+            semantics: .Some(ui.CompositeSem { role: .TabPanel, label: tabs_id.child("tab_a") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "field"
+                    kind: .Field { label: "Display Name", value: field_val.clone() }
+                    layout: ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 32.0 } }
+                    semantics: .Some(ui.CompositeSem { role: .TextEntry })
+                },
+                vein_ui_engine.Node {
+                    key: "check"
+                    kind: .Button { label: "Notify", action: 203u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Checkbox, checked })
+                },
+                vein_ui_engine.Node {
+                    key: "radio"
+                    kind: .Button { label: "Compact Mode", action: 204u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 28.0)
+                    semantics: .Some(ui.CompositeSem { role: .Radio, selected: true, checked: .On })
+                },
+                vein_ui_engine.Node {
+                    key: "volume"
+                    kind: .Button { label: "Volume", action: 205u64, enabled: true }
+                    layout: ui.Box.fixed(160.0, 28.0)
+                    semantics: .Some(ui.CompositeSem {
+                        role: .Range
+                        range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: range_val, step: 3u64 })
+                    })
+                },
+                vein_ui_engine.Node {
+                    key: "disabled_btn"
+                    kind: .Button { label: "Locked", action: 206u64, enabled: false }
+                    layout: ui.Box.fixed(120.0, 28.0)
+                },
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "listbox"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 70.0 }, gap: 4.0 }
+            semantics: .Some(ui.CompositeSem { role: .ListBox, active: list_id.child("opt_1") })
+            children: [
+                vein_ui_engine.Node {
+                    key: "opt_1"
+                    kind: .Button { label: "Option One", action: 301u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 26.0)
+                    semantics: .Some(ui.CompositeSem { role: .Option, selected: true })
+                },
+                vein_ui_engine.Node {
+                    key: "opt_2"
+                    kind: .Button { label: "Option Two", action: 302u64, enabled: true }
+                    layout: ui.Box.fixed(140.0, 26.0)
+                    semantics: .Some(ui.CompositeSem { role: .Option, selected: false })
+                },
+            ]
+        },
+    ]
+
+    if include_extra {
+        ws_children.push(vein_ui_engine.Node {
+            key: "extra_btn"
+            kind: .Button { label: "Extra Action", action: 401u64, enabled: true }
+            layout: ui.Box.fixed(120.0, 28.0)
+        })
+    }
+    if include_remount {
+        ws_children.push(vein_ui_engine.Node {
+            key: "remount_btn"
+            kind: .Button { label: "Transient", action: 402u64, enabled: true }
+            layout: ui.Box.fixed(120.0, 28.0)
+        })
+    }
+
+    let roots: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "workspace"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: move ws_children
+        }
+    ]
+    if modal_open {
+        roots.push(vein_ui_engine.Node {
+            key: "confirm_modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: body_id.child("check")
+                    placement: .BottomStart
+                    modal: true
+                    dismiss_on_escape: true
+                    dismiss_on_outside: false
+                    dismiss_action: 999u64
+                }
+            }
+            layout: ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 110.0 }, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "modal_msg"
+                    kind: .Text { label: "Apply changes?" }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 22.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "modal_ok"
+                    kind: .Button { label: "OK", action: 501u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 28.0)
+                },
+            ]
+        })
+    }
+    roots
+}
+
+test "single confirmed PresentedSnapshot projects roles, labels, state, values, geometry, and blocks unconfirmed or dropped frames" {
+    let t = vein_ui_engine.Tree.open(64u64, 360.0, 280.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let heading_id = vein_ui_engine.node_id("panel", "heading")
+    let input_id = vein_ui_engine.node_id("panel", "input")
+    let agree_id = vein_ui_engine.node_id("panel", "agree")
+    let level_id = vein_ui_engine.node_id("panel", "level")
+
+    // Before first .Displayed receipt: semantics unavailable.
+    assert t.semantic_snapshot() is .Err(.NotPresented)
+    assert t.semantic_node(heading_id) == .Err(.NotPresented)
+
+    t.commit_nodes(0u64, base_scene("Frame 1", "Ada", .Mixed, 4u64), mut shell, ui.OutlineText {})?
+    assert t.semantic_snapshot() is .Err(.NotPresented)
+
+    let s1 = confirm_receipt(mut t, 1u64)
+    let .Ok(snap1) = t.semantic_snapshot() else { assert false; return }
+    assert snap1.stamp == s1
+    assert snap1.receipt is .Some(_)
+
+    let .Some(h1) = snap1.node(heading_id) else { assert false; return }
+    let .Some(in1) = snap1.node(input_id) else { assert false; return }
+    let .Some(ag1) = snap1.node(agree_id) else { assert false; return }
+    let .Some(lv1) = snap1.node(level_id) else { assert false; return }
+
+    assert h1.role == .Label && h1.label == "Frame 1"
+    assert in1.role == .TextEntry && in1.label == "Name" && in1.value == "Ada"
+    assert in1.label_ref == heading_id
+    assert ag1.role == .Checkbox && ag1.state.checked == .Mixed && ag1.state.expanded
+    assert lv1.role == .Range && lv1.description_ref == vein_ui_engine.node_id("panel", "help")
+    assert lv1.state.range == .Some(ui.RangeSem { min: 0u64, max: 10u64, value: 4u64, step: 2u64 })
+
+    // Geometry must match PresentedGeometry from the exact same confirmed snapshot.
+    let .Ok(g_lv) = t.presented_geometry(level_id) else { assert false; return }
+    assert lv1.rect == g_lv.rect
+    assert lv1.visible_rect == g_lv.visible_rect
+    assert lv1.pixel_rect == g_lv.pixel_rect
+
+    // Hit-test from SemanticSnapshot matches the exact displayed geometry of level_id.
+    let hit = snap1.hit_test(lv1.rect.x + 5.0, lv1.rect.y + 5.0)
+    assert hit is .Some(hn) && hn.id == level_id
+
+    // Commit Frame 2 and drop its presentation: confirmed semantics must stay at Frame 1!
+    t.commit_nodes(t.revision(), base_scene("Frame 2 UNCONFIRMED", "Grace", .On, 8u64), mut shell, ui.OutlineText {})?
+    let .Some(s2_prep) = t.prepared_stamp() else { assert false; return }
+    let sub2 = ui.authority.Submission { stamp: s2_prep, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(sub2)
+    assert t.confirm_with_receipt(vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp: s2_prep
+        submit_serial: 2u64
+        status: .Dropped
+    })
+
+    let .Ok(still1) = t.semantic_snapshot() else { assert false; return }
+    assert still1.stamp == s1
+    let .Some(h_still) = still1.node(heading_id) else { assert false; return }
+    let .Some(in_still) = still1.node(input_id) else { assert false; return }
+    let .Some(ag_still) = still1.node(agree_id) else { assert false; return }
+    let .Some(lv_still) = still1.node(level_id) else { assert false; return }
+    assert h_still.label == "Frame 1"
+    assert in_still.value == "Ada"
+    assert ag_still.state.checked == .Mixed
+    assert lv_still.state.range == .Some(ui.RangeSem { min: 0u64, max: 10u64, value: 4u64, step: 2u64 })
+}
+
+test "dynamic semantic updates, node removal, modal occlusion, and stale/retired/wrong-owner action rejection" {
+    let t = vein_ui_engine.Tree.open(64u64, 420.0, 420.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let ws = vein_ui_engine.group_id("workspace")
+    let banner = ws.child("banner")
+    let tabs = ws.child("tabs")
+    let tab_a = tabs.child("tab_a")
+    let body = ws.child("tabpanel")
+    let field = body.child("field")
+    let check = body.child("check")
+    let radio = body.child("radio")
+    let volume = body.child("volume")
+    let disabled_btn = body.child("disabled_btn")
+    let extra = ws.child("extra_btn")
+    let remount = ws.child("remount_btn")
+    let modal_ok = vein_ui_engine.overlay_id("confirm_modal").child("modal_ok")
+    let missing = ws.child("does_not_exist")
+
+    // Frame 1: all composite roles present.
+    t.commit_nodes(0u64, rich_scene(true, true, false, 7u64, .Mixed, "Alice"), mut shell, ui.OutlineText {})?
+    let s1 = confirm_receipt(mut t, 1u64)
+    let .Ok(snap1) = t.semantic_snapshot() else { assert false; return }
+    assert !snap1.modal_active
+    assert snap1.node(banner) is .Some(bn) && bn.role == .Alert
+    assert snap1.node(tabs) is .Some(tl) && tl.role == .TabList && tl.active_ref == tab_a
+    assert snap1.node(tab_a) is .Some(ta) && ta.role == .Tab && ta.controls_ref == body && ta.state.selected
+    assert snap1.node(body) is .Some(bp) && bp.role == .TabPanel && bp.label_ref == tab_a
+    assert snap1.node(radio) is .Some(rn) && rn.role == .Radio && rn.state.selected && rn.state.checked == .On
+    assert snap1.node(ws.child("listbox")) is .Some(lb) && lb.role == .ListBox
+    assert snap1.node(ws.child("listbox").child("opt_1")) is .Some(op) && op.role == .Option && op.state.selected
+
+    let .Some(remount_pick1) = t.control(remount) else { assert false; return }
+    let .Some(extra_pick1) = t.control(extra) else { assert false; return }
+    let .Some(vol_pick1) = t.control(volume) else { assert false; return }
+
+    // Invoke supported semantic actions on Frame 1.
+    let .Ok(chk_out) = t.invoke_semantic_action(s1, check, .None, .Press) else { assert false; return }
+    assert chk_out.semantic_action == .Some(vein_ui_engine.SemanticAction.SetChecked { id: check, action: 203u64, checked: .On })
+    let .Ok(inc_out) = t.invoke_semantic_action(s1, volume, .None, .Increment) else { assert false; return }
+    assert inc_out.semantic_action == .Some(vein_ui_engine.SemanticAction.SetRange { id: volume, action: 205u64, value: 10u64 })
+    let .Ok(min_out) = t.invoke_semantic_action(s1, volume, .None, .Minimum) else { assert false; return }
+    assert min_out.semantic_action == .Some(vein_ui_engine.SemanticAction.SetRange { id: volume, action: 205u64, value: 0u64 })
+    let .Ok(foc_out) = t.invoke_semantic_action(s1, field, .None, .Focus) else { assert false; return }
+    assert foc_out.focused == field
+
+    // Negative controls on live nodes: disabled, non-actionable, unsupported action, missing.
+    assert t.invoke_semantic_action(s1, disabled_btn, .None, .Press) == .Err(.Disabled)
+    assert t.invoke_semantic_action(s1, disabled_btn, .None, .Focus) == .Err(.Disabled)
+    assert t.invoke_semantic_action(s1, disabled_btn, .None, .Voice) is .Ok(_)
+    assert t.invoke_semantic_action(s1, banner, .None, .Press) == .Err(.NotActionable)
+    assert t.invoke_semantic_action(s1, field, .None, .Press) == .Err(.NotActionable)
+    assert t.invoke_semantic_action(s1, volume, .None, .Press) == .Err(.UnsupportedAction)
+    assert t.invoke_semantic_action(s1, check, .None, .Increment) == .Err(.UnsupportedAction)
+    assert t.invoke_semantic_action(s1, missing, .None, .Press) == .Err(.NotMounted)
+    let foreign_pick = ui.authority.Pick {
+        target: ui.authority.Target {
+            window: t.window_id() + 99u64
+            ..remount_pick1.target
+        }
+        stamp: s1
+    }
+    assert t.invoke_semantic_pick(foreign_pick, .Activate) == .Err(.ForeignWindow)
+
+    // Frame 2: remove extra_btn and remount_btn, update volume=10, checked=.On, field="Bob".
+    t.commit_nodes(t.revision(), rich_scene(false, false, false, 10u64, .On, "Bob"), mut shell, ui.OutlineText {})?
+    let s2 = confirm_receipt(mut t, 2u64)
+    let .Ok(snap2) = t.semantic_snapshot() else { assert false; return }
+    let diff12 = vein_ui_engine.semantic_diff(snap1, snap2)
+    assert !diff12.is_empty()
+    assert diff12.removed.len() == 2u64
+    assert t.semantic_node(extra) == .Err(.Stale)
+    assert t.semantic_node(remount) == .Err(.Stale)
+    assert snap2.node(field) is .Some(fn2) && fn2.value == "Bob"
+    assert snap2.node(volume) is .Some(vn2) && vn2.state.range == .Some(ui.RangeSem { min: 0u64, max: 10u64, value: 10u64, step: 3u64 })
+
+    // Old stamp s1, retired extra/remount, and stale Pick must all be rejected!
+    assert t.invoke_semantic_action(s1, check, .None, .Press) == .Err(.Stale)
+    assert t.invoke_semantic_action(s2, extra, .None, .Press) == .Err(.Stale)
+    assert t.invoke_semantic_pick(extra_pick1, .Activate) == .Err(.Stale)
+    assert t.invoke_semantic_pick(vol_pick1, .Decrement) == .Err(.Stale)
+
+    // Frame 3: re-mount remount_btn with same ID -> Owner.gen rotates, so old owner must fail ReplacedOwner!
+    t.commit_nodes(t.revision(), rich_scene(false, true, false, 10u64, .On, "Bob"), mut shell, ui.OutlineText {})?
+    let s3 = confirm_receipt(mut t, 3u64)
+    assert t.invoke_semantic_action(s3, remount, .Some(remount_pick1.target.owner), .Press) == .Err(.ReplacedOwner)
+    assert t.invoke_semantic_action(s3, remount, .None, .Press) is .Ok(_)
+
+    // Frame 4: open modal -> background nodes occluded, modal_ok focused and actionable.
+    t.commit_nodes(t.revision(), rich_scene(false, true, true, 10u64, .On, "Bob"), mut shell, ui.OutlineText {})?
+    let s4 = confirm_receipt(mut t, 4u64)
+    let .Ok(snap4) = t.semantic_snapshot() else { assert false; return }
+    assert snap4.modal_active
+    assert snap4.focus == modal_ok
+    assert snap4.focused_node() is .Some(mf) && mf.id == modal_ok
+    assert t.semantic_node(check) == .Err(.Occluded)
+    assert t.invoke_semantic_action(s4, check, .None, .Press) == .Err(.Occluded)
+    assert t.invoke_semantic_action(s4, volume, .None, .Decrement) == .Err(.Occluded)
+    let .Ok(mok_out) = t.invoke_semantic_action(s4, modal_ok, .None, .Press) else { assert false; return }
+    assert mok_out.action == .Some(501u64)
+}
+
+test "environment accessibility flags expose high contrast, scale, reduced motion, and hidden rejection" {
+    let t = vein_ui_engine.Tree.open(32u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let env1 = vein_ui_engine.Environment {
+        backing_scale: 2.0
+        font_scale: 1.25
+        direction: .Rtl
+        theme: .Light
+        contrast: .High
+        motion: .Reduced
+        visible: true
+    }
+    assert t.set_environment(env1)
+    let ea = t.environment_a11y()
+    assert ea.high_contrast && ea.backing_scale == 2.0 && ea.font_scale == 1.25
+    assert ea.reduced_motion && ea.motion_pref == .Reduced && ea.theme == .Light && ea.direction == .Rtl && ea.visible
+
+    t.commit_nodes(0u64, base_scene("Contrast", "Hi", .Off, 2u64), mut shell, ui.OutlineText {})?
+    let _ = confirm_receipt(mut t, 1u64)
+    let .Ok(snap) = t.semantic_snapshot() else { assert false; return }
+    assert snap.environment == ea
+
+    // Hidden environment refuses semantic projection with .Hidden.
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, ..env1 })
+    assert !t.environment_a11y().visible
+    assert t.semantic_snapshot() is .Err(.Hidden)
+    assert t.semantic_node(vein_ui_engine.node_id("panel", "agree")) == .Err(.Hidden)
+}
+
+test "regression: modal portal occludes wide base semantic node extending past viewport" {
+    let t = vein_ui_engine.Tree.open(64u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let wide_btn = vein_ui_engine.node_id("base", "wide_btn")
+    let modal_ok = vein_ui_engine.overlay_id("modal").child("ok")
+
+    t.commit_nodes(0u64, [
+        vein_ui_engine.Node {
+            key: "base"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: [
+                vein_ui_engine.Node {
+                    key: "wide_btn"
+                    kind: .Button { label: "Wide", action: 1u64, enabled: true }
+                    layout: ui.Box.fixed(500.0, 30.0)
+                }
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: wide_btn
+                    modal: true
+                    dismiss_action: 99u64
+                }
+            }
+            layout: ui.Box.fixed(120.0, 40.0)
+            children: [
+                vein_ui_engine.Node {
+                    key: "ok"
+                    kind: .Button { label: "OK", action: 2u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 30.0)
+                }
+            ]
+        }
+    ], mut shell, ui.OutlineText {})?
+    let s1 = confirm_receipt(mut t, 1u64)
+
+    assert t.invoke_semantic_action(s1, wide_btn, .None, .Press) == .Err(.Occluded)
+    assert t.semantic_node(wide_btn) == .Err(.Occluded)
+    let .Ok(snap) = t.semantic_snapshot() else { assert false; return }
+    assert snap.modal_active
+    assert snap.node(wide_btn) is .None
+    assert snap.node(modal_ok) is .Some(_)
+}
