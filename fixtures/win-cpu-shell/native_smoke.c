@@ -7,12 +7,73 @@
 static uint64_t submit(uint64_t host,QuadInst*q,TextRun*r,const uint8_t*t,uint64_t flags){
     return blood_ui_present_frame(host,q,1,NULL,0,NULL,0,r,r?1:0,t,r?2:0,NULL,0,NULL,0,NULL,0,flags,0);
 }
+static uint64_t render_quad(UiGpu*g,QuadInst*q,ClipRect*c){
+    return ui_gpu_render(g,q,1,NULL,0,NULL,0,NULL,0,NULL,0,NULL,0,c,1,0,UI_PRESENT_OFFSCREEN);
+}
+static unsigned channel(const uint8_t*p,unsigned w,unsigned x,unsigned y,unsigned c){return p[((size_t)y*w+x)*4+c];}
+static bool eqpixel(const uint8_t*p,unsigned w,unsigned x,unsigned y,unsigned ox,unsigned oy){return !memcmp(p+((size_t)y*w+x)*4,p+((size_t)oy*w+ox)*4,4);}
+static unsigned srgb_expected(float x){
+    float v=x<=.0031308f?12.92f*x:1.055f*powf(x,1.f/2.4f)-.055f;
+    return (unsigned)lroundf(v*255);
+}
+static bool close_channel(unsigned a,unsigned b){return a>b?a-b<=3:b-a<=3;}
+static bool rounded_tests(unsigned scale){
+    UiWinSurface surface={.kind=UI_WIN_SURFACE_CPU};
+    UiGpu*g=ui_gpu_create(&surface,40,40,(float)scale);
+    unsigned w=40*scale;size_t n=(size_t)w*w*4;
+    uint8_t*buf=malloc(n),*saved=malloc(n);
+    bool ok=false;
+#define CHECK(c) do{if(!(c)){fprintf(stderr,"ROUNDED_FAIL scale=%u line=%d %s\n",scale,__LINE__,#c);goto done_quad;}}while(0)
+    CHECK(g&&buf&&saved&&ui_gpu_is_cpu(g)&&!ui_gpu_is_warp(g));
+    CHECK(ui_gpu_read_pixels(g,NULL,0)==((uint64_t)w<<32|w));
+    QuadInst q={.rect={4.25f,4,24,24},.flags=UI_FLAG_CLIP_INDEX,.fill=ui_f16x4(1,0,0,1),
+        .radii=ui_f16x4(6,6,6,6),.border=ui_f16x4(2,0,0,0),.second_ink=ui_f16x4(0,0,1,1)};
+    ClipRect c={.rect={4,4,20,24}};
+    CHECK(render_quad(g,&q,&c)>0&&ui_gpu_cpu_status(g)==UI_CPU_PACKET_ACCEPTED);
+    CHECK(ui_gpu_read_pixels(g,buf,n)==n);
+    CHECK(channel(buf,w,16*scale,16*scale,2)==255&&channel(buf,w,16*scale,16*scale,0)==0);
+    CHECK(eqpixel(buf,w,4*scale,4*scale,0,0)&&eqpixel(buf,w,25*scale,16*scale,0,0));
+    // Outer edge at x=4.25: pixel centers are 4.5 (1x) and 4.25 (2x).
+    float cov=scale==1?.75f:.50f;
+    unsigned edge=channel(buf,w,(unsigned)floorf(4.25f*scale),16*scale,0);
+    CHECK(close_channel(edge,srgb_expected(cov+(2.f/255)*(1-cov))));
+    // Shader's all-zero indexed clip is no clip, not an empty rectangle.
+    c.rect=(blood_f32x4){0,0,0,0};CHECK(render_quad(g,&q,&c)>0&&ui_gpu_read_pixels(g,buf,n)==n);
+    CHECK(!eqpixel(buf,w,25*scale,16*scale,0,0));
+    // Unequal per-corner radii preserve a square top-right, round top-left.
+    q.radii=ui_f16x4(6,0,0,0);CHECK(render_quad(g,&q,&c)>0&&ui_gpu_read_pixels(g,buf,n)==n);
+    CHECK(eqpixel(buf,w,4*scale,4*scale,0,0)&&!eqpixel(buf,w,27*scale,4*scale,0,0));
+    // Optional squircle follows the same shader exponent and increases corner coverage.
+    q.radii=ui_f16x4(6,6,6,6);CHECK(render_quad(g,&q,&c)>0&&ui_gpu_read_pixels(g,buf,n)==n);
+    unsigned circle=channel(buf,w,6*scale,5*scale,0);q.flags|=1u;
+    CHECK(render_quad(g,&q,&c)>0&&ui_gpu_read_pixels(g,buf,n)==n);
+    unsigned squircle=channel(buf,w,6*scale,5*scale,0);CHECK(squircle>circle);
+    // Premultiplied translucent ring and fill partition, not double AA/composite.
+    q.flags=UI_FLAG_CLIP_INDEX;q.fill=ui_f16x4(.5f,0,0,.5f);q.second_ink=ui_f16x4(0,0,.5f,.5f);
+    CHECK(render_quad(g,&q,&c)>0&&ui_gpu_read_pixels(g,buf,n)==n);
+    unsigned bx=5*scale,by=16*scale;
+    CHECK(close_channel(channel(buf,w,bx,by,0),srgb_expected(.5f+(2.f/255)*.25f)));
+    CHECK(close_channel(channel(buf,w,bx,by,2),srgb_expected(.25f+(2.f/255)*.25f)));
+    memcpy(saved,buf,n);
+    q.radii=ui_f16x4(-1,6,6,6);CHECK(!render_quad(g,&q,&c)&&ui_gpu_cpu_status(g)==UI_CPU_MALFORMED);
+    CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
+    q.radii=ui_f16x4(NAN,6,6,6);CHECK(!render_quad(g,&q,&c)&&ui_gpu_cpu_status(g)==UI_CPU_MALFORMED);
+    CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
+    q.radii=ui_f16x4(6,6,6,6);q.flags|=16u;CHECK(!render_quad(g,&q,&c)&&ui_gpu_cpu_status(g)==UI_CPU_UNSUPPORTED);
+    CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
+    fprintf(stderr,"CPU_ROUNDED_OK scale=%u edge=%u circle=%u squircle=%u indexed_clip=1 corners=1 premul=1 atomic_invalid=1\n",scale,edge,circle,squircle);
+    ok=true;
+done_quad:
+    if(g)ui_gpu_destroy(g);free(buf);free(saved);return ok;
+#undef CHECK
+}
 int main(int argc,char **argv){
     bool visible=argc==2&&strcmp(argv[1],"--confirm-owned-window")==0;
     if(argc!=1&&!visible)return 2;
     if(!SetEnvironmentVariableW(L"BLOOD_UI_CPU_TRACER",L"1"))return 2;
     uint64_t host=0;uint8_t *before=NULL,*after=NULL;int rc=1;
     const uint8_t title[]="Vein CPU existing WinShell diagnostic",text[]="AB";
+    REQUIRE(rounded_tests(1)&&rounded_tests(2));
     REQUIRE(!(blood_ui_capabilities()&(UI_CAP_TRIS|UI_CAP_EXTERNAL_TEX|UI_CAP_HOTKEYS|UI_CAP_A11Y|UI_CAP_IME)));
     host=blood_ui_open(320,200,title,sizeof(title)-1,visible?UI_WINDOW_STANDARD:UI_WINDOW_HEADLESS_DAEMON|UI_WINDOW_SCALE_1X);
     REQUIRE(host);
@@ -49,9 +110,9 @@ int main(int argc,char **argv){
     REQUIRE(blood_ui_read_pixels(host,after,n)==n&&!memcmp(before,after,(size_t)n));
     REQUIRE(submit(host,&q,&r,text,UI_PRESENT_OFFSCREEN)>0);
     REQUIRE(blood_ui_read_pixels(host,after,n)==n&&memcmp(before,after,(size_t)n)!=0);
-    q.radii=ui_f16x4(2,2,2,2);
+    q.radii=ui_f16x4(-1,2,2,2);
     REQUIRE(!submit(host,&q,&r,text,UI_PRESENT_OFFSCREEN));
-    REQUIRE(ui_win_cpu_host_status(host)==UI_CPU_UNSUPPORTED);
+    REQUIRE(ui_win_cpu_host_status(host)==UI_CPU_MALFORMED);
     q.radii=ui_f16x4(0,0,0,0);
     if(visible){
         HWND h=(HWND)ui_win_hwnd_for_host(host);REQUIRE(h&&IsWindow(h));

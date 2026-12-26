@@ -13,10 +13,10 @@ index ce00934..82fe22e 100644
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..cb53093
+index 0000000..aca7601
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,287 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -54,21 +54,59 @@ index 0000000..cb53093
 +static bool inclip(uint32_t n,const ClipRect*c,float x,float y){return n==UI_NO_CLIP||inside(c[n].rect,x,y);}
 +static int lower(float x,int cap){return (int)fmaxf(0,fminf((float)cap,floorf(x)));}
 +static int upper(float x,int cap){return (int)fmaxf(0,fminf((float)cap,ceilf(x)));}
++static void blend_linear(Pixel *d,const float rgba[4]){
++    float inv=1-clamp01(rgba[3]);
++    d->r=byte(rgba[0]+(float)d->r/255*inv);
++    d->g=byte(rgba[1]+(float)d->g/255*inv);
++    d->b=byte(rgba[2]+(float)d->b/255*inv);
++    d->a=byte(rgba[3]+(float)d->a/255*inv);
++}
 +static void blend(Pixel *d,blood_f16x4 ink,float coverage){
-+    float a=(float)ink[3]*coverage, inv=1-a;
-+    d->r=byte((float)ink[0]*coverage+(float)d->r/255*inv);
-+    d->g=byte((float)ink[1]*coverage+(float)d->g/255*inv);
-+    d->b=byte((float)ink[2]*coverage+(float)d->b/255*inv);
-+    d->a=byte(a+(float)d->a/255*inv);
++    float rgba[4];for(int i=0;i<4;i++)rgba[i]=(float)ink[i]*coverage;
++    blend_linear(d,rgba);
 +}
 +static void dispose(Bitmap*b){free(b->pixels);free(b->dib);memset(b,0,sizeof(*b));}
++// Port of pinned shaders.hlsl:sdf_rrect, quad_corner_radius and the solid
++// quad_fs fill/border partition. All distances are in logical points.
++static float quad_sdf(float px,float py,float hx,float hy,float radius,bool squircle){
++    float half_min=fminf(hx,hy),rad=fminf(radius,half_min);
++    float qx=fabsf(px)-(hx-rad),qy=fabsf(py)-(hy-rad);
++    float ax=fmaxf(qx,0),ay=fmaxf(qy,0),outer;
++    if(squircle&&rad>1.5f&&rad<half_min*.95f&&ax>0&&ay>0){
++        float t=clamp01((rad/fmaxf(half_min,1e-4f)-.55f)/.40f);
++        t=t*t*(3-2*t);float exp=2.7f+(2.f-2.7f)*t;
++        outer=powf(powf(ax/rad,exp)+powf(ay/rad,exp),1.f/exp)*rad;
++    }else if(ax==0||ay==0){outer=ax+ay;}else{outer=sqrtf(ax*ax+ay*ay);}
++    return outer+fminf(fmaxf(qx,qy),0)-rad;
++}
++static bool shader_rect_clip(blood_f32x4 v,float x,float y){
++    return zero4(v)||(v[2]>0&&v[3]>0&&x>=v[0]&&x<=v[0]+v[2]&&y>=v[1]&&y<=v[1]+v[3]);
++}
 +static void draw_quad(Bitmap*b,const QuadInst*q,const ClipRect*c,float s){
-+    uint32_t ix=(q->flags&UI_FLAG_CLIP_INDEX)?q->flags>>16:UI_NO_CLIP;
-+    for(int y=lower(q->rect[1]*s,b->h);y<upper((q->rect[1]+q->rect[3])*s,b->h);y++)
-+      for(int x=lower(q->rect[0]*s,b->w);x<upper((q->rect[0]+q->rect[2])*s,b->w);x++){
++    bool indexed=(q->flags&UI_FLAG_CLIP_INDEX)!=0;
++    uint32_t ix=q->flags>>16;
++    float hx=q->rect[2]*.5f,hy=q->rect[3]*.5f,cx=q->rect[0]+hx,cy=q->rect[1]+hy;
++    if(hx<=0||hy<=0)return;
++    float maxrad=0;for(int i=0;i<4;i++)maxrad=fmaxf(maxrad,(float)q->radii[i]);
++    float aa=.5f/fmaxf(s,1),bw=(float)q->border[0];
++    bool border=bw>.01f&&(float)q->second_ink[3]>.001f;
++    bool square=maxrad<=.01f,squircle=(q->flags&1u)!=0;
++    // Pinned vertex shader pads ordinary quads by 1.5pt for AA.
++    float pad=square?0:1.5f;
++    for(int y=lower((q->rect[1]-pad)*s,b->h);y<upper((q->rect[1]+q->rect[3]+pad)*s,b->h);y++)
++      for(int x=lower((q->rect[0]-pad)*s,b->w);x<upper((q->rect[0]+q->rect[2]+pad)*s,b->w);x++){
 +        float px=((float)x+.5f)/s,py=((float)y+.5f)/s;
-+        if(inside(q->rect,px,py)&&inclip(ix,c,px,py)&&((q->flags&UI_FLAG_CLIP_INDEX)||zero4(q->clip)||inside(q->clip,px,py)))
-+          blend(&b->pixels[(size_t)y*b->w+x],q->fill,1);
++        if(!shader_rect_clip(indexed?c[ix].rect:q->clip,px,py))continue;
++        float dx=px-cx,dy=py-cy;
++        if(square&&(fabsf(dx)>hx||fabsf(dy)>hy))continue;
++        unsigned corner=dx>0?(dy>0?2u:1u):(dy>0?3u:0u);
++        float d=(!square||border)?quad_sdf(dx,dy,hx,hy,(float)q->radii[corner],squircle):0;
++        float fill_cov=square?1:clamp01(.5f-d/(2*aa));
++        float ring=border?clamp01(fill_cov-clamp01(.5f-(d+bw)/(2*aa))):0;
++        float border_alpha=(float)q->second_ink[3]*ring;
++        float fill_weight=fmaxf(fill_cov-border_alpha,0),rgba[4];
++        for(int i=0;i<4;i++)rgba[i]=(float)q->second_ink[i]*ring+(float)q->fill[i]*fill_weight;
++        if(rgba[3]>.0005f)blend_linear(&b->pixels[(size_t)y*b->w+x],rgba);
 +      }
 +}
 +static void draw_stroke(Bitmap*b,const StrokeInst*q,const ClipRect*c,float s){
@@ -160,8 +198,10 @@ index 0000000..cb53093
 +    if(tris||icons||images||glyphs)return UI_CPU_UNSUPPORTED;
 +    for(uint64_t i=0;i<qn;i++){
 +        const QuadInst*a=&q[i];
-+        if(a->kind||!halfzero(a->radii)||!halfzero(a->border)||!halfzero(a->shadow)||(a->flags&~(UI_FLAG_OVERLAY|UI_FLAG_CLIP_INDEX|UI_FLAG_DRAW_BAND_MASK|0xffff0000u)))return UI_CPU_UNSUPPORTED;
-+        if(!rectok(a->rect)||!inkok(a->fill))return UI_CPU_MALFORMED;
++        if(a->kind||!halfzero(a->shadow)||(a->flags&~(1u|UI_FLAG_OVERLAY|UI_FLAG_CLIP_INDEX|UI_FLAG_DRAW_BAND_MASK|0xffff0000u)))return UI_CPU_UNSUPPORTED;
++        if(a->border[1]!=0||a->border[2]!=0||a->border[3]!=0)return UI_CPU_UNSUPPORTED;
++        if(!rectok(a->rect)||!inkok(a->fill)||!inkok(a->second_ink)||!isfinite((float)a->border[0])||a->border[0]<0||a->border[0]>32768)return UI_CPU_MALFORMED;
++        for(int j=0;j<4;j++)if(!isfinite((float)a->radii[j])||a->radii[j]<0||a->radii[j]>32768)return UI_CPU_MALFORMED;
 +        if(a->flags&UI_FLAG_CLIP_INDEX){if(!goodclip(a->flags>>16,clips,cn))return UI_CPU_UNSUPPORTED;}
 +        else if((a->flags>>16)||!rectok(a->clip))return UI_CPU_MALFORMED;
 +    }
