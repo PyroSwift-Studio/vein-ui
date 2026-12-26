@@ -1,0 +1,194 @@
+namespace vein_cpu_raster_mac
+
+/// Fixture-only native packet host. No authority receipt is produced.
+pub extern service CpuRaster {
+    fn open()->u64="vein_cpu_open"
+    fn wait(ms:u64)="vein_cpu_wait"
+    fn scale()->u64="vein_cpu_scale"
+    fn draws()->u64="vein_cpu_draws"
+    fn submit(scale:u64,display:u64,quads:[ui.engine.QuadInst],runs:[ui.engine.TextRun],
+        text:[u8],strokes:[ui.engine.StrokeInst],clips:[ui.engine.ClipRect],
+        tris:u64,icons:u64,images:u64,glyphs:u64)->u64="vein_cpu_submit"
+    fn pixel(x:u64,y:u64)->u64="vein_cpu_pixel"
+    fn ink(x:u64,y:u64,w:u64,h:u64)->u64="vein_cpu_ink"
+    fn hash()->u64="vein_cpu_hash"
+    fn mark(tag:u64)="vein_cpu_mark"
+    fn close()->u64="vein_cpu_close"
+}
+
+struct PacketBackend {
+    fb:ui.engine.FrameBuffers=ui.engine.FrameBuffers.empty()
+    bytes:Vec<u8>=[]
+    frames:u64=0u64
+    access_updates:u64=0u64
+}
+impl ui.engine.Backend for PacketBackend {
+    fn present(mut s:PacketBackend,decl:ui.engine.Decl,shown:ui.engine.Shown,out:ui.engine.Projected,kind:ui.engine.FrameKind) {
+        s.fb.ensure_for(decl,shown)
+        ui.engine.encode_gpu(decl,shown,.Dark,mut s.fb)
+        s.bytes.clear()
+        if s.fb.text.len()>0u64 {s.bytes.push_bytes(s.fb.text.view_of())} else {s.bytes.push_bytes(decl.bytes.view_of())}
+        s.frames+=1u64
+    }
+    fn access(mut s:PacketBackend,a:ui.engine.Access) {s.access_updates+=1u64}
+    fn fullscreen(mut s:PacketBackend) {}
+    fn projects_paint()->bool {false}
+}
+
+@derive(Copy,Eq)
+enum RasterResult { Accepted, Unsupported, Malformed, AllocationFailure, HostMismatch }
+
+fn submit(s:PacketBackend,scale:u64,display:bool)->RasterResult needs {CpuRaster} {
+    match CpuRaster.submit(scale,if display {1u64} else {0u64},s.fb.quads.view_of(),s.fb.runs.view_of(),s.bytes.view_of(),
+        s.fb.strokes.view_of(),s.fb.clips.view_of(),s.fb.tris.len(),s.fb.icons.len(),s.fb.images.len(),s.fb.glyphs.len()) {
+        1u64=>.Accepted,2u64=>.Unsupported,3u64=>.Malformed,4u64=>.AllocationFailure,_=>.HostMismatch
+    }
+}
+
+fn node_tick(tick:u64)->Vec<vein_ui_engine.Node> {
+    let children:Vec<vein_ui_engine.Node>=[]
+    // Deliberate opaque blue + translucent red overlap; independent linear pixel oracle.
+    children.push(vein_ui_engine.Node {key:"blend",kind:.Stack,layout:ui.Box.fixed(80.0,24.0),children:[
+        vein_ui_engine.Node {key:"back",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0x0000ffu32,1.0))}},
+        vein_ui_engine.Node {key:"front",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0xff0000u32,0.5))}}
+    ]})
+    for row in 0u64..5u64 {
+        let cells:Vec<vein_ui_engine.Node>=[]
+        for col in 0u64..5u64 {
+            cells.push(vein_ui_engine.Node {key:"quad-${col}",kind:.Rect,layout:ui.Box.fixed(170.0,20.0),
+                paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(if (row+col)%2u64==0u64 {0x203047u32} else {0x233b4du32},1.0))}})
+        }
+        children.push(vein_ui_engine.Node {key:"quads-${row}",kind:.Row,layout:ui.Box {w:.Fill,h:.Fixed {pt:20.0},gap:8.0},children:cells})
+    }
+    for row in 0u64..13u64 {
+        let cells:Vec<vein_ui_engine.Node>=[]
+        for col in 0u64..6u64 {
+            cells.push(vein_ui_engine.Node {key:"col-${col}",kind:.Text {label:if col==0u64 {"Process ${row}"} else {"${(row*7u64+col+tick)%100u64}.${tick%10u64}"}},
+                layout:ui.Box.fixed(140.0,20.0),paint:vein_ui_engine.NodePaint {color:.Some(ui.Color.from_rgb(0xffffffu32,1.0))}})
+        }
+        children.push(vein_ui_engine.Node {key:"text-${row}",kind:.Row,layout:ui.Box {w:.Fill,h:.Fixed {pt:20.0},gap:8.0},children:cells})
+    }
+    let strokes:Vec<vein_ui_engine.SpatialStroke>=[]
+    let ink=vein_ui_engine.SpatialInk {color:ui.Color.from_rgb(0x00ccffu32,1.0),width:2.0}
+    for i in 0u64..59u64 {
+        let a=ui.canvas.Pt.new(5.0+i.to_f32()*15.0,10.0+((i*7u64+tick)%30u64).to_f32())
+        let b=ui.canvas.Pt.new(5.0+(i+1u64).to_f32()*15.0,10.0+(((i+1u64)*7u64+tick)%30u64).to_f32())
+        strokes.push(.Line {a,b,ink})
+    }
+    children.push(vein_ui_engine.Node {key:"chart",kind:.Canvas {drawing:vein_ui_engine.SpatialPaint {strokes}},layout:ui.Box.fixed(910.0,52.0)})
+    [vein_ui_engine.Node {key:"board",kind:.Column,layout:ui.Box {w:.Fill,h:.Fill,gap:4.0},children}]
+}
+
+fn env(scale:u64)->vein_ui_engine.Environment {
+    vein_ui_engine.Environment {backing_scale:scale.to_f32(),backing:.Some(vein_ui_engine.BackingGeometry {logical_width:960.0,logical_height:680.0,
+        pixel_width:(960u64*scale).to_u32(),pixel_height:(680u64*scale).to_u32()})}
+}
+
+fn check_pixel(t:vein_ui_engine.Tree,scale:u64)->bool needs {CpuRaster} {
+    let .Some(r)=t.rect_of(vein_ui_engine.node_id("board","blend").child("front")) else {return false}
+    let p=CpuRaster.pixel(((r.x+5.0)*scale.to_f32()).to_u64(),((r.y+5.0)*scale.to_f32()).to_u64())
+    let red=(p>>24u64)&255u64
+    let green=(p>>16u64)&255u64
+    let blue=(p>>8u64)&255u64
+    red>=126u64 && red<=130u64 && green==0u64 && blue>=126u64 && blue<=130u64 && (p&255u64)==255u64
+}
+
+fn check_text(t:vein_ui_engine.Tree,scale:u64)->u64 needs {CpuRaster} {
+    let .Some(r)=t.rect_of(vein_ui_engine.node_id("board","text-0").child("col-0")) else {return 0u64}
+    let n=scale.to_f32()
+    CpuRaster.ink((r.x*n).to_u64(),(r.y*n).to_u64(),(r.w*n).to_u64(),(r.h*n).to_u64())
+}
+
+fn check_chart(t:vein_ui_engine.Tree,scale:u64)->bool needs {CpuRaster} {
+    let .Some(r)=t.rect_of(vein_ui_engine.node_id("board","chart")) else {return false}
+    // First chart segment begins at (5,10); the second endpoint is (20,17).
+    // Check its midpoint neighborhood, independent of exact antialias coverage.
+    let n=scale.to_f32()
+    let x=((r.x+12.5)*n).to_u64()
+    let y=((r.y+13.5)*n).to_u64()
+    for j in (y-2u64)..(y+3u64) {
+        for i in (x-2u64)..(x+3u64) {
+            let p=CpuRaster.pixel(i,j)
+            if (p>>24u64)<32u64 && ((p>>16u64)&255u64)>80u64 && ((p>>8u64)&255u64)>160u64 {return true}
+        }
+    }
+    false
+}
+
+fn run()->u8 needs {CpuRaster,std.sys.Stdio} fails {vein_ui_engine.KeyError} {
+    if CpuRaster.open()!=1u64 {return 2u8}
+    defer {let _=CpuRaster.close()}
+    if CpuRaster.scale()!=2000u64 {return 3u8}
+    let t=vein_ui_engine.Tree.open(256u64,960.0,680.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let backend=PacketBackend {}
+    t.input(.Tick {now_ns:1000000000u64})
+    assert t.set_environment(env(1u64))
+    t.commit_nodes(0u64,node_tick(0u64),mut backend,ui.OutlineText {})?
+    let r=submit(backend,1u64,false)
+    if r!=.Accepted {std.sys.Stdio.eprintln("1x refused");return 4u8}
+    if !check_pixel(t,1u64) || !check_chart(t,1u64) {std.sys.Stdio.eprintln("1x pixel mismatch");return 5u8}
+    let ink1=check_text(t,1u64)
+    if ink1==0u64 {return 6u8}
+    let hash1=CpuRaster.hash()
+    // Neither bitmap rendering nor a draw callback establishes display authority.
+    assert !t.display_current()
+    assert t.set_environment(env(2u64))
+    t.input(.Tick {now_ns:1016666667u64})
+    let kind=t.step_frame(mut backend,ui.OutlineText {})
+    if kind is .Idle {return 7u8}
+    if submit(backend,2u64,true)!=.Accepted || !check_pixel(t,2u64) || !check_chart(t,2u64) {return 8u8}
+    let ink2=check_text(t,2u64)
+    if ink2<=ink1 {return 9u8}
+    let hash2=CpuRaster.hash()
+    if hash2==hash1 {return 10u8}
+    std.sys.Stdio.eprintln("CPU_RASTER_PIXELS chart1=1 chart2=1 ink1=${ink1} ink2=${ink2} hash1=${hash1} hash2=${hash2} quads=${backend.fb.quads.len()} runs=${backend.fb.runs.len()} strokes=${backend.fb.strokes.len()} access_updates=${backend.access_updates}")
+    assert !t.display_current()
+
+    // No change means no packet, no redraw.
+    CpuRaster.wait(2000u64)
+    CpuRaster.mark(1u64)
+    let frames=backend.frames
+    let d=CpuRaster.draws()
+    t.input(.Tick {now_ns:2016666667u64})
+    assert t.step_frame(mut backend,ui.OutlineText {}) is .Idle
+    CpuRaster.wait(6000u64)
+    CpuRaster.mark(2u64)
+    if backend.frames!=frames || CpuRaster.draws()!=d {return 11u8}
+
+    CpuRaster.mark(3u64)
+    for i in 1u64..13u64 {
+        t.input(.Tick {now_ns:2016666667u64+i*1000000000u64})
+        t.commit_nodes(t.revision(),node_tick(i),mut backend,ui.OutlineText {})?
+        if submit(backend,2u64,true)!=.Accepted {return 12u8}
+        assert !t.display_current()
+        CpuRaster.wait(1000u64)
+    }
+    CpuRaster.mark(4u64)
+    let live_frames=backend.frames
+    let live_draws=CpuRaster.draws()
+    if live_frames-frames!=12u64 || live_draws-d!=12u64 {return 16u8}
+    let current=CpuRaster.hash()
+    CpuRaster.mark(5u64)
+    t.input(.Tick {now_ns:16016666667u64})
+    assert t.step_frame(mut backend,ui.OutlineText {}) is .Idle
+    CpuRaster.wait(6000u64)
+    CpuRaster.mark(6u64)
+    if backend.frames!=live_frames || CpuRaster.draws()!=live_draws {return 13u8}
+
+    // Unsupported actual retained frame: a rounded quad plus app action.
+    t.commit_nodes(t.revision(),[vein_ui_engine.Node {key:"negative",kind:.Column,children:[
+        vein_ui_engine.Node {key:"rounded",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0xff0000u32,1.0)),radius:6.0}},
+        vein_ui_engine.Node {key:"button",kind:.Button {label:"Not confirmed",action:17u64},layout:ui.Box.fixed(100.0,20.0)}
+    ]}],mut backend,ui.OutlineText {})?
+    if submit(backend,2u64,true)!=.Unsupported || CpuRaster.hash()!=current || CpuRaster.draws()!=live_draws {return 14u8}
+    if t.control(vein_ui_engine.node_id("negative","button")).is_some() || t.display_current() {return 15u8}
+    std.sys.Stdio.eprintln("CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 live_draws=${live_draws-d}")
+    0u8
+}
+
+pub fn main()->u8 needs {std.sys.Stdio} {
+    provide {CpuRaster} {
+        try {run()?} catch {_=>{std.sys.Stdio.eprintln("CPU raster fixture commit refused");1u8}}
+    }
+}

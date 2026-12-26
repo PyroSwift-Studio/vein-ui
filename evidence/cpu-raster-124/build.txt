@@ -1,0 +1,1 @@
+ok: built vein_cpu_raster_mac.main -> <isolated-build>/cpu-raster

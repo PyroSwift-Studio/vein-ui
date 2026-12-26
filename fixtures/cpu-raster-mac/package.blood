@@ -1,0 +1,15 @@
+Package {
+    name: "vein_cpu_raster_mac"
+    version: "0.1.0"
+    entry: "vein_cpu_raster_mac.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.authority" }, Dep { name: "ui.tokens" }, Dep { name: "vein_ui_engine" }]
+    ffi: Ffi {
+        macos: Link {
+            c_sources: ["native.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["Cocoa","CoreGraphics","CoreText"]
+        }
+        symbols: ["vein_cpu_open","vein_cpu_wait","vein_cpu_scale","vein_cpu_draws","vein_cpu_submit","vein_cpu_pixel","vein_cpu_ink","vein_cpu_hash","vein_cpu_mark","vein_cpu_close"]
+    }
+}
