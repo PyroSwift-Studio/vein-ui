@@ -121,6 +121,7 @@ pub struct GpuFlight {
 pub enum GpuRetirementStatus {
     Reserved
     Unfenced
+    NotExecuted
     Pending { value: u64 }
     Retired
     Removed
@@ -130,6 +131,7 @@ pub enum GpuRetirementStatus {
 /// must independently obtain this from the exact native queue/device/fence.
 @derive(Copy, Eq, Show)
 pub enum GpuRetirementEvidence {
+    NotExecuted
     FenceCompleted { value: u64 }
     DeviceRemoved
 }
@@ -458,6 +460,14 @@ priv fn ResourcePool.observe_gpu_retirement(
     let .Some(ix) = gpu_record_ix(p, key, owner) else { return .None }
     let state = p.gpu_flights[ix].state
     match evidence {
+        .NotExecuted => {
+            // Only trusted exact native pre-Execute cancellation may release a
+            // reservation. Pending/unfenced GPU work can never use this proof.
+            if !(state is .Reserved) { return .None }
+            if !complete_flight_impl(mut p, key.flight, true) { return .None }
+            let _ = try { p.gpu_flights.remove(ix)? } catch { _ => return .None }
+            return .Some(.NotExecuted)
+        }
         .FenceCompleted { value } => {
             if p.gpu_removed || value == std.u64.MAX { return .None }
             let .Pending { value: expected } = state else { return .Some(state) }
