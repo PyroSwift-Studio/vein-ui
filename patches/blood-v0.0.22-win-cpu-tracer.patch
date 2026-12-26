@@ -13,10 +13,10 @@ index ce00934..82fe22e 100644
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..290cb2b
+index 0000000..dddfbc1
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,294 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -210,9 +210,16 @@ index 0000000..290cb2b
 +        const TextRun*a=&r[i];
 +        if((a->align&UI_RUN_TRIM_CAP)||(a->align&3)==3||a->shift[0]!=0||a->shift[1]!=0||a->loose!=0||a->fade_y!=0)return UI_CPU_UNSUPPORTED;
 +        if(!a->size_milli||!rectok(a->rect)||a->byte_off>tn||a->byte_len>tn-a->byte_off)return UI_CPU_MALFORMED;
++        /* A positive but sub-threshold box is not proven fully clipped. */
++        if(a->byte_len&&a->rgba[3]&&a->rect[2]>0&&a->rect[3]>0&&(a->rect[2]<=1||a->rect[3]<=1))return UI_CPU_UNSUPPORTED;
 +        if(a->rect[3]>a->size_milli/16.f*2.2f)return UI_CPU_UNSUPPORTED;
 +        if((a->align&UI_RUN_BANDED)&&!(a->align&UI_RUN_CLIP_INDEX))return UI_CPU_MALFORMED;
-+        if(a->align&UI_RUN_CLIP_INDEX){if(!goodclip(runclip(a),clips,cn))return UI_CPU_UNSUPPORTED;}
++        if(a->align&UI_RUN_CLIP_INDEX){
++            uint32_t ix=runclip(a);
++            /* The packed no-clip sentinel is only defined for banded runs. */
++            if(ix==UI_NO_CLIP&&!(a->align&UI_RUN_BANDED))return UI_CPU_MALFORMED;
++            if(!goodclip(ix,clips,cn))return UI_CPU_UNSUPPORTED;
++        }
 +        else if(!rectok(a->clip))return UI_CPU_MALFORMED;
 +        if(a->byte_len){
 +            UiCpuResult admission=ui_text_cpu_admit(text_engine,a,text+a->byte_off);
@@ -744,7 +751,7 @@ index d1e0ae4..101f77f 100644
      return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
  }
 diff --git a/pkg/ui/win/text_win.c b/pkg/ui/win/text_win.c
-index aa87c84..e21f7da 100644
+index aa87c84..de12b3c 100644
 --- a/pkg/ui/win/text_win.c
 +++ b/pkg/ui/win/text_win.c
 @@ -44,6 +44,8 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
@@ -852,7 +859,7 @@ index aa87c84..e21f7da 100644
      };
      return e;
  }
-@@ -849,6 +861,12 @@ static uint32_t quantize_em_q4(float em_px) {
+@@ -849,6 +861,56 @@ static uint32_t quantize_em_q4(float em_px) {
      return (uint32_t)q4;
  }
  
@@ -862,10 +869,54 @@ index aa87c84..e21f7da 100644
 +           c == 0x205fu || c == 0x3000u;
 +}
 +
++/* DirectWrite's LTR cluster map maps UTF-16 units to the first glyph
++ * of their cluster. Glyphs between mapped starts belong to the preceding
++ * cluster, never to the first character of the script run. */
++static bool tag_ltr_clusters(const WCHAR *wstr, uint32_t rstart, uint32_t rlen,
++                             const uint16_t *cmap, uint32_t ng, uint32_t *tags) {
++    if (!wstr || !cmap || !tags || !rlen || !ng || cmap[0] != 0u) return false;
++    for (uint32_t ci = 0u; ci < rlen; ci++)
++        if (cmap[ci] >= ng || (ci && cmap[ci] < cmap[ci-1u])) return false;
++    uint32_t ci = 0u;
++    while (ci < rlen) {
++        uint32_t first = ci, g0 = cmap[ci];
++        bool blank = true;
++        do { blank = blank && native_blank(wstr[rstart + ci]); ci++; }
++        while (ci < rlen && cmap[ci] == g0);
++        uint32_t g1 = ci < rlen ? cmap[ci] : ng;
++        uint32_t tag = (rstart + first) & UI_CLUSTER_INDEX;
++        if (blank) {
++            tag |= UI_CLUSTER_BLANK;
++            if (wstr[rstart + first] == L' ') tag |= UI_CLUSTER_SPACE;
++        }
++        for (uint32_t gi = g0; gi < g1; gi++) tags[gi] = tag;
++    }
++    return true;
++}
++static bool cluster_boundary(const uint32_t left, const uint32_t right) {
++    return (left & UI_CLUSTER_INDEX) != (right & UI_CLUSTER_INDEX);
++}
++#ifdef UI_WIN_CPU_TEST
++bool ui_text_test_cluster_ownership(void) {
++    const WCHAR text[] = {L' ',L'A',L'B'};
++    const uint16_t valid[] = {0u,1u,3u}, mixed[] = {0u,0u,3u};
++    const uint16_t backwards[] = {0u,2u,1u}, outside[] = {0u,1u,4u}, no_zero[] = {1u,2u,3u};
++    uint32_t tags[4];
++    if (!tag_ltr_clusters(text,0u,3u,valid,4u,tags) ||
++        !(tags[0] & UI_CLUSTER_BLANK) || (tags[1] & UI_CLUSTER_BLANK) ||
++        (tags[2] & UI_CLUSTER_BLANK) || (tags[2] & UI_CLUSTER_INDEX) != 1u ||
++        cluster_boundary(tags[1],tags[2]) || !cluster_boundary(tags[2],tags[3])) return false;
++    if (!tag_ltr_clusters(text,0u,3u,mixed,4u,tags) || (tags[0] & UI_CLUSTER_BLANK) ||
++        (tags[1] & UI_CLUSTER_BLANK)) return false;
++    return !tag_ltr_clusters(text,0u,3u,backwards,4u,tags) &&
++           !tag_ltr_clusters(text,0u,3u,outside,4u,tags) &&
++           !tag_ltr_clusters(text,0u,3u,no_zero,4u,tags);
++}
++#endif
  static uint32_t shape_utf16(
      UiText *t, const FaceSlot *slot, const WCHAR *wstr, uint32_t wlen,
      float base_em_px, bool intern_faces, float *out_width_px, bool *out_all_interned
-@@ -884,10 +902,11 @@ static uint32_t shape_utf16(
+@@ -884,10 +946,11 @@ static uint32_t shape_utf16(
                  if (mapped_font) {
                      if (SUCCEEDED(mapped_font->lpVtbl->CreateFontFace(mapped_font, &run_face)) && run_face) {
                          release_run_face = true;
@@ -879,7 +930,7 @@ index aa87c84..e21f7da 100644
                  mapped_len = wlen - pos;
                  mapped_scale = 1.0f;
              }
-@@ -903,7 +922,7 @@ static uint32_t shape_utf16(
+@@ -903,7 +966,7 @@ static uint32_t shape_utf16(
          }
  
          uint16_t run_face_id = intern_faces ? intern_face(t, run_face, NULL) : 0u;
@@ -888,7 +939,7 @@ index aa87c84..e21f7da 100644
          float run_em = base_em_px * (isfinite(mapped_scale) && mapped_scale > 0.1f ? mapped_scale : 1.0f);
          uint32_t run_em_q4 = quantize_em_q4(run_em);
          float run_em_quant = (float)run_em_q4 * 0.25f;
-@@ -917,6 +936,7 @@ static uint32_t shape_utf16(
+@@ -917,6 +980,7 @@ static uint32_t shape_utf16(
              memset(&sink, 0, sizeof(sink));
              sink.iface.lpVtbl = &g_sink_vtbl;
              HRESULT hr_sa = t->analyzer->lpVtbl->AnalyzeScript(t->analyzer, &src.iface, seg_pos, seg_end - seg_pos, &sink.iface);
@@ -896,7 +947,7 @@ index aa87c84..e21f7da 100644
              uint32_t covered = seg_end;
              if (sink.overflow && sink.count > 0u) {
                  uint32_t cur = seg_pos;
-@@ -931,14 +951,25 @@ static uint32_t shape_utf16(
+@@ -931,14 +995,25 @@ static uint32_t shape_utf16(
                  if (contiguous && cur > seg_pos) {
                      covered = cur;
                  } else {
@@ -922,28 +973,33 @@ index aa87c84..e21f7da 100644
              for (uint32_t si = 0u; si < sink.count && out_n < SHAPE_CAP; si++) {
                  uint32_t rstart = sink.runs[si].start;
                  uint32_t rlen = sink.runs[si].len;
-@@ -964,7 +995,7 @@ static uint32_t shape_utf16(
+@@ -964,19 +1039,14 @@ static uint32_t shape_utf16(
                          );
                          if (SUCCEEDED(hrp)) {
                              uint32_t ng = actual;
 -                            if (ng > SHAPE_CAP - out_n) ng = SHAPE_CAP - out_n;
 +                            if (ng > SHAPE_CAP - out_n) { ng = SHAPE_CAP - out_n; t->strict_failed = true; }
                              uint32_t glyph_cl[SHAPE_CAP];
-                             memset(glyph_cl, 0xFF, (size_t)ng * sizeof(glyph_cl[0]));
-                             for (uint32_t ci = 0u; ci < rlen; ci++) {
-@@ -975,8 +1006,9 @@ static uint32_t shape_utf16(
-                             }
+-                            memset(glyph_cl, 0xFF, (size_t)ng * sizeof(glyph_cl[0]));
+-                            for (uint32_t ci = 0u; ci < rlen; ci++) {
+-                                uint32_t gi = t->sh_cmap[ci];
+-                                if (gi < ng && glyph_cl[gi] == UINT32_MAX) {
+-                                    glyph_cl[gi] = rstart + ci;
+-                                }
+-                            }
++                            bool complete_clusters = tag_ltr_clusters(wstr,rstart,rlen,t->sh_cmap,ng,glyph_cl);
++                            if (!complete_clusters) t->strict_failed = true;
                              for (uint32_t gi = 0u; gi < ng; gi++) {
-                                 uint32_t cl = glyph_cl[gi] != UINT32_MAX ? glyph_cl[gi] : rstart;
+-                                uint32_t cl = glyph_cl[gi] != UINT32_MAX ? glyph_cl[gi] : rstart;
 -                                uint32_t cl_tagged = (cl & ~UI_CLUSTER_SPACE)
 -                                    | (wstr[cl] == L' ' ? UI_CLUSTER_SPACE : 0u);
-+                                uint32_t cl_tagged = (cl & UI_CLUSTER_INDEX)
-+                                    | (wstr[cl] == L' ' ? UI_CLUSTER_SPACE : 0u)
-+                                    | (native_blank(wstr[cl]) ? UI_CLUSTER_BLANK : 0u);
++                                /* Native GPU remains best-effort for unqualified
++                                 * maps; strict CPU refuses the whole frame. */
++                                uint32_t cl_tagged = complete_clusters ? glyph_cl[gi] : rstart;
                                  t->shaped[out_n++] = (ShapedGlyph){
                                      .face = run_face,
                                      .face_id = run_face_id,
-@@ -988,10 +1020,13 @@ static uint32_t shape_utf16(
+@@ -988,10 +1058,13 @@ static uint32_t shape_utf16(
                                      .dy = t->sh_offs[gi].ascenderOffset,
                                  };
                                  total_w += t->sh_advs[gi];
@@ -960,7 +1016,7 @@ index aa87c84..e21f7da 100644
              }
              seg_pos = covered;
          }
-@@ -1003,6 +1038,7 @@ static uint32_t shape_utf16(
+@@ -1003,6 +1076,7 @@ static uint32_t shape_utf16(
          pos += mapped_len;
      }
  
@@ -968,7 +1024,7 @@ index aa87c84..e21f7da 100644
      *out_width_px = total_w;
      if (out_all_interned) *out_all_interned = all_interned;
      return out_n;
-@@ -1041,6 +1077,7 @@ static uint32_t shape_cached(
+@@ -1041,6 +1115,7 @@ static uint32_t shape_cached(
              && e->em_q4 == em_q4 && e->text_len == utf8_len
              && memcmp(t->sc_text + e->text_off, utf8, utf8_len) == 0) {
              t->shape_cache_hits++;
@@ -976,7 +1032,7 @@ index aa87c84..e21f7da 100644
              *out_glyphs = t->sc_glyphs + e->glyph_off;
              *out_width_px = e->width_px;
              return e->glyph_count;
-@@ -1049,13 +1086,19 @@ static uint32_t shape_cached(
+@@ -1049,13 +1124,19 @@ static uint32_t shape_cached(
  
      // Cache miss: convert UTF-8 -> UTF-16 into reusable scratch and shape via DirectWrite.
      t->shape_cache_misses++;
@@ -998,7 +1054,7 @@ index aa87c84..e21f7da 100644
      *out_width_px = tw;
      *out_glyphs = t->shaped;
  
-@@ -1083,12 +1126,51 @@ static uint32_t shape_cached(
+@@ -1083,12 +1164,51 @@ static uint32_t shape_cached(
              .glyph_count = n,
              .width_px = tw,
              .used = true,
@@ -1050,7 +1106,7 @@ index aa87c84..e21f7da 100644
  typedef struct EmitCtx {
      blood_f16x4 color;
      uint32_t    clip_ix;
-@@ -1098,12 +1180,14 @@ typedef struct EmitCtx {
+@@ -1098,12 +1218,14 @@ typedef struct EmitCtx {
      float       shift_x, shift_y, loose;
  } EmitCtx;
  
@@ -1068,7 +1124,7 @@ index aa87c84..e21f7da 100644
      float inv = 1.0f / (float)UI_ATLAS_DIM;
      GlyphInst *g = &em->out[em->n++];
      float snap_y = roundf(base_px - dy);
-@@ -1125,7 +1209,7 @@ static void emit_range(UiText *t, EmitCtx *em, const ShapedGlyph *glyphs, uint32
+@@ -1125,7 +1247,7 @@ static void emit_range(UiText *t, EmitCtx *em, const ShapedGlyph *glyphs, uint32
      float pen = x_px;
      for (uint32_t i = i0; i < i1; i++) {
          const ShapedGlyph *g = &glyphs[i];
@@ -1077,7 +1133,7 @@ index aa87c84..e21f7da 100644
          pen += g->adv;
      }
  }
-@@ -1159,9 +1243,13 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
+@@ -1159,9 +1281,13 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
                  ell_adv = (float)gm.advanceWidth * em_px / du;
              }
          }
@@ -1086,12 +1142,12 @@ index aa87c84..e21f7da 100644
          keep = 0u;
          while (keep < n && w + glyphs[keep].adv <= box_w - ell_adv) w += glyphs[keep++].adv;
 +        if (keep > 0u && keep < n &&
-+            (glyphs[keep-1u].u16_cluster & UI_CLUSTER_INDEX) == (glyphs[keep].u16_cluster & UI_CLUSTER_INDEX))
++            !cluster_boundary(glyphs[keep-1u].u16_cluster,glyphs[keep].u16_cluster))
 +            t->strict_failed = true;
          tw = w + ell_adv;
      }
      float ox = box_x;
-@@ -1180,7 +1268,7 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
+@@ -1180,7 +1306,7 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
      if (keep < n && ell_gid != 0u) {
          float pen = ox;
          for (uint32_t i = 0u; i < keep; i++) pen += glyphs[i].adv;
@@ -1100,7 +1156,25 @@ index aa87c84..e21f7da 100644
      }
  }
  
-@@ -1373,6 +1461,11 @@ static uint32_t text_shape_impl(
+@@ -1302,7 +1428,7 @@ static uint32_t text_shape_impl(
+             uint32_t ref_ix = 0u;
+             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
+             if (!(banded && ref_ix == UI_NO_CLIP)) {
+-                if (!clips || ref_ix >= frame_clips || ref_ix >= clip_cap) continue;
++                if (!clips || ref_ix >= frame_clips || ref_ix >= clip_cap) { t->strict_failed = true; continue; }
+                 ref_clip = clips[ref_ix];
+                 if (!isfinite(ref_clip.rect[0]) || !isfinite(ref_clip.rect[1]) ||
+                     !isfinite(ref_clip.rect[2]) || !isfinite(ref_clip.rect[3])) continue;
+@@ -1322,7 +1448,7 @@ static uint32_t text_shape_impl(
+         }
+         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
+         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
+-        if (!clips || !clip_count || *clip_count >= clip_cap) continue;
++        if (!clips || !clip_count || *clip_count >= clip_cap) { t->strict_failed = true; continue; }
+         uint32_t slot = (*clip_count)++;
+         float clip_y = cy, clip_h = ch;
+         uint32_t clip_ix = slot;
+@@ -1373,6 +1499,11 @@ static uint32_t text_shape_impl(
      return em.n - start;
  }
  
@@ -1113,21 +1187,22 @@ index aa87c84..e21f7da 100644
      if (!t || t->dirty_y1 <= t->dirty_y0) return false;
      *y0 = t->dirty_y0;
 diff --git a/pkg/ui/win/ui_win.h b/pkg/ui/win/ui_win.h
-index 8f3c323..c4d8a3c 100644
+index 8f3c323..183d992 100644
 --- a/pkg/ui/win/ui_win.h
 +++ b/pkg/ui/win/ui_win.h
-@@ -92,6 +92,10 @@ UiText        *ui_text_create(float scale);
+@@ -92,6 +92,11 @@ UiText        *ui_text_create(float scale);
  void           ui_text_destroy(UiText *t);
  void           ui_text_set_scale(UiText *t, float scale);
  void           ui_text_begin_frame(UiText *t);
 +bool           ui_text_frame_ok(const UiText *t);
 +#ifdef UI_WIN_CPU_TEST
 +void ui_text_test_fail_raster(UiText *t,uint32_t n);
++bool ui_text_test_cluster_ownership(void);
 +#endif
  bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
  bool           ui_text_has_icon_face(const UiText *t);
  uint32_t       ui_text_shape(
-@@ -133,7 +137,8 @@ void           ui_text_shape_stats(const UiText *t, uint64_t *hits, uint64_t *mi
+@@ -133,7 +138,8 @@ void           ui_text_shape_stats(const UiText *t, uint64_t *hits, uint64_t *mi
  typedef enum UiWinSurfaceKind {
      UI_WIN_SURFACE_HEADLESS = 0, // Offscreen B8G8R8A8_UNORM_SRGB render target + readback
      UI_WIN_SURFACE_DCOMP    = 1, // SwapChainForComposition (premultiplied alpha, ready for DirectComposition)
@@ -1137,7 +1212,7 @@ index 8f3c323..c4d8a3c 100644
  } UiWinSurfaceKind;
  
  typedef struct UiWinSurface {
-@@ -142,7 +147,37 @@ typedef struct UiWinSurface {
+@@ -142,7 +148,37 @@ typedef struct UiWinSurface {
      bool             prefer_warp; // Force WARP software rasterizer (deterministic headless CI)
  } UiWinSurface;
  

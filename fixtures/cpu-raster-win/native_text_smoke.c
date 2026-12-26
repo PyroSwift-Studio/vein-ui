@@ -43,6 +43,8 @@ static void refused(UiCpu*c,const char*s,uint32_t face,UiCpuResult want,const ui
     uint32_t px[WORDS];read_pixels(c,px);assert(!memcmp(px,old,sizeof(px)));
 }
 int main(void) {
+    assert(ui_text_test_cluster_ownership());
+    puts("LTR_CLUSTER_OWNERSHIP_AND_TRUNCATION_OK");
     UiText*t=ui_text_create(1.0f);assert(t);
     UiCpu*c=ui_cpu_create(NULL,t,W,H,1.0f);assert(c);
     positive(c,"Activity",0,260,"regular");
@@ -52,6 +54,13 @@ int main(void) {
     positive(c,"CPU \xc2\xb7 GPU \xe2\x86\x92",1,260,"middle-dot/arrow");
     positive(c,"An ordinary very long Activity process name",1,80,"ellipsis");
     uint32_t old[WORDS], px[WORDS];read_pixels(c,old);
+    /* At 21pt, a wide W cannot precede the ellipsis. Compare the actual
+     * retained raster against a directly emitted U+2026 in the same box. */
+    assert(paint(c,"WWWWWW",run("WWWWWW",1,21))==UI_CPU_PACKET_ACCEPTED);
+    read_pixels(c,old);
+    assert(paint(c,"\xe2\x80\xa6",run("\xe2\x80\xa6",1,21))==UI_CPU_PACKET_ACCEPTED);
+    read_pixels(c,px);assert(ink_pixels(px)>0 && !memcmp(old,px,sizeof(px)));
+    puts("ELLIPSIS_ONLY_EXACT_RASTER_OK");
     TextRun spaces=run(" \xc2\xa0 ",0,260);
     assert(paint(c," \xc2\xa0 ",spaces)==UI_CPU_PACKET_ACCEPTED);
     read_pixels(c,px);assert(ink_pixels(px)==0);
@@ -60,6 +69,17 @@ int main(void) {
     assert(paint(c,"Clip",clip)==UI_CPU_PACKET_ACCEPTED);
     read_pixels(c,px);assert(ink_pixels(px)==0);
     positive(c,"Previous accepted",0,260,"retained-frame");
+    read_pixels(c,old);
+    TextRun sentinel=run("Visible",0,260);
+    sentinel.align|=UI_RUN_CLIP_INDEX;
+    uint32_t no_clip=UI_NO_CLIP;
+    memcpy(&sentinel.clip,&no_clip,sizeof(no_clip));
+    assert(paint(c,"Visible",sentinel)==UI_CPU_MALFORMED);
+    read_pixels(c,px);assert(!memcmp(px,old,sizeof(px)));
+    sentinel.align|=UI_RUN_BANDED;
+    assert(paint(c,"Visible",sentinel)==UI_CPU_PACKET_ACCEPTED);
+    read_pixels(c,px);assert(ink_pixels(px)>0);
+    positive(c,"Previous accepted",0,260,"retained-frame-after-sentinel");
     read_pixels(c,old);
     refused(c,"Bad face",UI_FACE_ICON,UI_CPU_UNSUPPORTED,old);
     refused(c,"\xc0\xaf",0,UI_CPU_MALFORMED,old);
