@@ -1,0 +1,644 @@
+namespace vein_win_host_native
+
+fn rgba_checker(w: u64, h: u64, r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> Vec<u8> {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h {
+        for x in 0u64..w {
+            let even = ((x / 4u64 + y / 4u64) % 2u64) == 0u64
+            px.push(if even { r1 } else { r2 })
+            px.push(if even { g1 } else { g2 })
+            px.push(if even { b1 } else { b2 })
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn native_nodes(slot: u32, field_val: str, title: str, with_modal: bool, order_swapped: bool, include_c: bool) -> Vec<vein_ui_engine.Node> {
+    let a = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 101u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let b = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 102u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let c = vein_ui_engine.Node {
+        key: "row_c"
+        kind: .Button { label: "Gamma", action: 103u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let d = vein_ui_engine.Node {
+        key: "row_d"
+        kind: .Button { label: "Delta", action: 104u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let e = vein_ui_engine.Node {
+        key: "row_e"
+        kind: .Button { label: "Epsilon", action: 105u64, enabled: true }
+        layout: ui.Box.fixed(180.0, 28.0)
+    }
+    let items: Vec<vein_ui_engine.Node> = if order_swapped {
+        if include_c { [move b, move a, move c, move d, move e] }
+        else { [move b, move a, move d, move e] }
+    } else {
+        if include_c { [move a, move b, move c, move d, move e] }
+        else { [move a, move b, move d, move e] }
+    }
+
+    let roots: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "header"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(48.0, 48.0)
+                },
+                vein_ui_engine.Node {
+                    key: "scroller"
+                    kind: .Scroll
+                    layout: ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 90.0 }, gap: 4.0 }
+                    children: move items
+                },
+                vein_ui_engine.Node {
+                    key: "clipped_badge"
+                    kind: .Stack
+                    layout: ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 28.0 } }
+                    paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.from_rgb(0x224488u32, 1.0)), radius: 8.0, clip_children: true }
+                    children: [
+                        vein_ui_engine.Node {
+                            key: "badge_btn"
+                            kind: .Button { label: "Badge", action: 100u64, enabled: true }
+                            layout: ui.Box.fixed(140.0, 24.0)
+                        },
+                    ]
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "Note", value: field_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }
+                },
+            ]
+        }
+    ]
+    if with_modal {
+        roots.push(vein_ui_engine.Node {
+            key: "modal"
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: vein_ui_engine.node_id("panel", "note")
+                    placement: .BottomStart
+                    modal: true
+                    dismiss_on_outside: false
+                    dismiss_action: 999u64
+                }
+            }
+            layout: ui.Box.fixed(120.0, 40.0)
+            children: [
+                vein_ui_engine.Node {
+                    key: "modal_ok"
+                    kind: .Button { label: "ModalOK", action: 777u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 30.0)
+                },
+            ]
+        })
+    }
+    roots
+}
+
+fn commit_ok(mut s: vein_host_win.WinSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => {} }
+}
+
+fn log_adapter(mode: str, s: vein_host_win.WinSession) -> bool needs { ui.WinReceiptHost, std.sys.Stdio } {
+    let .Some(ad) = s.adapter_desc() else { return false }
+    log_line("WIN_ADAPTER_DESC mode=$mode desc=${ad.description} vendor=${ad.vendor_id} device=${ad.device_id} flags=${ad.flags} warp=${ad.is_warp} dgen=${ad.device_gen} lgen=${ad.layer_gen} scgen=${ad.swapchain_gen} removed=${ad.device_removed_count}")
+    ad.description.len > 0u64 && ad.vendor_id != 0u32 && ad.device_id != 0u32
+}
+
+fn pump_until_confirmed(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
+    for _tick: u64 in 0u64..180u64 {
+        match br.poll_and_settle(mut s) {
+            .Ok(.Promoted { receipt }) => return .Some(receipt)
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        let n = s.poll_events(16u64, mut ev)
+        for i: u64 in 0u64..n {
+            if !s.route_host_event(ev[i]) { return .None }
+            if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+        }
+    }
+    .None
+}
+
+fn warmup_until_promoted(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    leases: [vein_ui_engine.ResourceLease],
+    slot: u32,
+    note_val: str,
+    title: str,
+    with_modal: bool,
+    swapped: bool,
+    include_c: bool,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
+    for _attempt: u64 in 0u64..10u64 {
+        for _d: u64 in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n {
+                let _ = s.route_host_event(ev[i])
+                if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
+            }
+        }
+        if s.backing_request() is .Some(_) { let _ = s.sync_backing() }
+        if !commit_ok(mut s, native_nodes(slot, note_val.clone(), title.clone(), with_modal, swapped, include_c)) { return .None }
+        match br.step_and_present_with(mut s, leases) {
+            .Ok(_) => ()
+            .Err(_) => return .None
+        }
+        if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) {
+            return .Some(rec)
+        }
+    }
+    .None
+}
+
+fn drain_one_posted_displayed(
+    mut s: vein_host_win.WinSession,
+    mut ev: [ui.engine.HostEvent; 32],
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.WinReceiptHost } {
+    if !s.post_event(kind, mods, a, b) { return .None }
+    for _t: u64 in 0u64..16u64 {
+        let n = s.poll_events(8u64, mut ev)
+        for i: u64 in 0u64..n {
+            let e = ev[i]
+            if e.kind == kind && s.route_host_event_displayed(e) is .Some(res) {
+                return .Some(res)
+            }
+            let _ = s.route_host_event_displayed(e)
+        }
+    }
+    .None
+}
+
+priv fn run_headless() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio } {
+    let .Some(s0) = vein_host_win.WinSession.open(
+        340.0, 260.0, "Vein Win Host Headless", ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+    ) else { return 2u8 }
+    let code: u8 = 0u8
+    if !log_adapter("headless", s0) { code = 3u8 }
+    let caps = s0.input_capabilities()
+    if !caps.windows_host_supported || caps.mac_host_supported || caps.linux_host_supported { code = 4u8 }
+    let note_id = vein_ui_engine.node_id("panel", "note")
+    if code == 0u8 && !commit_ok(mut s0, native_nodes(1u32, "headless-seed", "Headless D3D12", false, false, true)) { code = 5u8 }
+    if code == 0u8 && !s0.step_and_present_headless() { code = 6u8 }
+    let psz = s0.read_pixels_size()
+    if code == 0u8 && (psz.w != 340u32 || psz.h != 260u32) { code = 7u8 }
+    let need = psz.byte_len()
+    let px = std.buf.filled<u8>(need, 0u8)
+    if code == 0u8 && s0.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, need)) != need { code = 8u8 }
+
+    let br = vein_host_win.WinResourceBridge.open_for(s0, 8u64, 4u64, 16u64)
+    if code == 0u8 && !(br.can_present(s0) is .Err(.SurfaceUnavailable)) { code = 9u8 }
+    let dgen0 = s0.device_gen()
+    let _ = br.trigger_real_device_removed(mut s0)
+    if code == 0u8 && (s0.device_gen() <= dgen0 || s0.value_of(note_id) != .Some("headless-seed")) { code = 10u8 }
+    let .Some(s1) = br.recreate_window(
+        move s0, 400.0, 280.0, "Vein Win Headless Recreated", ui.tokens.Theme.Dark,
+        ui.SurfaceMode.Headless { scale: .Scale1x },
+    ) else { return 11u8 }
+    if code == 0u8 && s1.value_of(note_id) != .Some("headless-seed") { code = 12u8 }
+    br.teardown(mut s1)
+    if code == 0u8 {
+        log_line("WIN_HEADLESS_OK px=${psz.w}x${psz.h} dgen=${dgen0}->${s1.device_gen()}")
+    } else {
+        std.sys.Stdio.eprintln("WIN_HEADLESS_FAIL code=$code")
+    }
+    vein_host_win.WinSession.close(move s1)
+    code
+}
+
+priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Env } {
+    let .Some(s) = vein_host_win.WinSession.open(
+        360.0, 280.0, "Vein Win Host Native Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
+    ) else { return 2u8 }
+    let br = vein_host_win.WinResourceBridge.open_for(s, 8u64, 4u64, 16u64)
+    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let code: u8 = 0u8
+
+    let h_id = vein_ui_engine.node_id("panel", "header")
+    let note_id = vein_ui_engine.node_id("panel", "note")
+    let badge_btn_id = vein_ui_engine.node_id("panel", "clipped_badge").child("badge_btn")
+    let sc_id = vein_ui_engine.node_id("panel", "scroller")
+    let a_id = sc_id.child("row_a")
+    let b_id = sc_id.child("row_b")
+    let c_id = sc_id.child("row_c")
+    let d_id = sc_id.child("row_d")
+    let modal_ok = vein_ui_engine.overlay_id("modal").child("modal_ok")
+    let missing_id = vein_ui_engine.group_id("does_not_exist")
+
+    if !log_adapter("windowed", s) { code = 3u8 }
+    let caps = s.input_capabilities()
+    if code == 0u8 && (!caps.left_button || !caps.right_button || !caps.middle_button) { code = 4u8 }
+    if code == 0u8 && (!caps.vertical_scroll || !caps.horizontal_scroll || caps.horizontal_scroll_container) { code = 5u8 }
+    if code == 0u8 && (!caps.windows_host_supported || caps.mac_host_supported || caps.linux_host_supported) { code = 6u8 }
+
+    if code == 0u8 && s.presented_geometry(h_id) != .Err(.NotPresented) { code = 7u8 }
+    if code == 0u8 {
+        if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, 40 * 16, 40 * 16) is .Some(pre_r) {
+            if pre_r != (.Rejected { reason: .Unconfirmed }) { code = 8u8 }
+        } else { code = 9u8 }
+    }
+
+    // Stage 1: Upload initial D3D12 texture lease + live DirectComposition receipt promotion + negative receipt checks.
+    let img1 = rgba_checker(16u64, 16u64, 240u8, 60u8, 40u8, 30u8, 30u8, 40u8)
+    let l1 = match br.upload_image(mut s, img1.view_of(), 16u64, 16u64) {
+        .Ok(lease) => lease
+        .Err(_) => { code = 10u8; vein_ui_engine.ResourceLease.invalid() }
+    }
+    let stamp1 = ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    let t1: u64 = 0u64
+    let ser1: u64 = 0u64
+    let dgen1 = s.device_gen()
+    let lgen1 = s.layer_gen()
+    let gh1_w: f32 = 0.0
+    let px1_w: i64 = 0i64
+    if code == 0u8 {
+        if warmup_until_promoted(mut br, mut s, [l1], l1.slot, "seed", "Stage 1 Live D3D12", false, false, true, mut ev) is .Some(r1) {
+            stamp1 = s.presented_stamp()
+            t1 = r1.presented_ns() ?? 0u64
+            ser1 = r1.submit_serial
+            if t1 == 0u64 || dgen1 == 0u64 || lgen1 == 0u64 { code = 11u8 }
+            if s.presented_geometry(h_id) is .Ok(gh) {
+                gh1_w = gh.rect.w
+                px1_w = gh.pixel_rect.right - gh.pixel_rect.left
+                if !(gh.rect.w > 200.0 && px1_w > 0i64 && gh.stamp == stamp1) { code = 12u8 }
+            } else { code = 13u8 }
+            if s.presented_clip(badge_btn_id) is .Ok(bc) {
+                if !bc.has_clip || !(bc.radii[0u64] >= 7.9) { code = 14u8 }
+            } else { code = 15u8 }
+            if s.presented_geometry(missing_id) != .Err(.NotMounted) { code = 16u8 }
+            let stale_stamp = ui.authority.Stamp { window: stamp1.window, rev: stamp1.rev - 1u64 }
+            if s.route_normalized(stale_stamp, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) {
+                code = 17u8
+            }
+        } else { code = 18u8 }
+    }
+    if code == 0u8 {
+        // Negative receipt controls on live WinSession: foreign, wrong device_gen, wrong layer_gen, zero_time, duplicate.
+        let h = s.host_handle()
+        let wid = s.window_id()
+        let _ = ui.WinReceiptHost.test_inject(h, h + 999u64, dgen1, lgen1, wid, stamp1.rev, ser1 + 1u64, ui.WIN_RECEIPT_DISPLAYED, 1000u64)
+        if !(s.poll_receipts() is .RejectedForeign) { code = 19u8 }
+        let _ = ui.WinReceiptHost.test_inject(h, h, dgen1 + 1u64, lgen1, wid, stamp1.rev, ser1 + 1u64, ui.WIN_RECEIPT_DISPLAYED, 1000u64)
+        if !(s.poll_receipts() is .RejectedStale) { code = 19u8 }
+        let _ = ui.WinReceiptHost.test_inject(h, h, dgen1, lgen1, wid, stamp1.rev, ser1, ui.WIN_RECEIPT_DISPLAYED, 1000u64)
+        if !(s.poll_receipts() is .RejectedDuplicate) { code = 19u8 }
+        if s.presented_stamp() != stamp1 { code = 19u8 }
+        if std.sys.Env.var_non_empty("VEIN_WIN_SCREENSHOT") is .Some(shot) {
+            let _ = s.render_offscreen_snapshot()
+            if !s.screenshot(shot) { code = 19u8 }
+        }
+        log_line("PRESENTED_1 serial=$ser1 presented_ns=$t1 dgen=$dgen1 lgen=$lgen1 header_w=$gh1_w pixel_w=$px1_w")
+    }
+
+    // Mutate editable Field state so later recovery stages prove preservation.
+    if code == 0u8 {
+        s.input(.Focus { id: note_id })
+        let .Some(pick_note) = s.control(note_id) else { vein_host_win.WinSession.close(move s); return 20u8 }
+        let .Some(route_note) = s.field_route(note_id) else { vein_host_win.WinSession.close(move s); return 21u8 }
+        if !s.edit_field(pick_note, ui.FieldChange {
+            operation: .Paste
+            selection: ui.FieldSelection { anchor: 0u64, caret: 4u64 }
+            text: "win-persisted-across-recovery"
+            basis: .Some(route_note.text_rev)
+        }) { code = 22u8 }
+        if s.value_of(note_id) != .Some("win-persisted-across-recovery") { code = 23u8 }
+    }
+
+    // Stage 2: In-flight lease replace + Win32/DComp resize + DPI scale + H/V scroll + L/R/M buttons + occlusion.
+    let l2 = vein_ui_engine.ResourceLease.invalid()
+    let t2: u64 = 0u64
+    let ser2: u64 = 0u64
+    let lgen2 = lgen1
+    let stamp2 = stamp1
+    let gh2_w: f32 = 0.0
+    let px2_w: i64 = 0i64
+    if code == 0u8 {
+        if !commit_ok(mut s, native_nodes(l1.slot, s.value_of(note_id) ?? "", "Stage 2 Pre-Replace", false, false, true)) { code = 24u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, [l1]) is .Ok(_)) { code = 25u8 }
+        let img2 = rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
+        if code == 0u8 {
+            match br.replace_image(mut s, l1, img2.view_of(), 32u64, 32u64) {
+                .Ok(next_l) => { l2 = next_l }
+                .Err(_) => { code = 26u8 }
+            }
+        }
+        if code == 0u8 && br.stats().pool.retired_pending_count != 1u64 { code = 27u8 }
+        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 28u8 }
+        if code == 0u8 && (br.stats().pool.retired_pending_count != 0u64 || br.stats().reclaimed_gpu_textures != 1u64) { code = 29u8 }
+
+        if code == 0u8 && !(br.begin_resize(mut s, 520u32, 340u32) is .Ok(_)) { code = 30u8 }
+        if code == 0u8 && !(br.can_present(s) is .Err(.BlockedOnResize)) { code = 31u8 }
+        for _d: u64 in 0u64..4u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        if code == 0u8 && !(br.finish_resize(mut s) is .Ok(_)) { code = 32u8 }
+        lgen2 = s.layer_gen()
+        if code == 0u8 && lgen2 == lgen1 { code = 33u8 }
+        if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Resized", false, false, true)) { code = 34u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 35u8 }
+        if code == 0u8 {
+            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(r2) {
+                stamp2 = s.presented_stamp()
+                ser2 = r2.submit_serial
+                t2 = r2.presented_ns() ?? 0u64
+                if t2 <= t1 || ser2 <= ser1 { code = 36u8 }
+                if s.presented_geometry(h_id) is .Ok(gh2) {
+                    gh2_w = gh2.rect.w
+                    px2_w = gh2.pixel_rect.right - gh2.pixel_rect.left
+                    if !(gh2.rect.w > gh1_w + 100.0 && px2_w > px1_w) { code = 37u8 }
+                } else { code = 38u8 }
+            } else { code = 39u8 }
+        }
+    }
+    if code == 0u8 {
+        log_line("RESIZED_2 serial=$ser2 presented_ns=$t2 lgen=$lgen2 header_w=$gh2_w pixel_w=$px2_w")
+    }
+
+    // DPI / UI scale check + H/V wheel + L/R/M mouse + capture/cancel + Tab/Enter + modal occlusion.
+    let t3: u64 = 0u64
+    let ser3: u64 = 0u64
+    let stamp3 = stamp2
+    if code == 0u8 {
+        if !s.set_ui_scale(1250u64) { code = 40u8 }
+        for _d: u64 in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        let _ = s.sync_backing()
+        if code == 0u8 && s.window_scale() < 1.20 { code = 41u8 }
+        if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.25x", false, false, true)) { code = 41u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 42u8 }
+        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 42u8 }
+        if code == 0u8 {
+            if s.presented_geometry(h_id) is .Ok(gh_dpi) {
+                if gh_dpi.backing_scale < 1.20 { code = 42u8 }
+            } else { code = 42u8 }
+        }
+
+        if code == 0u8 && !s.set_ui_scale(1000u64) { code = 43u8 }
+        for _d: u64 in 0u64..3u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+        }
+        let _ = s.sync_backing()
+        if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.0x", false, false, true)) { code = 43u8 }
+        if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 43u8 }
+        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 44u8 }
+        stamp3 = s.presented_stamp()
+
+        if code == 0u8 {
+            if s.presented_geometry(sc_id) is .Ok(gsc) && s.presented_geometry(a_id) is .Ok(ga_pre) {
+                let mx: i32 = ((gsc.rect.x + gsc.rect.w * 0.5) * 16.0).to_i32()
+                let my: i32 = ((gsc.rect.y + gsc.rect.h * 0.5) * 16.0).to_i32()
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_MOVE, 0u32, mx, my) is .None { code = 45u8 }
+                if code == 0u8 {
+                    if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_SCROLL, 0u32, -(20 * 16), -(48 * 16)) is .Some(scr) {
+                        if scr is .Delivered { outcome } {
+                            if outcome.target != .Some(sc_id) || outcome.scroll_dx < 19.0 || outcome.scroll_dy < 47.0 { code = 46u8 }
+                        } else { code = 47u8 }
+                    } else { code = 48u8 }
+                }
+                if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 49u8 }
+                if code == 0u8 {
+                    if pump_until_confirmed(mut br, mut s, mut ev) is .Some(r3) {
+                        stamp3 = s.presented_stamp()
+                        ser3 = r3.submit_serial
+                        t3 = r3.presented_ns() ?? 0u64
+                        if s.presented_geometry(a_id) is .Ok(ga3) {
+                            if !(ga3.rect.y < ga_pre.rect.y && ga3.ancestor_scroll_y > 40.0) { code = 50u8 }
+                        } else { code = 51u8 }
+                    } else { code = 52u8 }
+                }
+            } else { code = 53u8 }
+        }
+
+        // L/R/M buttons + capture + EV_BLUR cancel + modal occlusion.
+        if code == 0u8 && s.presented_geometry(d_id) is .Ok(gd) && s.presented_geometry(a_id) is .Ok(ga_clip) {
+            let ax: i32 = ((ga_clip.rect.x + ga_clip.rect.w * 0.5) * 16.0).to_i32()
+            let ay: i32 = ((ga_clip.rect.y + ga_clip.rect.h * 0.5) * 16.0).to_i32()
+            if ga_clip.clip.clipped_out {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, ax, ay) is .Some(cr) {
+                    if cr != (.Rejected { reason: .Clipped }) { code = 54u8 }
+                } else { code = 54u8 }
+            }
+            let bx: i32 = ((gd.rect.x + gd.rect.w * 0.5) * 16.0).to_i32()
+            let by: i32 = ((gd.rect.y + gd.rect.h * 0.5) * 16.0).to_i32()
+            let right_mods: u32 = 1u32 << ui.engine.BUTTON_SHIFT
+            let mid_mods: u32 = 2u32 << ui.engine.BUTTON_SHIFT
+
+            // Left click activates Delta (104).
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, bx, by) is .Some(ld) {
+                    if !(ld is .Delivered { outcome } && outcome.target == .Some(d_id) && outcome.button == .Some(.Left)) { code = 55u8 }
+                } else { code = 55u8 }
+                if code == 0u8 {
+                    if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_UP, 0u32, bx, by) is .Some(lu) {
+                        if !(lu is .Delivered { outcome } && outcome.action == .Some(104u64)) { code = 56u8 }
+                    } else { code = 56u8 }
+                }
+                let _ = s.take_action()
+            }
+            // Right click captures and releases without firing Left action.
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, right_mods, bx, by) is .Some(rd) {
+                    if !(rd is .Delivered { outcome } && outcome.button == .Some(.Right) && outcome.capture_active) { code = 57u8 }
+                } else { code = 57u8 }
+                if code == 0u8 {
+                    if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_UP, right_mods, bx + 2000, by + 2000) is .Some(ru) {
+                        if !(ru is .Delivered { outcome } && outcome.button == .Some(.Right) && outcome.capture_released && outcome.action is .None) { code = 58u8 }
+                    } else { code = 58u8 }
+                }
+            }
+            // Middle click captures, EV_BLUR cancels capture.
+            if code == 0u8 {
+                if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, mid_mods, bx, by) is .Some(md) {
+                    if !(md is .Delivered { outcome } && outcome.button == .Some(.Middle)) { code = 59u8 }
+                } else { code = 59u8 }
+                if code == 0u8 {
+                    if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_BLUR, 0u32, 0, 0) is .Some(bl) {
+                        if !(bl is .Delivered { outcome } && outcome.capture_cancelled) { code = 60u8 }
+                    } else { code = 60u8 }
+                }
+                if code == 0u8 && s.capture_owner() is .Some(_) { code = 61u8 }
+            }
+            // Modal occlusion rejects Delta with Occluded while ModalOK is hit.
+            if code == 0u8 {
+                if warmup_until_promoted(mut br, mut s, [l2], l2.slot, s.value_of(note_id) ?? "", "Stage 2 Modal", true, false, true, mut ev) is .Some(_) {
+                    let st_m = s.presented_stamp()
+                    let occ_res = s.route_normalized(st_m, .PointerDown { x: gd.rect.x + 8.0, y: gd.rect.y + 8.0, button: .Left })
+                    if occ_res != (.Rejected { reason: .Occluded }) {
+                        log_line("MODAL_OCC_FAIL gd=${gd.rect.x},${gd.rect.y}")
+                        code = 62u8
+                    }
+                    match s.presented_geometry(modal_ok) {
+                        .Ok(gm) => {
+                            let mr = s.route_normalized(st_m, .PointerDown { x: gm.rect.x + 8.0, y: gm.rect.y + 8.0, button: .Left })
+                            if !(mr is .Delivered { outcome } && outcome.target == .Some(modal_ok)) {
+                                log_line("MODAL_HIT_FAIL gm=${gm.rect.x},${gm.rect.y} ${gm.rect.w}x${gm.rect.h}")
+                                code = 63u8
+                            }
+                            let _ = s.route_normalized(st_m, .Cancel)
+                        }
+                        .Err(ge) => {
+                            let gs = match ge {
+                                .NotPresented => "NotPresented"
+                                .NotMounted => "NotMounted"
+                                .Stale => "Stale"
+                                .Hidden => "Hidden"
+                            }
+                            log_line("MODAL_GEOM_ERR e=$gs")
+                            code = 63u8
+                        }
+                    }
+                } else { code = 64u8 }
+            }
+        }
+    }
+    if code == 0u8 {
+        log_line("INPUT_PARITY_3 serial=$ser3 presented_ns=$t3 stamp_rev=${stamp3.rev}")
+    }
+
+    // Stage 3: Suspend/resume + adopt + real D3D12 DXGI_ERROR_DEVICE_REMOVED recovery + recreate + zero-leak teardown.
+    let l3 = vein_ui_engine.ResourceLease.invalid()
+    let pt4: u64 = 0u64
+    let pt5: u64 = 0u64
+    let dgen_rec = dgen1
+    let dgen_fin = dgen1
+    if code == 0u8 {
+        if !(br.suspend(mut s) is .Ok(_)) { code = 70u8 }
+        if code == 0u8 && !(br.can_present(s) is .Err(.SurfaceUnavailable)) { code = 71u8 }
+        let enc_before = s.encodes_count()
+        for _k: u64 in 0u64..4u64 {
+            let n = s.poll_events(16u64, mut ev)
+            for i: u64 in 0u64..n { let _ = s.route_host_event(ev[i]) }
+            if br.step_and_present_with(mut s, [l2]) is .Ok(_) { code = 72u8 }
+        }
+        if code == 0u8 && s.encodes_count() != enc_before { code = 73u8 }
+        if code == 0u8 && !(br.resume(mut s) is .Ok(_)) { code = 74u8 }
+
+        let (adopted_s, adopt_res) = br.adopt_surface(move s, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        s = move adopted_s
+        if code == 0u8 && !(adopt_res is .Ok(_)) { code = 75u8 }
+
+        // Real d3d12_win.c DXGI_ERROR_DEVICE_REMOVED recovery on live DComp window!
+        if code == 0u8 && !(br.trigger_real_device_removed(mut s) is .Ok(_)) { code = 76u8 }
+        dgen_rec = s.device_gen()
+        if code == 0u8 && dgen_rec <= dgen1 { code = 77u8 }
+        if code == 0u8 && !(br.pool.validate_lease(l2) is .Err(.StaleHandle)) { code = 78u8 }
+        if code == 0u8 && br.step_and_present_with(mut s, [l2]) != .Err(.StaleHandle) { code = 79u8 }
+        if code == 0u8 && s.value_of(note_id) != .Some("win-persisted-across-recovery") { code = 80u8 }
+
+        let img3 = rgba_checker(24u64, 24u64, 240u8, 190u8, 30u8, 40u8, 30u8, 20u8)
+        if code == 0u8 {
+            match br.upload_image(mut s, img3.view_of(), 24u64, 24u64) {
+                .Ok(next_l) => { l3 = next_l }
+                .Err(_) => { code = 81u8 }
+            }
+        }
+        if code == 0u8 {
+            if warmup_until_promoted(mut br, mut s, [l3], l3.slot, s.value_of(note_id) ?? "", "Stage 3 DeviceRecovered", false, true, false, mut ev) is .Some(r4) {
+                pt4 = r4.presented_ns() ?? 0u64
+                if pt4 <= t3 { code = 82u8 }
+                if s.route_input(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) { code = 83u8 }
+            } else { code = 84u8 }
+        }
+
+        // Full HWND + DComp window recreation -> old lease l3 invalidated, preserved Field value confirmed.
+        if code == 0u8 {
+            let .Some(s_new) = br.recreate_window(
+                move s, 420.0, 280.0, "Vein Win Host Recreated", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {},
+            ) else { return 85u8 }
+            s = move s_new
+            dgen_fin = s.device_gen()
+            if dgen_fin <= dgen_rec || s.value_of(note_id) != .Some("win-persisted-across-recovery") { code = 86u8 }
+            if code == 0u8 && !(br.pool.validate_lease(l3) is .Err(.StaleHandle)) { code = 87u8 }
+            let img4 = rgba_checker(16u64, 16u64, 140u8, 80u8, 250u8, 20u8, 20u8, 50u8)
+            let l4 = match br.upload_image(mut s, img4.view_of(), 16u64, 16u64) {
+                .Ok(next_l) => next_l
+                .Err(_) => { code = 88u8; vein_ui_engine.ResourceLease.invalid() }
+            }
+            if code == 0u8 {
+                if warmup_until_promoted(mut br, mut s, [l4], l4.slot, s.value_of(note_id) ?? "", "Stage 3 Recreated", false, true, false, mut ev) is .Some(r5) {
+                    pt5 = r5.presented_ns() ?? 0u64
+                    if pt5 <= pt4 { code = 89u8 }
+                } else { code = 90u8 }
+            }
+        }
+    }
+
+    br.teardown(mut s)
+    let st = br.stats()
+    if code == 0u8 {
+        if st.pool.active_count != 0u64 || st.pool.retired_pending_count != 0u64
+            || st.pool.in_flight_count != 0u64 || st.pool.live_bytes_estimate != 0u64 {
+            code = 91u8
+        }
+        if st.pool.allocated_total != st.pool.reclaimed_total || st.reclaimed_gpu_textures != st.d3d12_uploads {
+            code = 92u8
+        }
+        if st.warm_heap_allocs_delta != 0u64 { code = 93u8 }
+    }
+    if code == 0u8 {
+        log_line("RECOVERY_4 dgen_rec=$dgen_rec dgen_fin=$dgen_fin pt4=$pt4 pt5=$pt5 alloc=${st.pool.allocated_total} reclaimed=${st.pool.reclaimed_total} gpu_up=${st.d3d12_uploads} gpu_rel=${st.reclaimed_gpu_textures} warm_alloc=${st.warm_heap_allocs_delta}")
+        log_line("WIN_HOST_NATIVE_OK")
+    } else {
+        let ast = s.stats()
+        std.sys.Stdio.eprintln("WIN_HOST_NATIVE_FAIL code=$code armed=${ast.armed} promoted=${ast.promoted} dropped=${ast.dropped} stale=${ast.rejected_stale} active=${st.pool.active_count} pend=${st.pool.retired_pending_count}")
+    }
+    vein_host_win.WinSession.close(move s)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.WinReceiptHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        if std.sys.Env.var_non_empty("VEIN_WIN_HEADLESS") is .Some(v) && v == "1" {
+            run_headless()
+        } else {
+            run_windowed()
+        }
+    }
+}

@@ -1,0 +1,163 @@
+namespace vein_win_host
+
+fn make_nodes(slot: u32, field_val: str, title: str) -> Vec<vein_ui_engine.Node> {
+    [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 6.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "title"
+                    kind: .Text { label: title.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "texture"
+                    kind: .Raster { slot }
+                    layout: ui.Box.fixed(48.0, 48.0)
+                },
+                vein_ui_engine.Node {
+                    key: "note"
+                    kind: .Field { label: "Note", value: field_val.clone() }
+                    layout: ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }
+                },
+                vein_ui_engine.Node {
+                    key: "btn_ok"
+                    kind: .Button { label: "Apply", action: 101u64, enabled: true }
+                    layout: ui.Box.fixed(120.0, 32.0)
+                },
+            ]
+        }
+    ]
+}
+
+fn commit_win(mut s: vein_host_win.WinSession, move nodes: Vec<vein_ui_engine.Node>) -> bool {
+    try {
+        s.commit_nodes(s.revision(), move nodes)?
+        true
+    } catch { _ => false }
+}
+
+test "WinSession headless opens, reports IDXGIAdapter1::GetDesc1, renders BGRA pixels, and closes cleanly" {
+    provide { ui.WindowHost, ui.WinReceiptHost, std.sys.SystemStdio } {
+        if ui.host_capabilities().is_empty() { return }
+        let .Some(s) = vein_host_win.WinSession.open(
+            320.0, 200.0, "WinHost Headless", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x }, 64u64,
+        ) else { assert false; return }
+
+        let caps = s.input_capabilities()
+        assert caps.windows_host_supported
+        assert !caps.mac_host_supported && !caps.linux_host_supported
+        assert caps.left_button && caps.right_button && caps.middle_button
+        assert caps.vertical_scroll && caps.horizontal_scroll && !caps.horizontal_scroll_container
+
+        let .Some(ad) = s.adapter_desc() else { assert false; return }
+        assert ad.description.len > 0u64
+        assert ad.vendor_id != 0u32 && ad.device_id != 0u32
+        assert ad.device_gen > 0u64 && ad.layer_gen == 0u64
+
+        assert commit_win(mut s, make_nodes(1u32, "seed", "Headless D3D12"))
+        assert s.step_and_present_headless()
+
+        let psz = s.read_pixels_size()
+        assert psz.w == 320u32 && psz.h == 200u32
+        let need = psz.byte_len()
+        let px = std.buf.filled<u8>(need, 0u8)
+        let got = s.read_pixels(mut std.buf.slice_mut<u8>(mut px, 0u64, need))
+        assert got == need
+
+        // Headless surfaces cannot falsely promote windowed receipts.
+        let inject_res = ui.WinReceiptHost.test_inject(
+            s.host_handle(), s.host_handle(), s.device_gen(), 1u64, s.window_id(), 1u64, 1u64,
+            ui.WIN_RECEIPT_DISPLAYED, 1_000_000u64,
+        )
+        assert inject_res == 1u64
+        assert s.poll_receipts() is .RejectedStale
+        assert !s.has_presented()
+
+        try {
+            let _ = std.sys.Stdio.write_out("WIN_ADAPTER_TEST desc=${ad.description} vendor=${ad.vendor_id} device=${ad.device_id} flags=${ad.flags} warp=${ad.is_warp} px=${psz.w}x${psz.h}\n")?
+        } catch { _ => {} }
+        vein_host_win.WinSession.close(move s)
+    }
+}
+
+test "host_event_to_normalized maps Windows L/R/M mouse buttons, H/V scroll dx/dy, EV_BLUR cancel, and EV_KEY" {
+    let down_l = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: 160, b: 320, t_ns: 10u64 }
+    let down_r = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 1u32 << ui.engine.BUTTON_SHIFT, a: 160, b: 320, t_ns: 20u64 }
+    let up_m = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 2u32 << ui.engine.BUTTON_SHIFT, a: 240, b: 480, t_ns: 30u64 }
+    let scroll_hv = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: -192, b: -384, t_ns: 40u64 }
+    let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0u32, a: 0, b: 0, t_ns: 50u64 }
+    let key_tab = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 2u32, a: ui.engine.HOST_KEY_TAB, b: 0, t_ns: 60u64 }
+
+    let .Some(nl) = vein_host_win.host_event_to_normalized(down_l, 0.0, 0.0) else { assert false; return }
+    assert nl is .PointerDown { x, y, button, .. } && x == 10.0 && y == 20.0 && button == .Left
+
+    let .Some(nr) = vein_host_win.host_event_to_normalized(down_r, 0.0, 0.0) else { assert false; return }
+    assert nr is .PointerDown { x, y, button, .. } && x == 10.0 && y == 20.0 && button == .Right
+
+    let .Some(nm) = vein_host_win.host_event_to_normalized(up_m, 0.0, 0.0) else { assert false; return }
+    assert nm is .PointerUp { x, y, button, .. } && x == 15.0 && y == 30.0 && button == .Middle
+
+    let .Some(ns) = vein_host_win.host_event_to_normalized(scroll_hv, 42.0, 84.0) else { assert false; return }
+    assert ns is .Scroll { x, y, dx, dy, .. } && x == 42.0 && y == 84.0 && dx == 12.0 && dy == 24.0
+
+    let .Some(nb) = vein_host_win.host_event_to_normalized(blur, 0.0, 0.0) else { assert false; return }
+    assert nb is .Cancel
+
+    let .Some(nk) = vein_host_win.host_event_to_normalized(key_tab, 0.0, 0.0) else { assert false; return }
+    assert nk is .Key { key, mods } && key is .Tab && mods.shift
+}
+
+test "WinResourceBridge preserves logical state across headless D3D12 recreate, real device-removed recovery, and teardown" {
+    provide { ui.WindowHost, ui.WinReceiptHost } {
+        if ui.host_capabilities().is_empty() { return }
+        let .Some(s0) = vein_host_win.WinSession.open(
+            320.0, 220.0, "WinResource Headless", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Retina2x }, 64u64,
+        ) else { assert false; return }
+        let br = vein_host_win.WinResourceBridge.open_for(s0, 8u64, 4u64, 16u64)
+
+        assert br.can_present(s0) is .Err(.SurfaceUnavailable)
+        br.set_simulated_no_adapter(true)
+        assert br.can_present(s0) is .Err(.NoAdapter)
+        br.set_simulated_no_adapter(false)
+
+        let note_id = vein_ui_engine.node_id("panel", "note")
+        assert commit_win(mut s0, make_nodes(1u32, "win-persisted", "Headless Gen 1"))
+        assert s0.value_of(note_id) == .Some("win-persisted")
+
+        // Real d3d12_win.c ui_gpu_recover_device_removed advances device_gen and preserves Tree state.
+        let dgen0 = s0.device_gen()
+        let _ = br.trigger_real_device_removed(mut s0)
+        assert s0.device_gen() > dgen0
+        assert s0.value_of(note_id) == .Some("win-persisted")
+        let .Some(ad_rec) = s0.adapter_desc() else { assert false; return }
+        assert ad_rec.device_removed_count >= 1u64
+
+        let .Some(s1) = br.recreate_window(
+            move s0, 400.0, 280.0, "WinResource Recreated", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x },
+        ) else { assert false; return }
+        assert s1.value_of(note_id) == .Some("win-persisted")
+
+        br.simulate_device_loss(mut s1)
+        assert br.can_present(s1) is .Err(.DeviceLost)
+        let .Some(s2) = br.recover_from_device_loss(
+            move s1, 400.0, 280.0, "WinResource Recovered", ui.tokens.Theme.Dark,
+            ui.SurfaceMode.Headless { scale: .Scale1x },
+        ) else { assert false; return }
+        assert s2.value_of(note_id) == .Some("win-persisted")
+
+        br.teardown(mut s2)
+        let st = br.stats()
+        assert st.pool.active_count == 0u64
+        assert st.pool.retired_pending_count == 0u64
+        assert st.pool.in_flight_count == 0u64
+        assert st.pool.live_bytes_estimate == 0u64
+        assert st.reclaimed_gpu_textures == st.d3d12_uploads
+        vein_host_win.WinSession.close(move s2)
+    }
+}
