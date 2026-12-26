@@ -3,7 +3,7 @@
 Windows Resource & Latency Gate Runner (#20 Win Lane — Win32/DComp/D3D12)
 
 Runs the frozen 10k-record Windows inspector & 100-HWND-cycle binary across:
-  1. Benchmark trials (10 cold starts, 20 input-to-visible, 60-frame sync ping-pong,
+  1. Benchmark trials (10 cold-to-fence starts, 20 input-to-fence, 60-frame sync ping-pong,
      60-frame pipelined 60Hz D3D12 swapchain burst)
   2. Idle disarm + pure-idle single-core CPU% probe
   3. Live 60Hz single-core CPU% (app threads + per-thread driver split) + WDDM GPU memory probe
@@ -16,7 +16,7 @@ Honesty guarantees:
   - Reports both GetProcessTimes total CPU% and NtQueryInformationThread per-module split
     (separating Vein/Blood/WinShell/D3D12-recording threads from amdxc64.dll UMD spin).
   - Separates Win32 WorkingSet/RSS, PrivateUsage commit, Blood heap, and WDDM GPU Local/Shared bytes.
-  - Explicitly marks #20 PARTIAL_PENDING_2H_SOAK unless --soak-seconds >= 7200.
+  - Marks 2h soak complete only from a successful measured elapsed receipt.
 """
 
 from __future__ import annotations
@@ -33,6 +33,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from win_gate_integrity import audit_native_evidence, ordered_markers_once
 
 
 CEILINGS = {
@@ -303,6 +305,20 @@ def run_phase_with_probe(
     )
     pid = proc.pid
     t_start = time.monotonic()
+    mode = extra_env.get("VEIN_GATE_MODE", "")
+    duration = int(extra_env.get({
+        "idle": "VEIN_GATE_IDLE_SECONDS",
+        "live": "VEIN_GATE_LIVE_SECONDS",
+        "soak": "VEIN_GATE_SOAK_SECONDS",
+    }.get(mode, "_"), "0"))
+    deadline = t_start + (duration + 180 if mode == "soak" else max(240, duration + 60))
+    stderr_lines: list[str] = []
+    def stderr_reader() -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            stderr_lines.append(raw)
+    et = threading.Thread(target=stderr_reader, daemon=True)
+    et.start()
     t_ready: float | None = None
     cpu_at_ready: int | None = None
     threads_at_ready: dict[int, tuple[str, int]] | None = None
@@ -329,6 +345,8 @@ def run_phase_with_probe(
         for raw in proc.stdout:
             ln = raw.rstrip("\r\n")
             lines.append(ln)
+            if ln.startswith("SOAK_TICK "):
+                print("NATIVE_PROGRESS " + ln, flush=True)
             if ready_prefix and t_ready is None and ln.startswith(ready_prefix):
                 t_ready = time.monotonic()
                 st = sample_win_proc(pid)
@@ -347,22 +365,34 @@ def run_phase_with_probe(
     rt = threading.Thread(target=reader, daemon=True)
     rt.start()
 
-    while proc.poll() is None:
-        st = sample_win_proc(pid)
-        if st:
-            last_stat = st
-            peak_ws = max(peak_ws, st["working_set_bytes"], st["peak_working_set_bytes"])
-            peak_priv = max(peak_priv, st["private_bytes"], st["peak_pagefile_bytes"])
-        if t_ready is not None and t_end_marker is None:
-            _merge_threads(threads_peak, snap_win_threads(pid))
-        if not gpu_mem_sampled and sample_gpu_after_s is not None and (time.monotonic() - t_start) >= sample_gpu_after_s:
-            gpu_mem_sampled = True
-            gpu_mem_during = sample_wddm_gpu_mem(pid)
-        time.sleep(0.10)
+    try:
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                print(f"OWNED_CHILD_DEADLINE mode={mode} pid={pid}", flush=True)
+                proc.kill()
+                proc.wait(timeout=10)
+                break
+            st = sample_win_proc(pid)
+            if st:
+                last_stat = st
+                peak_ws = max(peak_ws, st["working_set_bytes"], st["peak_working_set_bytes"])
+                peak_priv = max(peak_priv, st["private_bytes"], st["peak_pagefile_bytes"])
+            if t_ready is not None and t_end_marker is None:
+                _merge_threads(threads_peak, snap_win_threads(pid))
+            if not gpu_mem_sampled and sample_gpu_after_s is not None and (time.monotonic() - t_start) >= sample_gpu_after_s:
+                gpu_mem_sampled = True
+                gpu_mem_during = sample_wddm_gpu_mem(pid)
+            time.sleep(0.10)
 
+
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
     rt.join(timeout=5.0)
     t_end = time.monotonic()
-    stderr_txt = proc.stderr.read() if proc.stderr else ""
+    et.join(timeout=5.0)
+    stderr_txt = "".join(stderr_lines)
     rc = proc.returncode
 
     total_wall_s = max(1e-6, t_end - t_start)
@@ -398,6 +428,11 @@ def run_phase_with_probe(
         "wall_s": total_wall_s,
         "total_cpu_pct": total_cpu_pct,
         "window_cpu_pct": window_cpu_pct,
+        "window_cpu_measured": (
+            t_ready is not None and t_end_marker is not None
+            and cpu_at_ready is not None and cpu_at_end is not None
+            and t_end_marker > t_ready
+        ),
         "window_app_cpu_pct": window_app_cpu_pct,
         "window_amd_umd_cpu_pct": window_amd_umd_cpu_pct,
         "peak_working_set_bytes": peak_ws,
@@ -417,6 +452,8 @@ def main() -> int:
     ap.add_argument("--skip-cycles", action="store_true", help="Skip 100 real HWND cycles")
     ap.add_argument("--json-out", default="", help="Optional path to write full JSON telemetry report")
     args = ap.parse_args()
+    if min(args.soak_seconds, args.idle_seconds, args.live_seconds) <= 0:
+        ap.error("phase durations must be positive")
 
     exe = Path(args.exe).resolve()
     if not exe.exists():
@@ -430,14 +467,18 @@ def main() -> int:
         "ceilings": CEILINGS,
         "dxgi_adapter": dxgi_adapter,
         "soak_seconds_requested": args.soak_seconds,
-        "soak_status": "COMPLETE_2H_SOAK" if args.soak_seconds >= 7200 else "PARTIAL_PENDING_2H_SOAK",
+        "soak_status": "NOT_RUN",
+        "idle_seconds_requested": args.idle_seconds,
+        "live_seconds_requested": args.live_seconds,
+        "presentation_measurement": "D3D12_FENCE_COMPLETION_POLL_NOT_DISPLAYED",
+        "heap_counter_kind": "CUMULATIVE_THREAD_ALLOCATION_BYTES_AND_COUNT",
         "phases": {},
     }
 
     all_passed = True
 
     # 1. Benchmark Phase
-    print("=== [1/5] Benchmark Phase (Cold Start 10x, Input-to-Visible 20x, Sync & Pipelined 60Hz) ===", flush=True)
+    print("=== [1/5] Benchmark Phase (Cold to first fence receipt 10x, input to fence 20x, sync & pipelined) ===", flush=True)
     bench_res = run_phase_with_probe(exe, {"VEIN_GATE_MODE": "bench"})
     for ln in bench_res["lines"]:
         print(ln, flush=True)
@@ -458,6 +499,7 @@ def main() -> int:
     report["adapter_info"] = adapter_info
     report["phases"]["bench"] = {
         "exit_code": bench_res["exit_code"],
+        "completion_marker": ordered_markers_once(bench_res["lines"], "COLD_SUMMARY", "INPUT_SUMMARY", "SYNC_BURST", "PIPE_BURST", "BENCH_MEM", "BENCH_OK"),
         "cold_trials": cold_trials,
         "cold_summary": cold_sum,
         "input_trials": input_trials,
@@ -488,6 +530,8 @@ def main() -> int:
     print(f"IDLE_CPU_TELEMETRY idle_single_core_pct={idle_cpu:.3f}% ceiling={CEILINGS['idle_cpu_pct']}% peak_ws_mib={idle_res['peak_working_set_bytes']/(1024*1024):.2f}", flush=True)
     report["phases"]["idle"] = {
         "exit_code": idle_res["exit_code"],
+        "completion_marker": ordered_markers_once(idle_res["lines"], "IDLE_READY", "IDLE_DONE"),
+        "window_cpu_measured": idle_res["window_cpu_measured"],
         "idle_done": idle_done,
         "idle_cpu_pct": idle_cpu,
         "peak_working_set_bytes": idle_res["peak_working_set_bytes"],
@@ -521,6 +565,8 @@ def main() -> int:
     )
     report["phases"]["live"] = {
         "exit_code": live_res["exit_code"],
+        "completion_marker": ordered_markers_once(live_res["lines"], "LIVE_READY", "LIVE_DONE"),
+        "window_cpu_measured": live_res["window_cpu_measured"],
         "live_done": live_done,
         "live_app_cpu_pct": live_app_cpu,
         "live_amd_umd_cpu_pct": live_amd_cpu,
@@ -545,6 +591,7 @@ def main() -> int:
         cycles_sum = next((parse_kv(l) for l in cyc_res["lines"] if l.startswith("CYCLES_SUMMARY ")), {})
         report["phases"]["cycles"] = {
             "exit_code": cyc_res["exit_code"],
+            "completion_marker": ordered_markers_once(cyc_res["lines"], "CYCLES_SUMMARY", "CYCLES_100_OK"),
             "samples": [parse_kv(l) for l in cyc_res["lines"] if l.startswith("CYCLE_SAMPLE ")],
             "summary": cycles_sum,
             "peak_working_set_bytes": cyc_res["peak_working_set_bytes"],
@@ -571,6 +618,8 @@ def main() -> int:
     soak_sum = next((parse_kv(l) for l in soak_res["lines"] if l.startswith("SOAK_SUMMARY ")), {})
     report["phases"]["soak"] = {
         "exit_code": soak_res["exit_code"],
+        "completion_marker": ordered_markers_once(soak_res["lines"], "SOAK_READY", "SOAK_SUMMARY", "SOAK_OK"),
+        "process_wall_s": soak_res["wall_s"],
         "ticks": soak_ticks,
         "summary": soak_sum,
         "soak_app_cpu_pct": soak_res["window_app_cpu_pct"],
@@ -619,23 +668,26 @@ def main() -> int:
         "cycles_100_pass": True if args.skip_cycles else (cycles_completed == 100),
         "rss_pass": 0 < peak_rss_mib <= CEILINGS["max_rss_mib"],
         "zero_leaks_pass": (leaked_leases == 0 and leaked_gpu == 0),
-        "full_2h_soak_complete": args.soak_seconds >= 7200,
+
     }
+    audit = audit_native_evidence(report, CEILINGS)
+    verdict.update(audit)
+    report["soak_status"] = audit["soak_status"]
     report["verdict"] = verdict
 
     print("\n=== #20 WINDOWS DESKTOP GATE SUMMARY ===", flush=True)
     print(f"D3D12 Adapter          : {adapter_info or '<missing>'} -> {'PASS' if verdict['hardware_adapter_pass'] else 'FAIL'}", flush=True)
-    print(f"Cold Start p95         : {cold_p95_ms:.2f} ms (ceiling <= {CEILINGS['cold_p95_ms']:.1f} ms) -> {'PASS' if verdict['cold_p95_pass'] else 'FAIL'}", flush=True)
-    print(f"Input-to-Visible p95   : {input_p95_ms:.2f} ms (ceiling <= {CEILINGS['input_p95_ms']:.1f} ms) -> {'PASS' if verdict['input_p95_pass'] else 'FAIL'}", flush=True)
+    print(f"Cold to fence p95      : {cold_p95_ms:.2f} ms (ceiling <= {CEILINGS['cold_p95_ms']:.1f} ms) -> {'PASS' if verdict['cold_p95_pass'] else 'FAIL'}", flush=True)
+    print(f"Input to fence p95     : {input_p95_ms:.2f} ms (ceiling <= {CEILINGS['input_p95_ms']:.1f} ms) -> {'PASS' if verdict['input_p95_pass'] else 'FAIL'}", flush=True)
     print(f"Idle Single-Core CPU   : {idle_cpu:.3f}% (ceiling <= {CEILINGS['idle_cpu_pct']:.1f}%) -> {'PASS' if verdict['idle_cpu_pass'] else 'FAIL'}", flush=True)
     print(f"Live 60Hz App CPU      : {live_app_cpu:.3f}% (ceiling <= {CEILINGS['live_cpu_pct']:.1f}%) -> {'PASS' if verdict['live_app_cpu_pass'] else 'FAIL'}", flush=True)
     print(
         f"Live 60Hz Total CPU    : {live_total_cpu:.3f}% (includes amdxc64.dll UMD thread={live_amd_cpu:.3f}%) -> "
-        f"{'PASS' if verdict['live_total_cpu_pass'] else 'EXTERNAL_AMD_UMD_SPIN'}",
+        f"{'PASS' if verdict['live_total_cpu_pass'] else 'FAIL (includes driver CPU)'}",
         flush=True,
     )
-    print(f"Sync Ping-Pong dt p95  : {sync_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['sync_pingpong_60hz_target_pass'] else 'EXCEEDS_TARGET_SYNC_PINGPONG'}", flush=True)
-    print(f"Pipelined 60Hz dt p95  : {pipe_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['pipelined_60hz_target_pass'] else 'FAIL'}", flush=True)
+    print(f"Sync fence dt p95      : {sync_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['sync_pingpong_60hz_target_pass'] else 'EXCEEDS_TARGET_SYNC_PINGPONG'}", flush=True)
+    print(f"Pipeline fence dt p95  : {pipe_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['pipelined_60hz_target_pass'] else 'FAIL'}", flush=True)
     if not args.skip_cycles:
         print(f"100 Win32/DComp Cycles : {cycles_completed}/100 (leaked_leases={leaked_leases}, leaked_gpu={leaked_gpu}) -> {'PASS' if verdict['cycles_100_pass'] and verdict['zero_leaks_pass'] else 'FAIL'}", flush=True)
     print(f"Peak WorkingSet (RSS)  : {peak_rss_mib:.2f} MiB (Private={peak_priv_mib:.2f} MiB, ceiling <= {CEILINGS['max_rss_mib']:.1f} MiB) -> {'PASS' if verdict['rss_pass'] else 'FAIL'}", flush=True)
@@ -653,7 +705,10 @@ def main() -> int:
             f"nonlocal_budget={dxgi_adapter['nonlocal_budget_bytes']/(1024**3):.2f} GiB",
             flush=True,
         )
-    print(f"Soak Status            : {report['soak_status']} (ran {args.soak_seconds}s / 7200s)", flush=True)
+    print(f"Soak Status            : {report['soak_status']} (measured_ns={audit['soak_elapsed_ns']}; requested={args.soak_seconds}s / 7200s)", flush=True)
+    print(f"Native evidence complete: {audit['native_evidence_complete']}", flush=True)
+    print("Live receipt ledger    : UNVERIFIED (counts diagnostic only; exact serial matching not established)", flush=True)
+    print("Formal qualification   : BLOCKED_NO_DXGI_PRESENT_WITNESS (fence-poll timings only)", flush=True)
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -665,8 +720,7 @@ def main() -> int:
         and verdict["cold_p95_pass"]
         and verdict["input_p95_pass"]
         and verdict["idle_cpu_pass"]
-        and verdict["live_app_cpu_pass"]
-        and (verdict["pipelined_60hz_target_pass"] or verdict["sync_pingpong_60hz_target_pass"])
+        and verdict["strict_scoped_evidence_pass"]
         and verdict["cycles_100_pass"]
         and verdict["rss_pass"]
         and verdict["zero_leaks_pass"]
