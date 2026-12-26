@@ -124,3 +124,8 @@ interpreter to retire before any fallback cleanup of an exact staged executable
 path. Session 0 is explicitly unsupported for this native gate. The new
 validation is verified by offline synthetic tests and language parsers, not
 by re-running the native hardware gate.
+The historical RC-21 manifest referenced the mutable live Windows gate script.
+To preserve rather than re-sign historical evidence, the old exact bytes are
+archived as `evidence/rc-21-matrix/win-gate-at-ff174db.ps1.txt`, with the original
+SHA-256 unchanged. This archive is provenance, not an executable instruction
+or a new test pass; the revised live gate is reviewed separately.
