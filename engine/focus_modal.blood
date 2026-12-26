@@ -1,0 +1,262 @@
+namespace vein_ui_engine
+
+/// Typed failure reasons for focus target validation, focus movement, and focus restoration (`#8`).
+@derive(Copy, Eq, Show)
+pub enum FocusTargetReject {
+    Unconfirmed
+    StaleEpoch
+    NotMounted
+    NotFocusable
+    Disabled
+    Occluded
+    Hidden
+    Clipped
+    ForeignWindow
+    ReplacedOwner
+}
+
+/// Read-only snapshot of the confirmed focus scope stack and active modal barrier (`#8`).
+@derive(Copy, Eq)
+pub struct ModalBarrierState {
+    active: bool
+    trapped: bool
+    scope_depth: u64
+    top_scope_id: Option<ui.Id>
+    active_focus: Option<ui.Id>
+    saved_restore_count: u64
+    stamp: ui.authority.Stamp
+}
+
+priv fn focus_node_visible_unclipped(n: PresentedNode) -> (bool, bool) {
+    if !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0)
+        || !std.f32.is_finite(n.rect.w) || !std.f32.is_finite(n.rect.h)
+        || !(n.rect.w > 0.0 && n.rect.h > 0.0) {
+        return (false, false)
+    }
+    let clip = build_presented_clip(n)
+    if clip.has_clip && clip.clipped_out {
+        return (true, false)
+    }
+    (true, true)
+}
+
+/// Queries the active modal barrier and focus scope state strictly from the confirmed `Tree`.
+pub fn Tree.modal_barrier(t: Tree) -> ModalBarrierState {
+    let confirmed = t.has_presented() && t.model.environment.visible && !t.env_pending && (t.pending_backing is .None)
+    let depth = t.saved_scopes.len()
+    let top_scope_id: Option<ui.Id> = if confirmed && depth > 0u64 {
+        .Some(t.saved_scopes[depth - 1u64].id)
+    } else {
+        .None
+    }
+    let foc = t.focused()
+    let active_focus: Option<ui.Id> = if confirmed && !foc.is_none() { .Some(foc) } else { .None }
+    let trapped = confirmed && t.scopes.is_trapped()
+    ModalBarrierState {
+        active: trapped
+        trapped
+        scope_depth: if confirmed { depth } else { 0u64 }
+        top_scope_id
+        active_focus
+        saved_restore_count: if confirmed { depth } else { 0u64 }
+        stamp: t.presented_stamp()
+    }
+}
+
+/// Validates whether `id` is a live, enabled, visible, unclipped, non-occluded focusable
+/// target in the currently confirmed `.Displayed` epoch (`#8`).
+pub fn Tree.validate_focus_target(t: Tree, id: ui.Id) -> Result<ui.authority.Pick, FocusTargetReject> {
+    if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        return .Err(.Unconfirmed)
+    }
+    if id.is_none() { return .Err(.NotMounted) }
+    let snap = t.snapshots.confirmed
+    let .Some(ix) = snap.index.get_cloned(id.bits) else {
+        if t.snapshots.has_pending_node(id)
+            || model_has_node(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id) {
+            return .Err(.Unconfirmed)
+        }
+        return .Err(.NotMounted)
+    }
+    if ix >= snap.nodes.len() { return .Err(.NotMounted) }
+    let n = snap.nodes[ix]
+    if !(n.kind is ui.engine.Kind.Button) { return .Err(.NotFocusable) }
+    if n.disabled { return .Err(.Disabled) }
+    let (visible, unclipped) = focus_node_visible_unclipped(n)
+    if !visible { return .Err(.Hidden) }
+    if !unclipped { return .Err(.Clipped) }
+    if snapshot_is_modal_occluded(snap, ix) { return .Err(.Occluded) }
+    if t.control(id) is .Some(pick) {
+        return .Ok(pick)
+    }
+    if t.scene.authority.right(id.bits) is .Some(r) && !r.enabled {
+        return .Err(.Disabled)
+    }
+    if t.scopes.is_trapped() {
+        return .Err(.Occluded)
+    }
+    .Err(.Clipped)
+}
+
+/// Returns `true` iff `id` passes `validate_focus_target` in the confirmed epoch.
+pub fn Tree.is_focus_valid(t: Tree, id: ui.Id) -> bool {
+    t.validate_focus_target(id) is .Ok(_)
+}
+
+/// Returns the confirmed focus traversal order (`Tab` forward, `Shift-Tab` reverse),
+/// matching Blood's displayed control order (base layer then overlay layer, excluding
+/// non-focusable, disabled, hidden, clipped, and modal-occluded controls).
+pub fn Tree.focus_order(t: Tree) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        return out
+    }
+    let snap = t.snapshots.confirmed
+    for pass in 0u64..2u64 {
+        let want_overlay = pass == 1u64
+        for i in 0u64..snap.nodes.len() {
+            let n = snap.nodes[i]
+            if n.overlay != want_overlay { continue }
+            if !(n.kind is ui.engine.Kind.Button) || n.disabled { continue }
+            let (visible, unclipped) = focus_node_visible_unclipped(n)
+            if !visible || !unclipped { continue }
+            if snapshot_is_modal_occluded(snap, i) { continue }
+            if t.control(n.id) is .Some(_) {
+                out.push(n.id)
+            }
+        }
+    }
+    out
+}
+
+/// Outcome of an epoch-checked focus movement, request, recovery, or restoration (`#8`).
+@derive(Copy, Eq)
+pub enum FocusResult {
+    Focused { id: ui.Id, stamp: ui.authority.Stamp, owner: ui.authority.Owner }
+    Cleared { stamp: ui.authority.Stamp }
+    Rejected { reason: FocusTargetReject }
+}
+
+priv fn check_focus_epoch(t: Tree, expected_stamp: ui.authority.Stamp) -> Option<FocusTargetReject> {
+    if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        return .Some(.Unconfirmed)
+    }
+    if t.snapshots.is_unconfirmed_stamp(expected_stamp) {
+        return .Some(.Unconfirmed)
+    }
+    if expected_stamp != t.snapshots.confirmed.stamp {
+        return .Some(.StaleEpoch)
+    }
+    .None
+}
+
+priv fn route_reject_to_focus(r: RouteRejectReason) -> FocusTargetReject {
+    match r {
+        .Unconfirmed => .Unconfirmed
+        .StaleEpoch => .StaleEpoch
+        .Clipped => .Clipped
+        .Occluded => .Occluded
+        .Disabled => .Disabled
+        .NoTarget => .NotMounted
+        _ => .NotFocusable
+    }
+}
+
+/// Explicitly focuses `id` only against the confirmed `expected_stamp` and only if `id`
+/// is live, focusable, enabled, visible, unclipped, and not occluded by a modal barrier.
+pub fn Tree.request_focus(mut t: Tree, expected_stamp: ui.authority.Stamp, id: ui.Id) -> FocusResult {
+    if check_focus_epoch(t, expected_stamp) is .Some(rej) {
+        return .Rejected { reason: rej }
+    }
+    let pick = match t.validate_focus_target(id) {
+        .Ok(p) => p
+        .Err(rej) => return .Rejected { reason: rej }
+    }
+    t.input(.Focus { id })
+    if t.focused() == id {
+        .Focused { id, stamp: expected_stamp, owner: pick.target.owner }
+    } else {
+        .Rejected { reason: .Occluded }
+    }
+}
+
+/// Advances keyboard focus by one step (`Tab` when `reverse == false`, `Shift-Tab` when
+/// `reverse == true`) against `expected_stamp`, trapped inside any active modal scope.
+pub fn Tree.focus_step(mut t: Tree, expected_stamp: ui.authority.Stamp, reverse: bool) -> FocusResult {
+    if check_focus_epoch(t, expected_stamp) is .Some(rej) {
+        return .Rejected { reason: rej }
+    }
+    let res = t.route_input(expected_stamp, .Key { key: .Tab, mods: ui.Mods { shift: reverse } })
+    if res is .Rejected { reason } {
+        return .Rejected { reason: route_reject_to_focus(reason) }
+    }
+    let foc = t.focused()
+    if foc.is_none() {
+        return .Cleared { stamp: expected_stamp }
+    }
+    match t.validate_focus_target(foc) {
+        .Ok(pick) => .Focused { id: foc, stamp: expected_stamp, owner: pick.target.owner }
+        .Err(rej) => .Rejected { reason: rej }
+    }
+}
+
+/// Activates the currently focused control via `Enter` against `expected_stamp`.
+pub fn Tree.activate_focused(mut t: Tree, expected_stamp: ui.authority.Stamp) -> RoutedInput {
+    t.route_input(expected_stamp, .Key { key: .Enter, mods: ui.Mods {} })
+}
+
+/// Sends `Escape` against `expected_stamp` to cancel active IME preedit or dismiss the
+/// topmost eligible overlay/modal scope.
+pub fn Tree.dismiss_modal_escape(mut t: Tree, expected_stamp: ui.authority.Stamp) -> RoutedInput {
+    t.route_input(expected_stamp, .Key { key: .Escape, mods: ui.Mods {} })
+}
+
+/// Generation-safe focus restoration against `expected_stamp` (`#8`).
+/// Rejects foreign windows, unconfirmed/stale epochs, disabled/removed/occluded targets,
+/// and same-ID targets whose `Owner.gen` rotated across remove + re-mount.
+pub fn Tree.restore_focus_checked(
+    mut t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    saved: ui.authority.Pick,
+) -> FocusResult {
+    if check_focus_epoch(t, expected_stamp) is .Some(rej) {
+        return .Rejected { reason: rej }
+    }
+    if saved.target.window != t.window || saved.stamp.window != t.window {
+        return .Rejected { reason: .ForeignWindow }
+    }
+    let id = ui.Id { bits: saved.target.owner.key }
+    let current = match t.validate_focus_target(id) {
+        .Ok(p) => p
+        .Err(rej) => return .Rejected { reason: rej }
+    }
+    if current.target.owner != saved.target.owner {
+        return .Rejected { reason: .ReplacedOwner }
+    }
+    if t.restore_focus(saved) {
+        .Focused { id, stamp: expected_stamp, owner: current.target.owner }
+    } else {
+        .Rejected { reason: .Occluded }
+    }
+}
+
+/// Recovers focus onto the first valid focusable control in `focus_order()` when the
+/// current focus target was removed, disabled, or cleared (`#8`). Returns `.Cleared`
+/// if no valid focusable target exists in the active scope.
+pub fn Tree.recover_focus(mut t: Tree, expected_stamp: ui.authority.Stamp) -> FocusResult {
+    if check_focus_epoch(t, expected_stamp) is .Some(rej) {
+        return .Rejected { reason: rej }
+    }
+    let cur = t.focused()
+    if !cur.is_none() {
+        if t.validate_focus_target(cur) is .Ok(pick) {
+            return .Focused { id: cur, stamp: expected_stamp, owner: pick.target.owner }
+        }
+    }
+    let order = t.focus_order()
+    if order.len() == 0u64 {
+        t.input(.Focus { id: ui.Id.none() })
+        return .Cleared { stamp: expected_stamp }
+    }
+    t.request_focus(expected_stamp, order[0u64])
+}
