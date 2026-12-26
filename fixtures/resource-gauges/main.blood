@@ -1,0 +1,74 @@
+namespace vein_resource_gauges
+
+priv fn checkpoint(
+    enabled: bool, emit: bool, mut ledger: vein_ui_engine.ResourceGaugeLedger,
+    pool: vein_ui_engine.ResourcePool, surface: vein_ui_engine.SurfaceLifecycle,
+    phase: vein_ui_engine.GaugePhase,
+) -> bool needs { std.sys.Stdio } {
+    if !enabled { return true }
+    let before = std.perf.heap_allocs()
+    let .Ok(r) = ledger.observe(pool, surface, phase) else { return false }
+    if std.perf.heap_allocs() != before { return false }
+    let a = r.active
+    let p = r.retired_pending
+    if r.logical_bytes_estimate != pool.stats().live_bytes_estimate {
+        return false
+    }
+    if phase is .Closed && !r.closed_balanced { return false }
+    if emit {
+        let balanced = if r.closed_balanced { 1u64 } else { 0u64 }
+        std.sys.Stdio.eprintln("GAUGE owner=1 phase=${r.sequence} active_image=${a.image} active_external=${a.external_texture} active_canvas=${a.canvas_surface} retired_image=${p.image} retired_external=${p.external_texture} retired_canvas=${p.canvas_surface} active=${r.active_count} retired=${r.retired_pending_count} flights=${r.in_flight_count} allocated=${r.allocated_total} reclaimed=${r.reclaimed_total} balanced=$balanced")
+    }
+    true
+}
+
+/// Synthetic lease/surface lifecycle only: no WindowHost, backend, OS events,
+/// pixel/scanout/time receipt claim, or unrelated process observation.
+priv fn cycle(enabled: bool, emit: bool) -> bool needs { std.sys.Stdio } {
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { return false }
+    let .Ok(img) = pool.acquire(1u32, .Image, 16u32, 16u32) else { return false }
+    let .Ok(ext) = pool.acquire(2u32, .ExternalTexture, 8u32, 8u32) else { return false }
+    let .Ok(canvas) = pool.acquire(3u32, .CanvasSurface, 2u32, 4u32) else { return false }
+    let stamp = ui.authority.Stamp { window: 1u64, rev: 1u64 }
+    if !(pool.submit_frame(stamp, 1u64, [img, ext]) is .Ok(_)) { return false }
+    if !checkpoint(enabled, emit, mut ledger, pool, surface, .Live) { return false }
+    if !(pool.retire(img) is .Ok(_)) || pool.reclaim_one() is .Some(_) { return false }
+    if !checkpoint(enabled, emit, mut ledger, pool, surface, .Idle) { return false }
+    let receipt = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64, device_gen: 10u64, layer_gen: 100u64, stamp, submit_serial: 1u64,
+        status: .Confirmed { presented_ns: 1u64 }
+    }
+    if !(pool.settle_receipt(receipt) is .Ok(_)) || pool.reclaim_one() != .Some(img) { return false }
+    surface.set_hidden(true)
+    if !checkpoint(enabled, emit, mut ledger, pool, surface, .Hidden) { return false }
+    surface.set_hidden(false)
+    if !checkpoint(enabled, emit, mut ledger, pool, surface, .Restored) { return false }
+    if !(pool.retire(ext) is .Ok(_)) || !(pool.retire(canvas) is .Ok(_)) { return false }
+    if pool.reclaim_one() is .None || pool.reclaim_one() is .None { return false }
+    surface.mark_closed()
+    if !checkpoint(enabled, emit, mut ledger, pool, surface, .Closed) { return false }
+    let s = pool.stats()
+    s.active_count == 0u64 && s.retired_pending_count == 0u64 && s.in_flight_count == 0u64
+        && s.allocated_total == 3u64 && s.reclaimed_total == 3u64
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv } {
+        let args = std.os.args()
+        if args.len() != 1u64 || (args[0] != "0" && args[0] != "1") { return 2u8 }
+        let enabled = args[0] == "1"
+        if !cycle(enabled, true) { return 3u8 }
+        let start = std.perf.now_ns()
+        let bytes = std.perf.heap_bytes()
+        let allocs = std.perf.heap_allocs()
+        for _ in 0u64..100000u64 { if !cycle(enabled, false) { return 4u8 } }
+        let elapsed = std.perf.now_ns() - start
+        let delta_bytes = std.perf.heap_bytes() - bytes
+        let delta_allocs = std.perf.heap_allocs() - allocs
+        let mode = if enabled { 1u64 } else { 0u64 }
+        std.sys.Stdio.eprintln("TRIAL enabled=$mode cycles=100000 elapsed_ns=$elapsed cumulative_heap_bytes=$delta_bytes allocations=$delta_allocs")
+        0u8
+    }
+}

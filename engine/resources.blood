@@ -713,3 +713,154 @@ pub fn Tree.prepare_surface_recovery(mut t: Tree) {
     t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
     t.scene.invalidate()
 }
+
+/// Diagnostic checkpoint labels; not presentation or GPU retirement authority.
+/// Ready/hidden/closed are checked against the existing surface lifecycle.
+/// Live/Idle distinguish the caller's fixture workload, not measured cadence.
+@derive(Copy, Eq, Show)
+pub enum GaugePhase {
+    Live
+    Idle
+    Hidden
+    Restored
+    Closed
+}
+
+@derive(Copy, Eq, Show)
+pub enum GaugeError {
+    StaleHandle
+    InvalidPhase
+    Overflow
+}
+
+/// Logical RGBA8 byte estimates grouped by resource kind. These are not
+/// actual GPU allocation sizes, residency, process memory, or backing targets.
+@derive(Copy, Eq, Show)
+pub struct GaugeBytes {
+    image: u64 = 0u64
+    external_texture: u64 = 0u64
+    canvas_surface: u64 = 0u64
+}
+
+/// Checked total of disjoint logical estimates only; never a process or GPU total.
+pub fn GaugeBytes.total_estimate(b: GaugeBytes) -> Option<u64> {
+    if b.image > std.u64.MAX - b.external_texture { return .None }
+    let prefix = b.image + b.external_texture
+    if prefix > std.u64.MAX - b.canvas_surface { return .None }
+    .Some(prefix + b.canvas_surface)
+}
+
+priv fn GaugeBytes.add(mut b: GaugeBytes, lease: ResourceLease) -> bool {
+    let n = lease.byte_size()
+    match lease.kind {
+        .Image => {
+            if b.image > std.u64.MAX - n { return false }
+            b.image += n
+        }
+        .ExternalTexture => {
+            if b.external_texture > std.u64.MAX - n { return false }
+            b.external_texture += n
+        }
+        .CanvasSurface => {
+            if b.canvas_surface > std.u64.MAX - n { return false }
+            b.canvas_surface += n
+        }
+    }
+    true
+}
+
+/// Fixed-size numeric record. In-flight references are a count, not additional
+/// physical bytes. A failed closed balance remains visible, never reset to zero.
+@derive(Copy, Eq, Show)
+pub struct ResourceGaugeRecord {
+    sequence: u64
+    phase: GaugePhase
+    active: GaugeBytes
+    retired_pending: GaugeBytes
+    logical_bytes_estimate: u64
+    active_count: u64
+    retired_pending_count: u64
+    in_flight_count: u64
+    allocated_total: u64
+    reclaimed_total: u64
+    closed_balanced: bool
+}
+
+/// One optional observer for one ResourcePool/window lifetime. No global
+/// registry, arbitrary string keys, resource duplication, or default hot-path
+/// instrumentation. Output is bounded by the fixed record above. Observation
+/// scans only the pool's already bounded lease lists and allocates no storage.
+pub struct ResourceGaugeLedger {
+    priv pool_id: u64
+    priv window_id: u64
+    priv surface_epoch: u64
+    priv previous: Option<GaugePhase> = .None
+    priv sequence: u64 = 0u64
+}
+
+pub fn ResourceGaugeLedger.open(pool: ResourcePool, surface: SurfaceLifecycle) -> Result<ResourceGaugeLedger, GaugeError> {
+    if pool.pool_id == 0u64 || surface.window_id == 0u64
+        || (pool.bound_window_id != 0u64 && pool.bound_window_id != surface.window_id)
+        || !surface.is_operational() || surface.device_gen != pool.device_gen || surface.layer_gen != pool.layer_gen {
+        return .Err(.StaleHandle)
+    }
+    .Ok(ResourceGaugeLedger { pool_id: pool.pool_id, window_id: surface.window_id, surface_epoch: surface.surface_epoch })
+}
+
+priv fn gauge_transition(previous: Option<GaugePhase>, next: GaugePhase) -> bool {
+    match previous {
+        .None => next is .Live | .Idle
+        .Some(.Closed) => false
+        .Some(.Hidden) => next is .Hidden | .Restored | .Closed
+        .Some(.Live) | .Some(.Idle) => !(next is .Restored)
+        .Some(.Restored) => true
+    }
+}
+
+pub fn ResourceGaugeLedger.observe(
+    mut ledger: ResourceGaugeLedger,
+    pool: ResourcePool,
+    surface: SurfaceLifecycle,
+    phase: GaugePhase,
+) -> Result<ResourceGaugeRecord, GaugeError> {
+    if pool.pool_id != ledger.pool_id || surface.window_id != ledger.window_id
+        || (pool.bound_window_id != 0u64 && pool.bound_window_id != ledger.window_id)
+        || surface.surface_epoch < ledger.surface_epoch
+        || (!(surface.state is .Closed) && (surface.device_gen != pool.device_gen || surface.layer_gen != pool.layer_gen)) {
+        return .Err(.StaleHandle)
+    }
+    let valid_surface = match phase {
+        .Live | .Idle | .Restored => surface.is_operational()
+        .Hidden => surface.state is .Hidden | .Suspended
+        .Closed => surface.state is .Closed
+    }
+    if !valid_surface || !gauge_transition(ledger.previous, phase) { return .Err(.InvalidPhase) }
+    if ledger.sequence == std.u64.MAX { return .Err(.Overflow) }
+    let active = GaugeBytes {}
+    let retired = GaugeBytes {}
+    for lease in pool.active { if !active.add(lease) { return .Err(.Overflow) } }
+    for lease in pool.retired_pending { if !retired.add(lease) { return .Err(.Overflow) } }
+
+    let .Some(a) = active.total_estimate() else { return .Err(.Overflow) }
+    let .Some(r) = retired.total_estimate() else { return .Err(.Overflow) }
+    if a > std.u64.MAX - r { return .Err(.Overflow) }
+
+    ledger.sequence += 1u64
+    ledger.surface_epoch = surface.surface_epoch
+    ledger.previous = .Some(phase)
+    .Ok(ResourceGaugeRecord {
+        sequence: ledger.sequence
+        phase
+        active
+        retired_pending: retired
+        logical_bytes_estimate: a + r
+        active_count: pool.active.len()
+        retired_pending_count: pool.retired_pending.len()
+        in_flight_count: pool.flights.len()
+        allocated_total: pool.stats.allocated_total
+        reclaimed_total: pool.stats.reclaimed_total
+        closed_balanced: (phase is .Closed) && pool.active.len() == 0u64
+            && pool.retired_pending.len() == 0u64 && pool.flights.len() == 0u64
+            && pool.stats.allocated_total == pool.stats.reclaimed_total
+    })
+}
