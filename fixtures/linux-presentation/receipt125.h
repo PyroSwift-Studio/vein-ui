@@ -14,7 +14,7 @@ typedef struct {
     uint64_t feedback_id, commit_ns, presented_ns;
     int32_t clock_id;
     Status status;
-    bool submitted, invalidated, buffer_released, frame_called;
+    bool submission_recorded, submitted, invalidated, buffer_released, frame_called;
 } Receipt;
 
 static inline bool key_equal(FrameKey a, FrameKey b) {
@@ -33,12 +33,14 @@ static inline Receipt receipt_begin(FrameKey k,uint64_t feedback_id,int32_t cloc
     return r;
 }
 static inline void receipt_submitted(Receipt *r,bool ok) {
+    if(r->submission_recorded)return;
+    r->submission_recorded=true;
     r->submitted=ok;
-    if(!ok)r->status=DROPPED;
+    if(!ok&&r->status==PENDING)r->status=DROPPED;
 }
 static inline void receipt_invalidate(Receipt *r) {
     r->invalidated=true;
-    if(r->status==DISPLAYED)r->status=UNKNOWN;
+    if(r->status==DISPLAYED){r->status=UNKNOWN;r->presented_ns=0;}
 }
 static inline void receipt_timeout(Receipt *r) {
     if(r->status==PENDING)r->status=UNKNOWN;

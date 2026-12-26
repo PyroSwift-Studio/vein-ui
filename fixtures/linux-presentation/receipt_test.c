@@ -43,9 +43,25 @@ int main(void) {
     assert(r.status==UNKNOWN&&!receipt_presented(&r,k,9,CLK,0,1,1,2000000000ull));
     r=receipt_begin(k,9,CLK+1,CLK,1000000000ull);receipt_submitted(&r,true);
     assert(r.status==UNKNOWN);
-    r=ready(k);receipt_submitted(&r,false);
+    r=receipt_begin(k,9,CLK,CLK,1000000000ull);receipt_submitted(&r,false);
     assert(r.status==DROPPED&&!r.submitted);
+    receipt_submitted(&r,true);assert(r.status==DROPPED&&!r.submitted);
+    r=ready(k);receipt_submitted(&r,false);assert(r.status==PENDING&&r.submitted);
+    assert(receipt_presented(&r,k,9,CLK,0,1,1,2000000000ull));
+    receipt_submitted(&r,false);receipt_timeout(&r);
+    assert(r.status==DISPLAYED&&r.submitted&&r.presented_ns==1000000001ull);
+    receipt_invalidate(&r);assert(r.status==UNKNOWN&&r.presented_ns==0);
+    receipt_submitted(&r,false);receipt_buffer_release(&r);
+    assert(r.status==UNKNOWN&&r.submitted&&r.buffer_released);
+    r=ready(k);receipt_timeout(&r);receipt_submitted(&r,false);
+    assert(r.status==UNKNOWN&&r.submitted);
     r=ready(k);receipt_invalidate(&r);assert(receipt_discarded(&r,k,9)&&r.status==DROPPED);
+    r=receipt_begin(k,9,CLK,CLK,1000000000ull);receipt_timeout(&r);
+    receipt_submitted(&r,false);assert(r.status==UNKNOWN&&!r.submitted);
+    r=receipt_begin(k,0,CLK,CLK,1000000000ull);receipt_submitted(&r,false);
+    assert(r.status==UNKNOWN&&!r.submitted);
+    r=receipt_begin(k,9,CLK+1,CLK,1000000000ull);receipt_submitted(&r,false);
+    assert(r.status==UNKNOWN&&!r.submitted);
     puts("RECEIPT_REDUCER_OK");
     return 0;
 }
