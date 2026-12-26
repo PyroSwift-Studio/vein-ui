@@ -1,0 +1,82 @@
+Evidence directory: <isolated-build>
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <repo>/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <repo>/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <repo>/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <repo>/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <repo>/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <repo>/patches/blood-v0.0.22-wheel-residual.patch
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  <repo>/patches/blood-v0.0.22-mac-receipts.patch
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/native_text.h: OK
+9978f29cd592f09923f1da540d7010e2b533ca1d076c5cd2f40cdb255670f596  <repo>/patches/blood-v0.0.22-native-text.patch
+<isolated-build>/native:
+	/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0, current version 2685.60.104)
+	/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText (compatibility version 1.0.0, current version 877.4.0)
+	/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics (compatibility version 64.0.0, current version 1965.5.1)
+	/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 5026.5.4)
+	/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5026.5.4)
+native-context context_bytes 10256
+renderer rows=709 standalone matching metric rows=354
+3bcfc71156e5406e381c88dcdcaf24ec1bc46d4a5e5aee5480a4d411bc592819  <isolated-build>/stock.txt
+3bcfc71156e5406e381c88dcdcaf24ec1bc46d4a5e5aee5480a4d411bc592819  <isolated-build>/patched.txt
+9acc584e599db665b6aceb3e6cf39c1c422a21be450865c9a95b56e62a015ddf  <isolated-build>/native.txt
+NATIVE_TEXT_PARITY_OK

@@ -1,0 +1,6 @@
+c9e759b704da358392f99fce5a663edad43e0e0239f9d02b159f92f442f5a58b  fixtures/mac-native-cpu-host/probe.m
+55ede8807e74338fb00512b9b20930bca9251f7d74734e59e81394f5657ca3fe  patches/blood-v0.0.22-native-cpu-host.patch
+8e756bfbd76919b299a640cf3a4bb55510e9cf951ad7d7ee36711b6b920bd54f  patches/blood-v0.0.22-native-cpu-host.before.sha256
+2f7ef2e9c42146e7dae50b4948e52edeef2dc5a88d01448d2322c868ccca35ab  patches/blood-v0.0.22-native-cpu-host.after.sha256
+c45e9366a77e641a3eadc91280d27082184930533d4f005ed135dd6984ed64d2  scripts/mac-native-cpu-host.sh
+f26668150df082678210674c0cff93fcb67d38f5515dd4c192b3554e2300e677  scripts/stage-mac-native-cpu-host.sh

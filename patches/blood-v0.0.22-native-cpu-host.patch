@@ -1,0 +1,539 @@
+diff --git a/pkg/ui/mac/native_cpu_raster.h b/pkg/ui/mac/native_cpu_raster.h
+new file mode 100644
+index 0000000..c00153d
+--- /dev/null
++++ b/pkg/ui/mac/native_cpu_raster.h
+@@ -0,0 +1,207 @@
++// Explicit opt-in read-only diagnostic bitmap surface, no Metal device or queue.
++// WindowServer compositing is not claimed CPU-only. Frame acceptance is not presentation.
++#pragma once
++#include "native_text_layout.h"
++#include "native_text_offsets.h"
++#include "../ui_clips.h"
++
++enum {UI_CPU_ACCEPTED=1,UI_CPU_UNSUPPORTED=2,UI_CPU_MALFORMED=3,UI_CPU_ALLOC=4,UI_CPU_HOST=5};
++typedef struct {
++    UiNativeText text;
++    CGContextRef retained;
++    CGImageRef image;
++    uint64_t accepted,refused,painted,installed,generation,last_result;
++    size_t pixel_w,pixel_h;
++    bool show_requested;
++} UiCpuSurface;
++
++static inline void ui_cpu_retire(UiCpuSurface*s){
++    if(s->image)CGImageRelease(s->image);
++    if(s->retained)CGContextRelease(s->retained);
++    s->image=NULL;s->retained=NULL;s->pixel_w=0;s->pixel_h=0;s->generation++;
++}
++static inline void ui_cpu_destroy(UiCpuSurface*s){
++    if(!s)return;ui_cpu_retire(s);ui_ct_destroy(&s->text);free(s);
++}
++static inline uint64_t ui_cpu_reject(UiCpuSurface*s,uint64_t why){s->refused++;s->last_result=why;return why;}
++static inline bool ui_cpu_finite4(blood_f32x4 r){for(int i=0;i<4;i++)if(!isfinite(r[i]))return false;return true;}
++static inline bool ui_cpu_zero4(blood_f32x4 a){for(int i=0;i<4;i++)if(a[i]!=0)return false;return true;}
++static inline bool ui_cpu_rect_ok(blood_f32x4 r){
++    return ui_cpu_finite4(r)&&r[2]>=0&&r[3]>=0&&fabsf(r[0])<1e6f&&fabsf(r[1])<1e6f&&r[2]<1e6f&&r[3]<1e6f;
++}
++static inline bool ui_cpu_half_zero(blood_f16x4 a){for(int i=0;i<4;i++)if(a[i]!=0)return false;return true;}
++static inline bool ui_cpu_ink_ok(blood_f16x4 a){
++    if(!isfinite((float)a[3])||a[3]<0||a[3]>1)return false;
++    for(int i=0;i<3;i++)if(!isfinite((float)a[i])||a[i]<0||a[i]>a[3])return false;
++    return true;
++}
++static inline bool ui_cpu_clip_ok(uint32_t ix,const ClipRect*c,uint64_t n){
++    return ix==UI_NO_CLIP||(ix<n&&ui_cpu_rect_ok(c[ix].rect)&&ui_cpu_zero4(c[ix].radii));
++}
++static inline uint32_t ui_cpu_run_clip(const TextRun*r){uint32_t v;memcpy(&v,&r->clip,sizeof v);return v;}
++static inline CGRect ui_cpu_rect(blood_f32x4 r){return CGRectMake(r[0],r[1],r[2],r[3]);}
++static inline void ui_cpu_set_clip(CGContextRef c,blood_f32x4 r){if(!ui_cpu_zero4(r))CGContextClipToRect(c,ui_cpu_rect(r));}
++static inline void ui_cpu_index_clip(CGContextRef c,uint32_t ix,const ClipRect*cs){if(ix!=UI_NO_CLIP)CGContextClipToRect(c,ui_cpu_rect(cs[ix].rect));}
++static inline CGColorRef ui_cpu_color(CGColorSpaceRef cs,blood_f16x4 p){
++    CGFloat a=p[3],v[4]={0,0,0,a};if(a>0)for(int i=0;i<3;i++)v[i]=(CGFloat)p[i]/a;
++    return CGColorCreate(cs,v);
++}
++static inline float ui_cpu_linear(uint8_t c){float s=c/255.f;return s<=0.04045f?s/12.92f:powf((s+.055f)/1.055f,2.4f);}
++static inline float ui_cpu_sat(float v){return fmaxf(0.f,fminf(1.f,v));}
++static inline float ui_cpu_sdf(float x,float y,float hw,float hh,float rad,bool squircle){
++    float min_half=fminf(hw,hh);rad=fminf(rad,min_half);
++    float qx=fabsf(x)-hw+rad,qy=fabsf(y)-hh+rad;
++    float px=fmaxf(qx,0.f),py=fmaxf(qy,0.f),outer;
++    if(squircle&&rad>1.5f&&rad<min_half*.95f&&px>0&&py>0){
++        float t=ui_cpu_sat((rad/fmaxf(min_half,1e-4f)-.55f)/.4f);t=t*t*(3.f-2.f*t);
++        float p=2.7f+(2.f-2.7f)*t;
++        outer=powf(powf(px/rad,p)+powf(py/rad,p),1.f/p)*rad;
++    }else outer=hypotf(px,py);
++    return outer+fminf(fmaxf(qx,qy),0.f)-rad;
++}
++// Same regular/squircle rounded-box coverage and inner-rim partition as the pinned quad shader.
++// The 8-bit CPU buffer rounds composited channels at each quad, so not bit-identical to GPU FP16.
++static inline bool ui_cpu_quad(CGContextRef c,const QuadInst*q,const ClipRect*clips,double scale){
++    float x=q->rect[0],y=q->rect[1],w=q->rect[2],h=q->rect[3];if(!(w>0&&h>0))return true;
++    blood_f32x4 clip=(q->flags&UI_FLAG_CLIP_INDEX)?clips[q->flags>>16].rect:q->clip;
++    bool clipped=!ui_cpu_zero4(clip)||(q->flags&UI_FLAG_CLIP_INDEX);
++    float left=x,top=y,right=x+w,bottom=y+h;
++    bool rounded=!ui_cpu_half_zero(q->radii);
++    float pad=rounded?.5f/(float)fmax(scale,1):0;
++    left-=pad;top-=pad;right+=pad;bottom+=pad;
++    if(clipped){left=fmaxf(left,clip[0]);top=fmaxf(top,clip[1]);right=fminf(right,clip[0]+clip[2]);bottom=fminf(bottom,clip[1]+clip[3]);}
++    size_t pw=CGBitmapContextGetWidth(c),ph=CGBitmapContextGetHeight(c),stride=CGBitmapContextGetBytesPerRow(c);
++    int x0=(int)fmax(0,fmin(pw,floor(left*scale))),x1=(int)fmax(0,fmin(pw,ceil(right*scale)));
++    int y0=(int)fmax(0,fmin(ph,floor(top*scale))),y1=(int)fmax(0,fmin(ph,ceil(bottom*scale)));
++    if(x1<=x0||y1<=y0)return true;
++    // Fast exact aligned flat fill. Fractional boundaries and all rims use pixel-centre SDF.
++    float bw=q->border[0];
++    if(!rounded&&bw<=.01f&&floor(left*scale)==left*scale&&floor(top*scale)==top*scale&&floor(right*scale)==right*scale&&floor(bottom*scale)==bottom*scale){
++        CGColorSpaceRef cs=CGBitmapContextGetColorSpace(c);CGColorRef ink=ui_cpu_color(cs,q->fill);
++        if(!ink)return false;CGContextSetFillColorWithColor(c,ink);CGContextFillRect(c,CGRectMake(left,top,right-left,bottom-top));CGColorRelease(ink);
++        return true;
++    }
++    CGContextFlush(c);
++    uint8_t*data=CGBitmapContextGetData(c);float aa=.5f/(float)fmax(scale,1.);
++    for(int j=y0;j<y1;j++)for(int i=x0;i<x1;i++){
++        float pt_x=(i+.5f)/(float)scale,pt_y=(j+.5f)/(float)scale;
++        if(clipped&&(pt_x<clip[0]||pt_x>=clip[0]+clip[2]||pt_y<clip[1]||pt_y>=clip[1]+clip[3]))continue;
++        float dx=pt_x-x-w*.5f,dy=pt_y-y-h*.5f;
++        int ix=dx>0?(dy>0?2:1):(dy>0?3:0);
++        float d=ui_cpu_sdf(dx,dy,w*.5f,h*.5f,q->radii[ix],(q->flags&1)!=0);
++        float fill_cov=rounded?ui_cpu_sat(.5f-d/(2*aa)):((pt_x>=x&&pt_x<x+w&&pt_y>=y&&pt_y<y+h)?1.f:0.f);
++        float ring=(bw>.01f&&q->second_ink[3]>.001f)?ui_cpu_sat(fill_cov-ui_cpu_sat(.5f-(d+bw)/(2*aa))):0;
++        float ba=q->second_ink[3]*ring,src[4];for(int k=0;k<4;k++)src[k]=q->second_ink[k]*ring+q->fill[k]*fmaxf(fill_cov-ba,0);
++        float a=ui_cpu_sat(src[3]);uint8_t*p=data+j*stride+4*i;
++        for(int k=0;k<4;k++)p[k]=(uint8_t)lrintf(ui_cpu_sat(src[k]+(p[k]/255.f)*(1.f-a))*255.f);
++    }
++    return true;
++}
++static inline bool ui_cpu_draw_line(CGContextRef c,CTLineRef l,float x,float y){
++    CFArrayRef runs=CTLineGetGlyphRuns(l);CFIndex count=runs?CFArrayGetCount(runs):0;
++    CGContextSaveGState(c);CGContextTranslateCTM(c,x,y);CGContextScaleCTM(c,1,-1);
++    CGContextSetTextMatrix(c,CGAffineTransformIdentity);
++    for(CFIndex i=0;i<count;i++){
++        CTRunRef r=(CTRunRef)CFArrayGetValueAtIndex(runs,i);
++        CTFontRef f=(CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(r),kCTFontAttributeName);
++        if(!f||(CTFontGetSymbolicTraits(f)&kCTFontColorGlyphsTrait)){CGContextRestoreGState(c);return false;}
++        CFIndex n=CTRunGetGlyphCount(r);
++        CGGlyph glyph[256];CGPoint pos[256];
++        for(CFIndex j=0;j<n;j+=256){CFIndex len=MIN(n-j,256);CTRunGetGlyphs(r,CFRangeMake(j,len),glyph);CTRunGetPositions(r,CFRangeMake(j,len),pos);CTFontDrawGlyphs(f,glyph,pos,len,c);}
++    }
++    CGContextRestoreGState(c);return true;
++}
++static inline bool ui_cpu_text(UiCpuSurface*s,CGContextRef c,const TextRun*r,const uint8_t*text,const ClipRect*clips){
++    CTFontRef f=ui_ct_copy_font(&s->text,r->size_milli,r->face);if(!f)return false;
++    CGContextSaveGState(c);
++    if(r->align&UI_RUN_CLIP_INDEX)ui_cpu_index_clip(c,ui_cpu_run_clip(r),clips);else ui_cpu_set_clip(c,r->clip);
++    CGContextClipToRect(c,ui_cpu_rect(r->rect));
++    CGFloat v[4]={ui_cpu_linear(r->rgba[0]),ui_cpu_linear(r->rgba[1]),ui_cpu_linear(r->rgba[2]),r->rgba[3]/255.f};
++    CGColorRef ink=CGColorCreate(CGBitmapContextGetColorSpace(c),v);
++    if(!ink){CGContextRestoreGState(c);CFRelease(f);return false;}
++    CGContextSetFillColorWithColor(c,ink);CGColorRelease(ink);
++    bool ok=true,trim=(r->align&UI_RUN_TRIM_CAP)!=0;uint8_t al=r->align&3u;
++    if(ui_ct_needs_wrap(r,trim)){
++        CTFrameRef frame=ui_ct_copy_frame(f,r,text+r->byte_off,r->byte_len,NULL);
++        if(!frame)ok=false;
++        else{
++            CFArrayRef lines=CTFrameGetLines(frame);CFIndex n=lines?CFArrayGetCount(lines):0;
++            for(CFIndex i=0;ok&&i<n;i++){
++                CTLineRef l=(CTLineRef)CFArrayGetValueAtIndex(lines,i);CGPoint o;CTFrameGetLineOrigins(frame,CFRangeMake(i,1),&o);
++                float x=0,y=0;ui_ct_wrapped_origin(r,l,o,al,&x,&y);ok=ui_cpu_draw_line(c,l,x,y);
++            }CFRelease(frame);
++        }
++    }else{
++        CFStringRef str=CFStringCreateWithBytes(NULL,text+r->byte_off,r->byte_len,kCFStringEncodingUTF8,false);
++        const void*k[]={kCTFontAttributeName};const void*vals[]={f};
++        CFDictionaryRef attrs=str?CFDictionaryCreate(NULL,k,vals,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks):NULL;
++        CTLineRef l=attrs?ui_ct_line_from_string(str,attrs):NULL;
++        if(!l)ok=false;
++        else{
++            CTLineRef draw=l;double w=CTLineGetTypographicBounds(l,NULL,NULL,NULL);
++            if(ui_ct_needs_truncation(r,w,false)){
++                CFStringRef ell=ui_ct_ellipsis_string();CTLineRef cut=ell?ui_ct_copy_truncated(l,r->rect[2],ell,attrs):NULL;
++                if(ell)CFRelease(ell);if(cut){draw=cut;w=CTLineGetTypographicBounds(draw,NULL,NULL,NULL);}
++            }
++            float x=0,y=0;ui_ct_draw_origin(r,draw,draw==l,trim,al,w,CTFontGetAscent(f),CTFontGetDescent(f),CTFontGetCapHeight(f),&x,&y);
++            ok=ui_cpu_draw_line(c,draw,x,y);if(draw!=l)CFRelease(draw);CFRelease(l);
++        }
++        if(attrs)CFRelease(attrs);if(str)CFRelease(str);
++    }
++    CGContextRestoreGState(c);CFRelease(f);return ok;
++}
++static inline uint64_t ui_cpu_render(UiCpuSurface*s,uint32_t w,uint32_t h,double scale,
++ const QuadInst*q,uint64_t qn,const TextRun*r,uint64_t rn,const uint8_t*text,uint64_t tn,
++ const StrokeInst*st,uint64_t sn,const ClipRect*clips,uint64_t cn,uint64_t tris,uint64_t icons,uint64_t images){
++    if(!(scale>=1.0&&scale<=4.0)||w==0||h==0||w*scale>4096||h*scale>4096)return ui_cpu_reject(s,UI_CPU_HOST);
++    size_t pw=(size_t)llround(w*scale),ph=(size_t)llround(h*scale);
++    if(qn>8192||rn>4096||sn>8192||cn>16384||tn>1048576||(qn&&!q)||(rn&&!r)||(sn&&!st)||(cn&&!clips)||(tn&&!text))return ui_cpu_reject(s,UI_CPU_MALFORMED);
++    if(tris||icons||images)return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++    for(uint64_t i=0;i<qn;i++){
++        const QuadInst*a=&q[i];
++        if(a->kind||!ui_cpu_half_zero(a->shadow)||(a->flags&~(1u|64u|UI_FLAG_OVERLAY|UI_FLAG_CLIP_INDEX|UI_FLAG_DRAW_BAND_MASK|0xffff0000u))||a->border[1]!=0||a->border[2]!=0||a->border[3]!=0)return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++        if(!ui_cpu_rect_ok(a->rect)||!ui_cpu_ink_ok(a->fill)||!ui_cpu_ink_ok(a->second_ink)||!isfinite((float)a->border[0])||a->border[0]<0)return ui_cpu_reject(s,UI_CPU_MALFORMED);
++        for(int k=0;k<4;k++)if(!isfinite((float)a->radii[k])||a->radii[k]<0)return ui_cpu_reject(s,UI_CPU_MALFORMED);
++        if(a->flags&UI_FLAG_CLIP_INDEX){if(!ui_cpu_clip_ok(a->flags>>16,clips,cn)||(a->flags>>16)==UI_NO_CLIP)return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);}
++        else if((a->flags>>16)||!ui_cpu_rect_ok(a->clip))return ui_cpu_reject(s,UI_CPU_MALFORMED);
++    }
++    for(uint64_t i=0;i<rn;i++){
++        const TextRun*a=&r[i];
++        if(a->face>6||(a->align&3)==3||a->shift[0]!=0||a->shift[1]!=0||a->loose!=0||a->fade_y!=0||(a->align&0x30)==0x30)return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++        if(!a->size_milli||!ui_cpu_rect_ok(a->rect)||a->byte_off>tn||a->byte_len>tn-a->byte_off)return ui_cpu_reject(s,UI_CPU_MALFORMED);
++        if((a->align&UI_RUN_BANDED)&&!(a->align&UI_RUN_CLIP_INDEX))return ui_cpu_reject(s,UI_CPU_MALFORMED);
++        if(a->align&UI_RUN_CLIP_INDEX){if(!ui_cpu_clip_ok(ui_cpu_run_clip(a),clips,cn))return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);}
++        else if(!ui_cpu_rect_ok(a->clip))return ui_cpu_reject(s,UI_CPU_MALFORMED);
++    }
++    for(uint64_t i=0;i<sn;i++){
++        const StrokeInst*a=&st[i];
++        if(a->meta[3]!=0||a->meta[1]!=255||(a->meta[2]&~(1u|UI_STROKE_OVERLAY|UI_STROKE_BAND_MASK))||a->arc[0]!=0||a->arc[1]!=1||a->arc[2]!=0||a->arc[3]!=0)return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++        if(!ui_cpu_finite4(a->ctrl)||!ui_cpu_finite4(a->end_w)||a->end_w[2]<=0||!ui_cpu_ink_ok(a->ink))return ui_cpu_reject(s,UI_CPU_MALFORMED);
++        if(!ui_cpu_clip_ok(a->meta[0],clips,cn))return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++    }
++    CGColorSpaceRef space=CGColorSpaceCreateWithName(kCGColorSpaceLinearSRGB);
++    if(!space)return ui_cpu_reject(s,UI_CPU_ALLOC);
++    CGContextRef c=CGBitmapContextCreate(NULL,pw,ph,8,pw*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
++    if(!c){CGColorSpaceRelease(space);return ui_cpu_reject(s,UI_CPU_ALLOC);}
++    CGContextTranslateCTM(c,0,ph);CGContextScaleCTM(c,scale,-scale);
++    // Backdrop polarity is a GPU subpixel-AA hint; this path deliberately uses grayscale AA.
++    CGContextSetShouldSmoothFonts(c,false);
++    CGContextClearRect(c,CGRectMake(0,0,w,h));
++    for(unsigned layer=0;layer<2;layer++)for(unsigned band=0;band<=UI_MAX_DRAW_BAND;band++){
++        for(uint64_t i=0;i<qn;i++){const QuadInst*a=&q[i];if(!!(a->flags&UI_FLAG_OVERLAY)==layer&&ui_draw_band(a->flags)==band&&!ui_cpu_quad(c,a,clips,scale))goto refuse;}
++        for(uint64_t i=0;i<sn;i++){
++            const StrokeInst*a=&st[i];if(!!(a->meta[2]&UI_STROKE_OVERLAY)!=layer||ui_stroke_band(a)!=band)continue;
++            CGColorRef ink=ui_cpu_color(space,a->ink);if(!ink)goto refuse;
++            CGContextSaveGState(c);ui_cpu_index_clip(c,a->meta[0],clips);CGContextSetStrokeColorWithColor(c,ink);CGColorRelease(ink);
++            CGContextSetLineWidth(c,a->end_w[2]*2);CGContextSetLineCap(c,(a->meta[2]&1)?kCGLineCapRound:kCGLineCapButt);
++            CGContextMoveToPoint(c,a->ctrl[0],a->ctrl[1]);CGContextAddLineToPoint(c,a->end_w[0],a->end_w[1]);CGContextStrokePath(c);CGContextRestoreGState(c);
++        }
++        for(uint64_t i=0;i<rn;i++){const TextRun*a=&r[i];if(!!(a->align&128)==layer&&ui_run_band(a)==band&&a->byte_len&&!ui_cpu_text(s,c,a,text,clips))goto refuse;}
++    }
++    CGImageRef image=CGBitmapContextCreateImage(c);CGColorSpaceRelease(space);
++    if(!image){CGContextRelease(c);return ui_cpu_reject(s,UI_CPU_ALLOC);}
++    if(s->image)CGImageRelease(s->image);if(s->retained)CGContextRelease(s->retained);
++    s->image=image;s->retained=c;s->pixel_w=pw;s->pixel_h=ph;s->accepted++;s->last_result=UI_CPU_ACCEPTED;return UI_CPU_ACCEPTED;
++refuse:
++    CGColorSpaceRelease(space);CGContextRelease(c);return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
++}
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index 560ae6a..d5261df 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -39,6 +39,7 @@
+ #include <string.h>
+ #include <unistd.h>
+ #include "ui_abi.h"
++#include "native_cpu_raster.h"
+ #include "../ui_host_table.h"
+ #include "../ui_shell_core.h"
+ #include "../ui_ime.h"
+@@ -85,6 +86,7 @@ static OSType mac_next_hotkey_signature(void) {
+ } HotkeySlot;
+ 
+ typedef struct MacShell {
++    UiCpuSurface *cpu; // explicit diagnostic CPU-only window; never coexists with metal
+     bool               headless;
+     bool               custom_headless;
+     const char        *png_path;
+@@ -461,7 +463,11 @@ static bool inbox_push_core_locked(MacShell *s, HostEvent ev) {
+     return true;
+ }
+ 
++static bool cpu_preview_event_ok(const MacShell *s,uint32_t kind) {
++    return !s->cpu || kind==1u || kind==2u || kind==UI_INBOX_EV_QUIT || kind==UI_EV_BLUR || kind==UI_EV_FOCUS;
++}
+ static bool inbox_push_locked(MacShell *s, HostEvent ev) {
++    if(!cpu_preview_event_ok(s,ev.kind))return false;
+     if (ev.kind == UI_INBOX_EV_QUIT) {
+         if (!s->quit_pending && inbox_push_core_locked(s, ev)) return true;
+         ui_inbox_latch_quit(&s->quit_pending, &s->quit_pending_mods, &s->quit_pending_ns, ev.mods, ev.t_ns);
+@@ -661,7 +667,7 @@ static void inbox_push_quit(MacShell *s) {
+ 
+ static bool dispatch_live_modal_event(MacShell **sp, HostEvent ev) {
+     MacShell *s = sp ? *sp : NULL;
+-    if (!s) return false;
++    if (!s || !cpu_preview_event_ok(s, ev.kind)) return false;
+     if (tl_live_poll.active && tl_live_poll.fn && !tl_live_poll.in_callback &&
+         (s->in_live_resize || tl_live_poll.in_appkit_send)) {
+         uint64_t target_handle = s->handle;
+@@ -722,7 +728,15 @@ static void sync_metal_view_layer(const MacShell *s, NSView *view) {
+ }
+ 
+ static void sync_metal_scale(MacShell *s) {
+-    if (!s || !s->metal) return;
++    if (!s) return;
++    if (s->cpu) {
++        double scale=s->scale*(s->ui_scale>0?s->ui_scale:1);
++        if(s->cpu->image&&(s->cpu->pixel_w!=(size_t)llround(s->w_pt*scale)||s->cpu->pixel_h!=(size_t)llround(s->h_pt*scale))){
++            ui_cpu_retire(s->cpu);s->metal_view.layer.contents=nil;[s->metal_view setNeedsDisplay:YES];
++        }
++        return;
++    }
++    if (!s->metal) return;
+     float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
+     float eff_scale = s->scale * ui_sc;
+     ui_metal_resize(s->metal, s->w_pt, s->h_pt, eff_scale);
+@@ -1358,15 +1372,26 @@ @interface UiMetalView : NSView <NSTextInputClient> {
+     NSTrackingArea *_trackingArea;
+ }
+ @property (nonatomic, assign) uint64_t shellHandle;
++@property (nonatomic, assign) BOOL cpuRaster;
+ @end
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
+ @implementation UiMetalView
+-- (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
++- (CALayer *)makeBackingLayer { return self.cpuRaster ? [CALayer layer] : [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+-- (BOOL)acceptsFirstResponder { return YES; }
++- (BOOL)acceptsFirstResponder { return !self.cpuRaster; }
++- (void)updateLayer {
++    if(!self.cpuRaster){[super updateLayer];return;}
++    BORROW_SHELL(s,self.shellHandle);
++    if(!s||!s->cpu)return;
++    [CATransaction begin];[CATransaction setDisableActions:YES];
++    self.layer.contents=s->cpu->image?(__bridge id)s->cpu->image:nil;
++    self.layer.contentsScale=s->scale;
++    [CATransaction commit];
++    if(s->cpu->image)s->cpu->painted++;
++}
+ - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+ #ifdef UI_METAL_TEST
+ - (void)interpretKeyEvents:(NSArray<NSEvent *> *)eventArray {
+@@ -1491,7 +1516,7 @@ - (void)viewDidEndLiveResize {
+ - (void)viewDidChangeBackingProperties {
+     [super viewDidChangeBackingProperties];
+     BORROW_SHELL(s, self.shellHandle);
+-    if (!s || !s->metal) return;
++    if (!s || (!s->metal&&!s->cpu)) return;
+     // Dragging the window between a 1x and a 2x display keeps its point size but doubles its
+     // pixel count: hand the renderer the new backing scale so its rasters and glyph atlas match
+     // the screen the window is on now.
+@@ -1524,7 +1549,7 @@ - (void)viewDidChangeBackingProperties {
+ - (void)setFrameSize:(NSSize)newSize {
+     [super setFrameSize:newSize];
+     BORROW_SHELL(s, self.shellHandle);
+-    if (!s || !s->metal || newSize.width < 10 || newSize.height < 10) return;
++    if (!s || (!s->metal&&!s->cpu) || newSize.width < 10 || newSize.height < 10) return;
+     float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
+     if (s->window) {
+         float bs = (float)s->window.backingScaleFactor;
+@@ -2343,12 +2368,21 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         }
+     }
+ 
++    const char *cpu_mode=getenv("BLOOD_UI_MAC_CPU_RASTER");
++    if(cpu_mode&&strcmp(cpu_mode,"1")==0){
++        if(s->headless||base_kind!=UI_WINDOW_STANDARD||s->tabbed||![NSThread isMainThread]||!(s->cpu=calloc(1,sizeof *s->cpu))){
++            pthread_cond_destroy(&s->cv);pthread_mutex_destroy(&s->a11y_mu);pthread_mutex_destroy(&s->mu);free(s);return 0;
++        }
++        s->cpu->generation=1;
++        s->no_key=true; // leave window chrome usable; reject content actions at the inbox/live/AX boundary.
++    }
++
+     uint64_t handle = alloc_shell_slot(s);
+     if (handle == 0) {
+         pthread_cond_destroy(&s->cv);
+         pthread_mutex_destroy(&s->a11y_mu);
+         pthread_mutex_destroy(&s->mu);
+-        free(s);
++        ui_cpu_destroy(s->cpu);free(s);
+         return 0;
+     }
+ 
+@@ -2484,6 +2518,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
+         UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
+         mv.shellHandle = handle;
++        mv.cpuRaster = s->cpu!=NULL;
+         mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+         mv.wantsLayer = YES;
+@@ -2496,8 +2531,8 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         s->metal_view = mv;
+         s->scale = (float)win.backingScaleFactor;
+         if (s->scale < 1.0f) s->scale = 2.0f;
+-        s->metal = ui_metal_create((__bridge void *)mv.layer, s->w_pt, s->h_pt, s->scale, false);
+-        if (!s->metal) {
++        if(!s->cpu)s->metal = ui_metal_create((__bridge void *)mv.layer, s->w_pt, s->h_pt, s->scale, false);
++        if (!s->metal&&!s->cpu) {
+             // No GPU pipeline means no frame can ever be drawn: put the window back and answer
+             // failure, rather than hand the host a shell whose every present returns 0.
+             detach_appkit(s);
+@@ -2509,13 +2544,15 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+             return 0;
+         }
+ 
+-        s->metal_trace = ui_metal_trace_enabled(s->metal);
+-        ui_metal_receipt_set_host_handle(s->metal, handle);
+         s->a11y = ui_mac_a11y_create((__bridge void *)mv, on_a11y_action, s);
+-        ui_metal_set_icon_ready_cb(s->metal, on_icon_ready, s);
+-        ui_metal_set_shader_ready_cb(s->metal, on_shader_ready, s);
++        if(s->metal){
++            s->metal_trace = ui_metal_trace_enabled(s->metal);
++            ui_metal_receipt_set_host_handle(s->metal, handle);
++            ui_metal_set_icon_ready_cb(s->metal, on_icon_ready, s);
++            ui_metal_set_shader_ready_cb(s->metal, on_shader_ready, s);
++        }
+ 
+-        if (@available(macOS 14.0, *)) {
++        if (!s->cpu) if (@available(macOS 14.0, *)) {
+             if ([win respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
+                 CADisplayLink *dl = [win displayLinkWithTarget:del selector:@selector(onDisplayLink:)];
+                 if (dl) {
+@@ -2538,6 +2575,10 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
+     BORROW_SHELL(s, host);
+     if (!s) return 0;
++    if(s->cpu){
++        s->cpu->show_requested=visible!=0;
++        if(visible&&!s->cpu->image)return 0; // do not reveal an empty or refused first frame
++    }
+     bool wake = false;
+     if (visible) {
+         pthread_mutex_lock(&s->mu);
+@@ -3470,6 +3511,28 @@ uint64_t blood_ui_present_frame(
+     uint64_t sidebar_w_milli
+ ) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu){
++        if(![NSThread isMainThread]||!s->window||!s->metal_view||sidebar_w_milli||
++           (flags&UI_PRESENT_OFFSCREEN)||(flags&1u)||shell_has_sibling_above_metal(s)){
++            ui_cpu_reject(s->cpu,UI_CPU_HOST);return 0;
++        }
++        uint64_t begin=shell_now_ns(s);
++        uint64_t status=ui_cpu_render(s->cpu,s->w_pt,s->h_pt,s->scale*s->ui_scale,quads,quad_count,
++           runs,run_count,text_bytes,text_len,strokes,stroke_count,clips,clip_count,tri_count,icon_count,image_count);
++        if(status!=UI_CPU_ACCEPTED)return 0;
++        // Install accepted bitmap into the existing native layer. This is not a display receipt;
++        // AppKit may later call updateLayer independently.
++        [CATransaction begin];[CATransaction setDisableActions:YES];
++        s->metal_view.layer.contents=(__bridge id)s->cpu->image;
++        s->metal_view.layer.contentsScale=s->scale;
++        [CATransaction commit];s->cpu->installed++;
++        if(s->cpu->show_requested&&!s->window.isVisible)(void)blood_ui_set_visible(host,1);
++        [s->metal_view setNeedsDisplay:YES];
++        [s->metal_view displayIfNeeded];
++        [s->window displayIfNeeded];
++        uint64_t end=shell_now_ns(s);
++        return end>begin?MAX((end-begin)/1000u,1u):1u;
++    }
+     if (!s || !s->metal) return 0;
+ 
+     bool any_active = (flags & 1uLL) != 0;
+@@ -3597,6 +3660,22 @@ uint64_t blood_ui_present_frame(
+     return mus;
+ }
+ 
++// Read-only status. A paint callback and accepted bitmap are not a displayed receipt.
++// out: accepted, refused, paint_callbacks, geometry_generation, last_result, pixel_w, pixel_h, no_metal, installed
++uint64_t blood_mac_cpu_raster_status(uint64_t host,uint64_t*out,uint64_t cap){
++    BORROW_SHELL(s,host);
++    if(!s||!s->cpu||!out||cap<9||![NSThread isMainThread])return 0;
++    UiCpuSurface*c=s->cpu;
++    uint64_t v[9]={c->accepted,c->refused,c->painted,c->generation,c->last_result,c->pixel_w,c->pixel_h,s->metal==NULL,c->installed};
++    memcpy(out,v,sizeof v);return 9;
++}
++uint64_t blood_mac_cpu_raster_pixel(uint64_t host,uint64_t x,uint64_t y){
++    BORROW_SHELL(s,host);
++    if(!s||!s->cpu||!s->cpu->retained||![NSThread isMainThread]||x>=s->cpu->pixel_w||y>=s->cpu->pixel_h)return 0;
++    const uint8_t*p=(const uint8_t*)CGBitmapContextGetData(s->cpu->retained)+y*CGBitmapContextGetBytesPerRow(s->cpu->retained)+4*x;
++    return ((uint64_t)p[0]<<24)|((uint64_t)p[1]<<16)|((uint64_t)p[2]<<8)|p[3];
++}
++
+ uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->headless || !s->window || s->is_panel) return 0;
+@@ -3622,6 +3701,7 @@ uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) {
+ 
+ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s || id > UINT32_MAX || key_code > UINT32_MAX) return 0;
+     (void)unregister_hotkey_shell(s, (uint32_t)id);
+     int free_i = -1;
+@@ -3675,6 +3755,7 @@ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
+ 
+ uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s || !knobs || count < 1) return 0;
+     s->glass = knobs[0];
+     if (s->headless) return 1;
+@@ -3714,6 +3795,7 @@ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len
+                                 uint64_t face, const uint64_t *bytes, uint64_t count,
+                                 float *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu){@autoreleasepool{return ui_ct_field_offsets(&s->cpu->text,text,len,size,face,bytes,count,out,cap);}}
+     if (!s || !s->metal) return 0;
+     @autoreleasepool {
+         return ui_metal_field_offsets(s->metal, text, len, size, face, bytes, count, out, cap);
+@@ -3735,6 +3817,7 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+ 
+ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s || !s->window || (len > 0uLL && !text)) return 0;
+     @autoreleasepool {
+         NSPasteboard *pb = NSPasteboard.generalPasteboard;
+@@ -3757,6 +3840,7 @@ float blood_ui_measure_text(
+     const uint8_t *family, uint64_t family_len
+ ) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu){@autoreleasepool{return weight>UINT32_MAX?0:ui_ct_measure_text(&s->cpu->text,text,text_len,size_pt,(uint32_t)weight,family,family_len);}}
+     if (!s || !s->metal || weight > UINT32_MAX) return 0.0f;
+     float w = 0.0f;
+     if (!family_len && ui_metal_measure_text_cached(s->metal, text, text_len, size_pt, (uint32_t)weight, &w)) return w;
+@@ -3768,6 +3852,7 @@ float blood_ui_measure_text(
+ 
+ uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out, uint64_t out_cap) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return out&&out_cap>=4&&face<=UINT32_MAX&&ui_ct_font_metrics(&s->cpu->text,size_pt,(uint32_t)face,out)?4:0;
+     if (!s || !s->metal || !out || out_cap < 4u || face > UINT32_MAX) return 0;
+     float m[4] = { 0 };
+     if (!ui_metal_font_metrics(s->metal, size_pt, (uint32_t)face, m)) return 0;
+@@ -4402,6 +4487,7 @@ uint64_t blood_ui_a11y_update(
+     uint64_t focus_id, uint64_t focus_changed
+ ) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s) return 0u;
+     pthread_mutex_lock(&s->a11y_mu);
+     UiMacA11y *a = s->a11y;
+@@ -4418,6 +4504,7 @@ uint64_t blood_ui_a11y_update(
+ 
+ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s || !text || text_len == 0u) return 0u;
+     pthread_mutex_lock(&s->a11y_mu);
+     UiMacA11y *a = s->a11y;
+@@ -4962,6 +5049,7 @@ static void finish_close_shell(MacShell *s) {
+     s->a11y = NULL;
+     pthread_mutex_unlock(&s->a11y_mu);
+     ui_metal_destroy(s->metal);
++    ui_cpu_destroy(s->cpu);s->cpu=NULL;
+     s->metal = NULL;
+     free(s->overlay_hits_heap);
+     s->overlay_hits_heap = NULL;
+@@ -6554,5 +6642,9 @@ bool ui_shell_test_modal_present_no_glyph_budget(void) {
+ }
+ #endif
+ 
+-uint64_t blood_ui_capabilities(void) { return UI_CAP_MAC_ALL; }
++uint64_t blood_ui_capabilities(void) {
++    const char*mode=getenv("BLOOD_UI_MAC_CPU_RASTER");
++    if(mode&&strcmp(mode,"1")==0)return UI_CAP_UI_SCALE|UI_CAP_SCREEN_SHARE_PRIV|UI_CAP_DOCK_ICON|UI_CAP_HIDE_TO_APP;
++    return UI_CAP_MAC_ALL;
++}
+ uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index a5ff737..94dda4f 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -223,3 +223,7 @@ void     ui_metal_destroy(UiMetal *m);
+ #ifdef __cplusplus
+ }
+ #endif
++
++// Optional diagnostic CPU backing, no presentation authority. Values are process-local.
++uint64_t blood_mac_cpu_raster_status(uint64_t host,uint64_t*out,uint64_t cap);
++uint64_t blood_mac_cpu_raster_pixel(uint64_t host,uint64_t x,uint64_t y);

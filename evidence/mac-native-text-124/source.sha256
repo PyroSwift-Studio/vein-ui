@@ -1,0 +1,6 @@
+72debe8ea7d6117f71cdf5ee4e99c47c18b63bfe17cd9c0b6641a7ed106a6c8d  fixtures/mac-native-text/probe.m
+9978f29cd592f09923f1da540d7010e2b533ca1d076c5cd2f40cdb255670f596  patches/blood-v0.0.22-native-text.patch
+63ac6fbdccf558e34805767ebb801ace595b725648c6d5264aa518013fc9e2c0  patches/blood-v0.0.22-native-text.before.sha256
+db2baaaad6895c9e8396cc660d24b13b89062eedaf728a9f7e6b5ebd25f7a43b  patches/blood-v0.0.22-native-text.after.sha256
+6db1dcb7b7f2094ca359e5982f26caae802357f76ee936e7b59e785684d1ed1e  scripts/stage-mac-native-text.sh
+a701ce847f9d5af6beb3ac18ed8efa64be4a4e5b18e00ad9486e3ce01406d04b  scripts/mac-native-text.sh

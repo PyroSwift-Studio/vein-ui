@@ -1,0 +1,297 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 4c0c9e8..cc8e5ee 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -35,6 +35,7 @@
+ #include "ui_abi.h"
+ #include "native_text.h"
+ #include "native_text_offsets.h"
++#include "native_text_layout.h"
+ #include "../ui_clips.h"
+ 
+ // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
+@@ -2542,20 +2543,6 @@ static bool cp_glyph_lookup(
+     return true;
+ }
+ 
+-static inline void single_line_origin(
+-    const TextRun *tr, bool trim_cap, uint8_t al, double tw,
+-    float asc, float desc, float cap, float *out_ox, float *out_by
+-) {
+-    float ox = tr->rect[0];
+-    if (al == 1u && tw < (double)tr->rect[2]) ox += (float)(((double)tr->rect[2] - tw) * 0.5);
+-    else if (al == 2u && tw < (double)tr->rect[2]) ox += (float)((double)tr->rect[2] - tw);
+-    float by = (trim_cap && cap > 0.0f)
+-        ? (tr->rect[1] + (tr->rect[3] + cap) * 0.5f)
+-        : (tr->rect[1] + (tr->rect[3] + asc - desc) * 0.5f);
+-    *out_ox = ox;
+-    *out_by = by;
+-}
+-
+ // Returns true when handled (check *out_ok for glyph-buffer OOM), false to fall back to CTLine.
+ static bool try_emit_fast_single_line(
+     UiMetal *m,
+@@ -2596,7 +2583,7 @@ static bool try_emit_fast_single_line(
+         CTFontRef rf = NULL;
+         if (!cp_glyph_lookup(m, font, font_id, has_color, tr->face >= FACE_USER, cp, &entry, &rf)) return false;
+         double tw = (double)entry.advance;
+-        if (!self_clipped_scroll && tw > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
++        if (ui_ct_needs_truncation(tr, tw, self_clipped_scroll)) return false;
+         float ox = 0.0f, by = 0.0f;
+         single_line_origin(tr, trim_cap, al, tw, asc, desc, cap, &ox, &by);
+         *out_ok = emit_glyph_inst(m, rf, entry.res_font_id, entry.single_bin != 0u, false, entry.glyph,
+@@ -2625,7 +2612,7 @@ static bool try_emit_fast_single_line(
+             pen += (double)entry.advance;
+             single_bin = entry.single_bin != 0u;
+         }
+-        if (!self_clipped_scroll && pen > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f) return false;
++        if (ui_ct_needs_truncation(tr, pen, self_clipped_scroll)) return false;
+         float ox = 0.0f, by = 0.0f;
+         single_line_origin(tr, trim_cap, al, pen, asc, desc, cap, &ox, &by);
+         float gy_px = by * sc;
+@@ -2740,13 +2727,11 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, const TextRun *run,
+         : CFStringCreateWithBytesNoCopy(NULL, text, len, kCFStringEncodingUTF8, false, kCFAllocatorNull);
+     if (!str) return NULL;
+     CFDictionaryRef attrs = font_attrs_for_ctfont(m, font);
+-    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+-    CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
++    CTLineRef line = ui_ct_line_from_string(str, attrs);
+     if (line && __builtin_expect(m->trace.enabled, 0)) m->trace.cur.line_builds++;
+ #ifdef UI_METAL_TEST
+     if (line) m->label_builds++;
+ #endif
+-    if (astr) CFRelease(astr);
+     CFRelease(str);
+     if (!line) return NULL;
+     *width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+@@ -2776,13 +2761,9 @@ static CTLineRef copy_truncated(UiMetal *m, Label *slot, CTLineRef line, CTFontR
+         *width = slot->trunc_width;
+         return (CTLineRef)CFRetain(slot->trunc);
+     }
+-    CFStringRef ell_s = CFStringCreateWithCString(NULL, "\xE2\x80\xA6", kCFStringEncodingUTF8);
++    CFStringRef ell_s = ui_ct_ellipsis_string();
+     CFDictionaryRef ea = ell_s ? font_attrs_for_ctfont(m, font) : NULL;
+-    CFAttributedStringRef eas = ea ? CFAttributedStringCreate(NULL, ell_s, ea) : NULL;
+-    CTLineRef tok = eas ? CTLineCreateWithAttributedString(eas) : NULL;
+-    CTLineRef trunc = tok ? CTLineCreateTruncatedLine(line, max_w, kCTLineTruncationEnd, tok) : NULL;
+-    if (tok) CFRelease(tok);
+-    if (eas) CFRelease(eas);
++    CTLineRef trunc = ui_ct_copy_truncated(line, max_w, ell_s, ea);
+     if (ell_s) CFRelease(ell_s);
+     if (!trunc) return NULL;
+     if (__builtin_expect(m->trace.enabled, 0)) m->trace.cur.line_builds++;
+@@ -3057,10 +3038,9 @@ static bool shape_runs_to_glyphs(
+         if (__builtin_expect(m->trace.enabled, 0)) {
+             if (want_overlay) m->trace.cur.ov_runs++; else m->trace.cur.base_runs++;
+         }
+-        float size_pt = (float)tr->size_milli / 16.0f;
+         bool ok = true;
+         bool trim_cap = (tr->align & UI_RUN_TRIM_CAP) != 0u;
+-        if (!trim_cap && tr->rect[3] > size_pt * 2.2f) {
++        if (ui_ct_needs_wrap(tr, trim_cap)) {
+             const uint8_t *run_text = text_bytes + tr->byte_off;
+             uint32_t run_len = tr->byte_len;
+             double w_milli_d = round((double)tr->rect[2] * 1000.0);
+@@ -3069,48 +3049,16 @@ static bool shape_runs_to_glyphs(
+             uint64_t height_milli = h_milli_d > 1e13 ? 10000000000000ull : (uint64_t)h_milli_d;
+             CTFrameRef frame = txb_frame_cache_lookup(m, run_text, run_len, tr->size_milli, tr->face, width_milli, height_milli);
+             if (!frame) {
+-                // The caller lends its text only until present returns. A cached CTFrame
+-                // keeps its attributed string, so it needs an owning copy even on ASCII input.
+-                CFStringRef str = CFStringCreateWithBytes(NULL, run_text, run_len,
+-                                                          kCFStringEncodingUTF8, false);
+-                if (!str) continue;
+-                // Match Blood layout's line box: ascent + descent + leading (1.0x metric
+-                // height) with no paragraph spacing. CoreText's natural line height rounds up,
+-                // which would drop trailing lines from an N-line box.
+-                CGFloat line_h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font);
+-                if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 16.0;
+-                CGFloat line_mult = 1.0;
+-                CGFloat para_space = 0.0;
+-                CTParagraphStyleSetting psettings[4] = {
+-                    { kCTParagraphStyleSpecifierLineHeightMultiple, sizeof(CGFloat), &line_mult },
+-                    { kCTParagraphStyleSpecifierParagraphSpacing, sizeof(CGFloat), &para_space },
+-                    { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &line_h },
+-                    { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
+-                };
+-                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
+-                const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
+-                const void *mvals[2] = { font, pstyle };
+-                CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-                CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+-                if (attrs) CFRelease(attrs);
+-                if (pstyle) CFRelease(pstyle);
+-                CFRelease(str);
+-                if (!astr) continue;
+-                CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(astr);
++                bool framesetter_built = false;
++                frame = ui_ct_copy_frame(font, tr, run_text, run_len, &framesetter_built);
+ #ifdef UI_METAL_TEST
+-                if (fs) m->txb_frame_builds++;
++                if (framesetter_built) m->txb_frame_builds++;
+ #endif
+-                CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
+-                if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3]));
+-                frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
+                 if (frame && __builtin_expect(m->trace.enabled, 0)) {
+                     m->trace.cur.line_builds++;
+                     m->trace.cur.frame_builds++;
+                 }
+                 if (frame) txb_frame_cache_store(m, run_text, run_len, tr->size_milli, tr->face, width_milli, height_milli, frame);
+-                if (path) CGPathRelease(path);
+-                if (fs) CFRelease(fs);
+-                CFRelease(astr);
+             }
+             if (frame) {
+                 CFArrayRef lines = CTFrameGetLines(frame);
+@@ -3124,11 +3072,8 @@ static bool shape_runs_to_glyphs(
+                     CTFrameGetLineOrigins(frame, CFRangeMake(first, chunk), origins);
+                     for (CFIndex li = 0; li < chunk; li++) {
+                         CTLineRef ln = (CTLineRef)CFArrayGetValueAtIndex(lines, first + li);
+-                        float bx = tr->rect[0] + (float)origins[li].x;
+-                        if (al == 1u || al == 2u) {
+-                            bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
+-                        }
+-                        float by = tr->rect[1] + tr->rect[3] - (float)origins[li].y;
++                        float bx = 0.0f, by = 0.0f;
++                        ui_ct_wrapped_origin(tr, ln, origins[li], al, &bx, &by);
+                         ok = emit_ct_line_glyphs(m, ln, tr->size_milli, tr->face, bx, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
+                         if (!ok) break;
+                     }
+@@ -3145,20 +3090,14 @@ static bool shape_runs_to_glyphs(
+             CTLineRef line = copy_label(m, font, tr, text_bytes + tr->byte_off, &tw, &slot);
+             if (line) {
+                 CTLineRef draw_line = line;
+-                if (!self_clipped_scroll && tw > tr->rect[2] + 1.0 && tr->rect[2] > 20.0) {
++                if (ui_ct_needs_truncation(tr, tw, self_clipped_scroll)) {
+                     double cut_w = tw;
+                     CTLineRef trunc = copy_truncated(m, slot, line, font, tr->rect[2], &cut_w);
+                     if (trunc) { draw_line = trunc; tw = cut_w; }
+                 }
+                 uint8_t al = tr->align & 0x03u;
+                 float ox = 0.0f, by = 0.0f;
+-                single_line_origin(tr, trim_cap, al, tw, cur_asc, cur_desc, cur_cap, &ox, &by);
+-                if (al == 1u && tw < tr->rect[2] && trim_cap && draw_line == line && tr->byte_len <= 16u) {
+-                    CGRect gb = CTLineGetBoundsWithOptions(draw_line, kCTLineBoundsUseGlyphPathBounds);
+-                    if (gb.size.width > 0.0 && gb.size.width < tr->rect[2]) {
+-                        ox = tr->rect[0] + (float)((tr->rect[2] - gb.size.width) * 0.5 - gb.origin.x);
+-                    }
+-                }
++                ui_ct_draw_origin(tr, draw_line, draw_line == line, trim_cap, al, tw, cur_asc, cur_desc, cur_cap, &ox, &by);
+                 ok = emit_ct_line_glyphs(m, draw_line, tr->size_milli, tr->face, ox, by, shift_px, loose, col, clip_ix, out_glyphs, out_glyph_count);
+                 if (draw_line != line) CFRelease(draw_line);
+                 CFRelease(line);
+diff --git a/pkg/ui/mac/native_text_layout.h b/pkg/ui/mac/native_text_layout.h
+new file mode 100644
+index 0000000..340f5f1
+--- /dev/null
++++ b/pkg/ui/mac/native_text_layout.h
+@@ -0,0 +1,108 @@
++// Shared CoreText native line/frame construction and logical-point baseline placement.
++// GPU-specific caches, glyph atlases, motion and clip coverage stay in the renderer.
++#pragma once
++#include "native_text.h"
++#include "ui_types.h"
++#include <CoreGraphics/CoreGraphics.h>
++
++static inline void single_line_origin(
++    const TextRun *tr, bool trim_cap, uint8_t al, double tw,
++    float asc, float desc, float cap, float *out_ox, float *out_by
++) {
++    float ox = tr->rect[0];
++    if (al == 1u && tw < (double)tr->rect[2]) ox += (float)(((double)tr->rect[2] - tw) * 0.5);
++    else if (al == 2u && tw < (double)tr->rect[2]) ox += (float)((double)tr->rect[2] - tw);
++    float by = (trim_cap && cap > 0.0f)
++        ? (tr->rect[1] + (tr->rect[3] + cap) * 0.5f)
++        : (tr->rect[1] + (tr->rect[3] + asc - desc) * 0.5f);
++    *out_ox = ox;
++    *out_by = by;
++}
++
++static inline bool ui_ct_needs_wrap(const TextRun *tr, bool trim_cap) {
++    float size_pt = (float)tr->size_milli / 16.0f;
++    return !trim_cap && tr->rect[3] > size_pt * 2.2f;
++}
++static inline bool ui_ct_needs_truncation(const TextRun *tr, double width, bool self_clipped_scroll) {
++    return !self_clipped_scroll && width > (double)tr->rect[2] + 1.0 && tr->rect[2] > 20.0f;
++}
++static inline CTLineRef ui_ct_line_from_string(CFStringRef str, CFDictionaryRef attrs) {
++    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
++    CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
++    if (astr) CFRelease(astr);
++    return line;
++}
++static inline CFStringRef ui_ct_ellipsis_string(void) {
++    return CFStringCreateWithCString(NULL, "\xE2\x80\xA6", kCFStringEncodingUTF8);
++}
++static inline CTLineRef ui_ct_copy_truncated(CTLineRef line, float max_w, CFStringRef ell_s, CFDictionaryRef attrs) {
++    CTLineRef tok = ui_ct_line_from_string(ell_s, attrs);
++    CTLineRef trunc = tok ? CTLineCreateTruncatedLine(line, max_w, kCTLineTruncationEnd, tok) : NULL;
++    if (tok) CFRelease(tok);
++    return trunc;
++}
++
++static inline CTFrameRef ui_ct_copy_frame(CTFontRef font, const TextRun *tr, const uint8_t *run_text,
++                                        uint32_t run_len, bool *framesetter_built) {
++    if (framesetter_built) *framesetter_built = false;
++    // The caller lends its text only until present returns. A cached CTFrame
++    // keeps its attributed string, so it needs an owning copy even on ASCII input.
++    CFStringRef str = CFStringCreateWithBytes(NULL, run_text, run_len,
++                                              kCFStringEncodingUTF8, false);
++    if (!str) return NULL;
++    // Match Blood layout's line box: ascent + descent + leading (1.0x metric
++    // height) with no paragraph spacing. CoreText's natural line height rounds up,
++    // which would drop trailing lines from an N-line box.
++    CGFloat line_h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font);
++    if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 16.0;
++    CGFloat line_mult = 1.0;
++    CGFloat para_space = 0.0;
++    CTParagraphStyleSetting psettings[4] = {
++        { kCTParagraphStyleSpecifierLineHeightMultiple, sizeof(CGFloat), &line_mult },
++        { kCTParagraphStyleSpecifierParagraphSpacing, sizeof(CGFloat), &para_space },
++        { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &line_h },
++        { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
++    };
++    CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
++    const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
++    const void *mvals[2] = { font, pstyle };
++    CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
++    if (attrs) CFRelease(attrs);
++    if (pstyle) CFRelease(pstyle);
++    CFRelease(str);
++    if (!astr) return NULL;
++    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString(astr);
++    if (fs && framesetter_built) *framesetter_built = true;
++    CGMutablePathRef path = fs ? CGPathCreateMutable() : NULL;
++    if (path) CGPathAddRect(path, NULL, CGRectMake(0, 0, tr->rect[2], tr->rect[3]));
++    CTFrameRef frame = (fs && path) ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
++    if (path) CGPathRelease(path);
++    if (fs) CFRelease(fs);
++    CFRelease(astr);
++    return frame;
++}
++static inline void ui_ct_wrapped_origin(const TextRun *tr, CTLineRef ln, CGPoint origin, uint8_t al,
++                                       float *out_bx, float *out_by) {
++    float bx = tr->rect[0] + (float)origin.x;
++    if (al == 1u || al == 2u) {
++        bx += (float)CTLineGetPenOffsetForFlush(ln, al == 1u ? 0.5 : 1.0, (double)tr->rect[2]);
++    }
++    float by = tr->rect[1] + tr->rect[3] - (float)origin.y;
++    *out_bx = bx;
++    *out_by = by;
++}
++static inline void ui_ct_draw_origin(const TextRun *tr, CTLineRef draw_line, bool is_full_line,
++                                     bool trim_cap, uint8_t al, double tw, float asc, float desc,
++                                     float cap, float *out_ox, float *out_by) {
++    float ox = 0.0f, by = 0.0f;
++    single_line_origin(tr, trim_cap, al, tw, asc, desc, cap, &ox, &by);
++    if (al == 1u && tw < tr->rect[2] && trim_cap && is_full_line && tr->byte_len <= 16u) {
++        CGRect gb = CTLineGetBoundsWithOptions(draw_line, kCTLineBoundsUseGlyphPathBounds);
++        if (gb.size.width > 0.0 && gb.size.width < tr->rect[2]) {
++            ox = tr->rect[0] + (float)((tr->rect[2] - gb.size.width) * 0.5 - gb.origin.x);
++        }
++    }
++    *out_ox = ox;
++    *out_by = by;
++}

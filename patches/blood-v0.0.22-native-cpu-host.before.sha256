@@ -1,0 +1,5 @@
+9d4630004dde7f6465180829ecf401d87896f16b832db57717413cdd2c793705  pkg/ui/mac/shell_mac.m
+700be5e18e9366798000f445df4a2e3236e3081625023c52c1b7bd76b107cf74  pkg/ui/mac/ui_abi.h
+4151dd93e78fcfbf05472ef56ebc9213bd8bbc5afd464f80f0999e97c409da9f  pkg/ui/mac/native_text_layout.h
+116e5fdb42600977d03f3967adf22a4eca593cfc5da9f1ec2261b8f16dc4050b  pkg/ui/mac/native_text.h
+ef9e4ebc3d4b24fa70f307b88614909ee7a906ff0b07e6711651df86702a0c2d  pkg/ui/mac/native_text_offsets.h

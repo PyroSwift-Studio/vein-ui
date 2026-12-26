@@ -1,0 +1,6 @@
+75d58cdb708f6e21876bc6d455571c3f53698a92c9e25b33176cebc045c37f1a  fixtures/mac-native-text/probe.m
+c31ef88c575edc2f80b7c332425a557cd23de4fdbae3aabbaa30cd4c7f2b2c6e  patches/blood-v0.0.22-native-offsets.patch
+db2baaaad6895c9e8396cc660d24b13b89062eedaf728a9f7e6b5ebd25f7a43b  patches/blood-v0.0.22-native-offsets.before.sha256
+fc1b9d273ec8798ca6cf6d29d00cd4001b07e77ba70e8767e05d505bb0af9bca  patches/blood-v0.0.22-native-offsets.after.sha256
+a2e74f9b039296c2523eaf383d97d04c21f7eb4eb693004db5b385d3d0b6df97  scripts/mac-native-text.sh
+ee6ae11410a0f28d76eabfeecbdfd605d2f1820bfa5c011a615841cb7dd97dbc  scripts/stage-mac-native-offsets.sh

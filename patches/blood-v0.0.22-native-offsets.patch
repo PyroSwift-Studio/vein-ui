@@ -1,0 +1,706 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 26903dd..4c0c9e8 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -34,6 +34,7 @@
+ #include <dispatch/dispatch.h>
+ #include "ui_abi.h"
+ #include "native_text.h"
++#include "native_text_offsets.h"
+ #include "../ui_clips.h"
+ 
+ // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
+@@ -1080,343 +1081,10 @@ static void txb_frame_cache_store(UiMetal *m, const uint8_t *text, uint32_t len,
+     os_unfair_lock_unlock(&m->txb_frame_mu);
+ }
+ 
+-typedef struct {
+-    CFIndex lo;
+-    CFIndex hi;
+-    double x;
+-    double w;
+-    size_t vis;
+-    bool rtl;
+-} UiCtRun;
+-
+-static int ui_ct_run_cmp_lo(const void *a, const void *b) {
+-    const UiCtRun *ra = (const UiCtRun *)a;
+-    const UiCtRun *rb = (const UiCtRun *)b;
+-    return (ra->lo < rb->lo) ? -1 : (ra->lo > rb->lo) ? 1 : 0;
+-}
+-
+-// Resolve CoreText's natural (UAX #9 P2/P3) base direction for a mixed-direction line.
+-// Fast-paths common ASCII/Hebrew/Arabic/LRM/RLM scalars outside U+2066..U+2068..U+2069 isolates;
+-// falls back to CoreText's own L1 trailing-space direction for any other leading non-ASCII scalar.
+-// Returns false if the probe line cannot be built or does not cover the appended space.
+-static bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *string,
+-                                CTFontRef font, bool *out_rtl) {
+-    uint32_t iso = 0;
+-    uint64_t i = 0;
+-    while (i < len) {
+-        uint8_t b0 = text[i];
+-        if (b0 < 0x80u) {
+-            if (iso == 0 && ((b0 >= 'A' && b0 <= 'Z') || (b0 >= 'a' && b0 <= 'z'))) {
+-                *out_rtl = false;
+-                return true;
+-            }
+-            i += 1;
+-            continue;
+-        }
+-        uint32_t cp = 0;
+-        uint64_t step = 0;
+-        if ((b0 & 0xE0u) == 0xC0u && i + 1 < len) {
+-            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(text[i + 1] & 0x3Fu);
+-            step = 2;
+-        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < len) {
+-            cp = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(text[i + 1] & 0x3Fu) << 6) |
+-                 (uint32_t)(text[i + 2] & 0x3Fu);
+-            step = 3;
+-        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < len) {
+-            cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(text[i + 1] & 0x3Fu) << 12) |
+-                 ((uint32_t)(text[i + 2] & 0x3Fu) << 6) | (uint32_t)(text[i + 3] & 0x3Fu);
+-            step = 4;
+-        } else {
+-            return false;
+-        }
+-        i += step;
+-        if (cp >= 0x2066u && cp <= 0x2068u) {
+-            if (iso < UINT32_MAX) iso++;
+-            continue;
+-        }
+-        if (cp == 0x2069u) {
+-            if (iso > 0) iso--;
+-            continue;
+-        }
+-        if (iso > 0) continue;
+-        if (cp == 0x200Eu) { *out_rtl = false; return true; }
+-        if (cp == 0x200Fu) { *out_rtl = true; return true; }
+-        if ((cp >= 0x05D0u && cp <= 0x05EAu) ||
+-            (cp >= 0x0621u && cp <= 0x063Au) ||
+-            (cp >= 0x0641u && cp <= 0x064Au)) {
+-            *out_rtl = true;
+-            return true;
+-        }
+-        NSString *probe = [string stringByAppendingString:@" "];
+-        NSAttributedString *pattr = probe ? [[NSAttributedString alloc] initWithString:probe
+-            attributes:@{ (__bridge NSString *)kCTFontAttributeName: (__bridge id)font }] : nil;
+-        CTLineRef pline = pattr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)pattr) : NULL;
+-        if (!pline) return false;
+-        bool found = false;
+-        bool rtl = false;
+-        CFIndex target = (CFIndex)string.length;
+-        CFArrayRef pruns = CTLineGetGlyphRuns(pline);
+-        CFIndex prc = pruns ? CFArrayGetCount(pruns) : 0;
+-        for (CFIndex k = 0; k < prc; ++k) {
+-            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(pruns, k);
+-            CFRange rng = CTRunGetStringRange(run);
+-            if (target >= rng.location && target < rng.location + rng.length) {
+-                rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
+-                found = true;
+-                break;
+-            }
+-        }
+-        CFRelease(pline);
+-        if (!found) return false;
+-        *out_rtl = rtl;
+-        return true;
+-    }
+-    *out_rtl = false;
+-    return true;
+-}
+-
+-// Populate one leading-edge caret offset per UTF-16 code unit in a single
+-// CTLineEnumerateCaretOffsets pass (avoiding CoreText's per-call O(N) scan inside
+-// CTLineGetOffsetForStringIndex). Callers must pass a zero-initialized `has_lead`
+-// bitset of at least (utf16_len + 7) / 8 bytes. CoreText keeps the first leading edge
+-// emitted for an index, and resolves mid-cluster units (low surrogates, combining marks,
+-// ZWJ clusters, invisible format scalars) to the next following leading edge, or 0.0 if
+-// none follows.
+-static void ui_ct_fill_caret_table(CTLineRef line, CFIndex utf16_len,
+-                                   float *caret, uint8_t *has_lead) {
+-    if (utf16_len <= 0) return;
+-    CTLineEnumerateCaretOffsets(line, ^(double offset, CFIndex charIndex,
+-                                        bool leadingEdge, bool *stop) {
+-        (void)stop;
+-        if (!leadingEdge || charIndex < 0 || charIndex >= utf16_len) return;
+-        size_t idx = (size_t)charIndex;
+-        uint8_t mask = (uint8_t)(1u << (idx & 7u));
+-        if ((has_lead[idx >> 3u] & mask) != 0u) return;
+-        has_lead[idx >> 3u] |= mask;
+-        caret[idx] = (float)offset;
+-    });
+-    float next_lead = 0.0f;
+-    for (size_t j = (size_t)utf16_len; j-- > 0u; ) {
+-        if ((has_lead[j >> 3u] & (uint8_t)(1u << (j & 7u))) != 0u) {
+-            next_lead = caret[j];
+-        } else {
+-            caret[j] = next_lead;
+-        }
+-    }
+-}
+-
+-/// One shaped line for hit testing, caret placement, selection and reveal. Each
+-/// offset names a UTF-8 grapheme boundary, including the end of the line.
+-/// On mixed-direction lines, line ends and run boundaries use the lower-level
+-/// (enclosing) run edge so single-caret width, selection, and hit-testing match
+-/// `pkg/ui/field_offsets.blood` instead of CoreText's split primary offset.
+ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, float size,
+                                 uint64_t face, const uint64_t *bytes, uint64_t count,
+                                 float *out, uint64_t cap) {
+-    if (!m || !text || !len || len > 1048576 || !bytes || !out || !count || count > cap ||
+-        !isfinite(size) || size <= 0 || face >= FACE_SLOTS) return 0;
+-    uint16_t sm = txb_size_milli(size);
+-    if (sm == 0u) return 0;
+-    CTFontRef font = copy_font(m, sm, (uint8_t)face);
+-    if (!font) return 0;
+-    NSString *string = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+-    if (!string) { CFRelease(font); return 0; }
+-    NSAttributedString *attr = [[NSAttributedString alloc] initWithString:string
+-        attributes:@{ (__bridge NSString *)kCTFontAttributeName: (__bridge id)font }];
+-    CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
+-    if (!line) { CFRelease(font); return 0; }
+-
+-    // Queries with at most UI_CARET_DIRECT_MAX stops skip the caret table and call
+-    // CoreText directly to avoid allocating and filling a per-code-unit buffer for a
+-    // single caret or selection pair.
+-    enum {
+-        UI_CARET_STACK = 512,
+-        UI_CARET_DIRECT_MAX = 4,
+-    };
+-    UiCtRun stack_runs[32];
+-    size_t stack_vis[32];
+-    float stack_caret[UI_CARET_STACK];
+-    uint8_t stack_has[UI_CARET_STACK / 8];
+-    _Static_assert(sizeof(stack_has) * 8u == UI_CARET_STACK, "stack_has must cover stack_caret");
+-    UiCtRun *heap_runs = NULL;
+-    size_t *heap_vis = NULL;
+-    float *heap_caret = NULL;
+-    uint8_t *heap_has = NULL;
+-    UiCtRun *runs = stack_runs;
+-    size_t *vis_log = stack_vis;
+-    float *caret = stack_caret;
+-    uint8_t *has_lead = stack_has;
+-    bool caret_ready = false;
+-    size_t nruns = 0;
+-    double line_x0 = 0.0;
+-    double line_x1 = 0.0;
+-    bool mixed = false;
+-    uint64_t done = 0;
+-
+-    CFArrayRef ct_runs = CTLineGetGlyphRuns(line);
+-    CFIndex rc = ct_runs ? CFArrayGetCount(ct_runs) : 0;
+-    if (rc > 1) {
+-        bool any_ltr = false;
+-        bool any_rtl = false;
+-        bool disordered = false;
+-        CFIndex prev_lo = 0;
+-        CFIndex prev_hi = 0;
+-        for (CFIndex k = 0; k < rc; ++k) {
+-            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(ct_runs, k);
+-            CFRange rng = CTRunGetStringRange(run);
+-            bool rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
+-            if (rtl) any_rtl = true; else any_ltr = true;
+-            if (k > 0 && (rtl ? (rng.location + rng.length != prev_lo) : (rng.location != prev_hi))) {
+-                disordered = true;
+-            }
+-            prev_lo = rng.location;
+-            prev_hi = rng.location + rng.length;
+-        }
+-        mixed = (any_ltr && any_rtl) || disordered;
+-    }
+-
+-    if (mixed) {
+-        size_t need = (size_t)rc;
+-        if (need > 32u) {
+-            if (need > SIZE_MAX / sizeof(UiCtRun) || need > SIZE_MAX / sizeof(size_t)) goto cleanup;
+-            heap_runs = calloc(need, sizeof(UiCtRun));
+-            heap_vis = calloc(need, sizeof(size_t));
+-            if (!heap_runs || !heap_vis) goto cleanup;
+-            runs = heap_runs;
+-            vis_log = heap_vis;
+-        }
+-        double pen = 0.0;
+-        for (CFIndex k = 0; k < rc; ++k) {
+-            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(ct_runs, k);
+-            CFRange rng = CTRunGetStringRange(run);
+-            double rw = CTRunGetTypographicBounds(run, CFRangeMake(0, 0), NULL, NULL, NULL);
+-            if (rng.location >= 0 && rng.length > 0) {
+-                CFIndex lo = rng.location;
+-                CFIndex hi = rng.location + rng.length;
+-                bool rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
+-                if (nruns > 0 && runs[nruns - 1].rtl == rtl &&
+-                    (rtl ? (hi == runs[nruns - 1].lo) : (lo == runs[nruns - 1].hi))) {
+-                    if (rtl) runs[nruns - 1].lo = lo; else runs[nruns - 1].hi = hi;
+-                    runs[nruns - 1].w += rw;
+-                } else {
+-                    runs[nruns] = (UiCtRun){ .lo = lo, .hi = hi, .x = pen, .w = rw, .vis = nruns, .rtl = rtl };
+-                    nruns++;
+-                }
+-            }
+-            pen += rw;
+-        }
+-        if (nruns == 0) {
+-            mixed = false;
+-        } else {
+-            // Anchor to CoreText's own typographic caret coordinate (including any RTL trailing-space
+-            // shift) rather than positioned glyph coordinates, which can include shaping offsets.
+-            CFIndex left_idx = runs[0].rtl ? runs[0].hi : runs[0].lo;
+-            CGFloat left_sec = 0.0;
+-            CGFloat left_pri = CTLineGetOffsetForStringIndex(line, left_idx, &left_sec);
+-            line_x0 = fmin((double)left_pri, (double)left_sec) - runs[0].x;
+-            if (line_x0 != 0.0) {
+-                for (size_t j = 0; j < nruns; ++j) runs[j].x += line_x0;
+-            }
+-            line_x1 = line_x0 + pen;
+-            qsort(runs, nruns, sizeof(UiCtRun), ui_ct_run_cmp_lo);
+-            for (size_t r = 0; r < nruns; ++r) vis_log[runs[r].vis] = r;
+-        }
+-    }
+-
+-    CFIndex utf16_len = (CFIndex)string.length;
+-    bool have_base = false;
+-    bool base_rtl = false;
+-    size_t run_cur = 1;
+-    uint64_t pos = 0;
+-    CFIndex units = 0;
+-    CFIndex prev_units = -1;
+-    for (uint64_t i = 0; i < count; ++i) {
+-        if (bytes[i] < pos || bytes[i] > len) goto cleanup;
+-        while (pos < bytes[i]) {
+-            uint8_t b = text[pos++];
+-            if ((b & 0xC0u) != 0x80u) units += b >= 0xF0u ? 2 : 1;
+-        }
+-        if (i > 0 && units == prev_units) {
+-            out[i] = out[i - 1];
+-            continue;
+-        }
+-        prev_units = units;
+-        if (mixed && (units == 0 || units == utf16_len)) {
+-            if (!have_base) {
+-                if (!ui_ct_line_base_rtl(text, len, string, font, &base_rtl)) goto cleanup;
+-                have_base = true;
+-            }
+-            out[i] = (float)((units == 0) == base_rtl ? line_x1 : line_x0);
+-            continue;
+-        }
+-        bool at_run_boundary = false;
+-        if (mixed) {
+-            while (run_cur < nruns && runs[run_cur].lo < units) run_cur++;
+-            if (run_cur < nruns && runs[run_cur].lo == units && runs[run_cur - 1].hi == units) {
+-                const UiCtRun *prev = &runs[run_cur - 1];
+-                const UiCtRun *cur = &runs[run_cur];
+-                bool override = false;
+-                bool use_prev = false;
+-                if (prev->rtl != cur->rtl) {
+-                    // Under UAX #9 L2, min(lvl(prev), lvl(cur)) is odd iff prev appears right of cur.
+-                    bool enc_rtl = prev->vis > cur->vis;
+-                    use_prev = (prev->rtl == enc_rtl);
+-                    override = true;
+-                } else if (prev->vis + 1u != cur->vis && cur->vis + 1u != prev->vis) {
+-                    // Same parity and visually separated: any intervening run belongs to the deeper side.
+-                    size_t mid_vis = (prev->vis < cur->vis) ? (prev->vis + 1u) : (cur->vis + 1u);
+-                    if (vis_log[mid_vis] > run_cur) {
+-                        use_prev = true;
+-                        override = true;
+-                    } else if (vis_log[mid_vis] + 1u < run_cur) {
+-                        use_prev = false;
+-                        override = true;
+-                    }
+-                }
+-                if (override) {
+-                    const UiCtRun *enc = use_prev ? prev : cur;
+-                    bool right_edge = use_prev ? !enc->rtl : enc->rtl;
+-                    out[i] = (float)(right_edge ? (enc->x + enc->w) : enc->x);
+-                    continue;
+-                }
+-                // Rare same-parity visually adjacent swapped run boundary: keep CoreText's
+-                // exact primary caret choice.
+-                at_run_boundary = true;
+-            }
+-        }
+-        // End-of-line (at most once after deduplication) and tiny stop queries skip the table.
+-        if (at_run_boundary || units >= utf16_len || count <= UI_CARET_DIRECT_MAX) {
+-            out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
+-            continue;
+-        }
+-        if (!caret_ready) {
+-            size_t utf16_n = (size_t)utf16_len;
+-            size_t has_bytes = (utf16_n + 7u) / 8u;
+-            if (utf16_n > UI_CARET_STACK) {
+-                if (utf16_n > SIZE_MAX / sizeof(float)) goto cleanup;
+-                heap_caret = malloc(utf16_n * sizeof(float));
+-                heap_has = calloc(has_bytes, 1u);
+-                if (!heap_caret || !heap_has) goto cleanup;
+-                caret = heap_caret;
+-                has_lead = heap_has;
+-            } else {
+-                memset(stack_has, 0, has_bytes);
+-            }
+-            ui_ct_fill_caret_table(line, utf16_len, caret, has_lead);
+-            caret_ready = true;
+-        }
+-        out[i] = caret[units];
+-    }
+-    done = count;
+-
+-cleanup:
+-    free(heap_caret);
+-    free(heap_has);
+-    free(heap_runs);
+-    free(heap_vis);
+-    CFRelease(line);
+-    CFRelease(font);
+-    return done;
++    return m ? ui_ct_field_offsets(&m->native_text, text, len, size, face, bytes, count, out, cap) : 0;
+ }
+ 
+ static uint64_t text_hash(const uint8_t *text, uint32_t len, uint16_t size_milli, uint8_t face) {
+diff --git a/pkg/ui/mac/native_text_offsets.h b/pkg/ui/mac/native_text_offsets.h
+new file mode 100644
+index 0000000..12c75cf
+--- /dev/null
++++ b/pkg/ui/mac/native_text_offsets.h
+@@ -0,0 +1,343 @@
++// Shared CoreText caret placement and mixed-direction cluster edge resolution.
++#pragma once
++#include "native_text.h"
++#include <stdlib.h>
++
++typedef struct {
++    CFIndex lo;
++    CFIndex hi;
++    double x;
++    double w;
++    size_t vis;
++    bool rtl;
++} UiCtRun;
++
++static inline int ui_ct_run_cmp_lo(const void *a, const void *b) {
++    const UiCtRun *ra = (const UiCtRun *)a;
++    const UiCtRun *rb = (const UiCtRun *)b;
++    return (ra->lo < rb->lo) ? -1 : (ra->lo > rb->lo) ? 1 : 0;
++}
++
++// Resolve CoreText's natural (UAX #9 P2/P3) base direction for a mixed-direction line.
++// Fast-paths common ASCII/Hebrew/Arabic/LRM/RLM scalars outside U+2066..U+2068..U+2069 isolates;
++// falls back to CoreText's own L1 trailing-space direction for any other leading non-ASCII scalar.
++// Returns false if the probe line cannot be built or does not cover the appended space.
++static inline bool ui_ct_line_base_rtl(const uint8_t *text, uint64_t len, NSString *string,
++                                CTFontRef font, bool *out_rtl) {
++    uint32_t iso = 0;
++    uint64_t i = 0;
++    while (i < len) {
++        uint8_t b0 = text[i];
++        if (b0 < 0x80u) {
++            if (iso == 0 && ((b0 >= 'A' && b0 <= 'Z') || (b0 >= 'a' && b0 <= 'z'))) {
++                *out_rtl = false;
++                return true;
++            }
++            i += 1;
++            continue;
++        }
++        uint32_t cp = 0;
++        uint64_t step = 0;
++        if ((b0 & 0xE0u) == 0xC0u && i + 1 < len) {
++            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(text[i + 1] & 0x3Fu);
++            step = 2;
++        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < len) {
++            cp = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(text[i + 1] & 0x3Fu) << 6) |
++                 (uint32_t)(text[i + 2] & 0x3Fu);
++            step = 3;
++        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < len) {
++            cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(text[i + 1] & 0x3Fu) << 12) |
++                 ((uint32_t)(text[i + 2] & 0x3Fu) << 6) | (uint32_t)(text[i + 3] & 0x3Fu);
++            step = 4;
++        } else {
++            return false;
++        }
++        i += step;
++        if (cp >= 0x2066u && cp <= 0x2068u) {
++            if (iso < UINT32_MAX) iso++;
++            continue;
++        }
++        if (cp == 0x2069u) {
++            if (iso > 0) iso--;
++            continue;
++        }
++        if (iso > 0) continue;
++        if (cp == 0x200Eu) { *out_rtl = false; return true; }
++        if (cp == 0x200Fu) { *out_rtl = true; return true; }
++        if ((cp >= 0x05D0u && cp <= 0x05EAu) ||
++            (cp >= 0x0621u && cp <= 0x063Au) ||
++            (cp >= 0x0641u && cp <= 0x064Au)) {
++            *out_rtl = true;
++            return true;
++        }
++        NSString *probe = [string stringByAppendingString:@" "];
++        NSAttributedString *pattr = probe ? [[NSAttributedString alloc] initWithString:probe
++            attributes:@{ (__bridge NSString *)kCTFontAttributeName: (__bridge id)font }] : nil;
++        CTLineRef pline = pattr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)pattr) : NULL;
++        if (!pline) return false;
++        bool found = false;
++        bool rtl = false;
++        CFIndex target = (CFIndex)string.length;
++        CFArrayRef pruns = CTLineGetGlyphRuns(pline);
++        CFIndex prc = pruns ? CFArrayGetCount(pruns) : 0;
++        for (CFIndex k = 0; k < prc; ++k) {
++            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(pruns, k);
++            CFRange rng = CTRunGetStringRange(run);
++            if (target >= rng.location && target < rng.location + rng.length) {
++                rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
++                found = true;
++                break;
++            }
++        }
++        CFRelease(pline);
++        if (!found) return false;
++        *out_rtl = rtl;
++        return true;
++    }
++    *out_rtl = false;
++    return true;
++}
++
++// Populate one leading-edge caret offset per UTF-16 code unit in a single
++// CTLineEnumerateCaretOffsets pass (avoiding CoreText's per-call O(N) scan inside
++// CTLineGetOffsetForStringIndex). Callers must pass a zero-initialized `has_lead`
++// bitset of at least (utf16_len + 7) / 8 bytes. CoreText keeps the first leading edge
++// emitted for an index, and resolves mid-cluster units (low surrogates, combining marks,
++// ZWJ clusters, invisible format scalars) to the next following leading edge, or 0.0 if
++// none follows.
++static inline void ui_ct_fill_caret_table(CTLineRef line, CFIndex utf16_len,
++                                   float *caret, uint8_t *has_lead) {
++    if (utf16_len <= 0) return;
++    CTLineEnumerateCaretOffsets(line, ^(double offset, CFIndex charIndex,
++                                        bool leadingEdge, bool *stop) {
++        (void)stop;
++        if (!leadingEdge || charIndex < 0 || charIndex >= utf16_len) return;
++        size_t idx = (size_t)charIndex;
++        uint8_t mask = (uint8_t)(1u << (idx & 7u));
++        if ((has_lead[idx >> 3u] & mask) != 0u) return;
++        has_lead[idx >> 3u] |= mask;
++        caret[idx] = (float)offset;
++    });
++    float next_lead = 0.0f;
++    for (size_t j = (size_t)utf16_len; j-- > 0u; ) {
++        if ((has_lead[j >> 3u] & (uint8_t)(1u << (j & 7u))) != 0u) {
++            next_lead = caret[j];
++        } else {
++            caret[j] = next_lead;
++        }
++    }
++}
++
++/// One shaped line for hit testing, caret placement, selection and reveal. Each
++/// offset names a UTF-8 grapheme boundary, including the end of the line.
++/// On mixed-direction lines, line ends and run boundaries use the lower-level
++/// (enclosing) run edge so single-caret width, selection, and hit-testing match
++/// `pkg/ui/field_offsets.blood` instead of CoreText's split primary offset.
++static inline uint64_t ui_ct_field_offsets(UiNativeText *m, const uint8_t *text, uint64_t len, float size,
++                                uint64_t face, const uint64_t *bytes, uint64_t count,
++                                float *out, uint64_t cap) {
++    if (!m || !text || !len || len > 1048576 || !bytes || !out || !count || count > cap ||
++        !isfinite(size) || size <= 0 || face >= FACE_SLOTS) return 0;
++    uint16_t sm = txb_size_milli(size);
++    if (sm == 0u) return 0;
++    CTFontRef font = ui_ct_copy_font(m, sm, (uint8_t)face);
++    if (!font) return 0;
++    NSString *string = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
++    if (!string) { CFRelease(font); return 0; }
++    NSAttributedString *attr = [[NSAttributedString alloc] initWithString:string
++        attributes:@{ (__bridge NSString *)kCTFontAttributeName: (__bridge id)font }];
++    CTLineRef line = attr ? CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr) : NULL;
++    if (!line) { CFRelease(font); return 0; }
++
++    // Queries with at most UI_CARET_DIRECT_MAX stops skip the caret table and call
++    // CoreText directly to avoid allocating and filling a per-code-unit buffer for a
++    // single caret or selection pair.
++    enum {
++        UI_CARET_STACK = 512,
++        UI_CARET_DIRECT_MAX = 4,
++    };
++    UiCtRun stack_runs[32];
++    size_t stack_vis[32];
++    float stack_caret[UI_CARET_STACK];
++    uint8_t stack_has[UI_CARET_STACK / 8];
++    _Static_assert(sizeof(stack_has) * 8u == UI_CARET_STACK, "stack_has must cover stack_caret");
++    UiCtRun *heap_runs = NULL;
++    size_t *heap_vis = NULL;
++    float *heap_caret = NULL;
++    uint8_t *heap_has = NULL;
++    UiCtRun *runs = stack_runs;
++    size_t *vis_log = stack_vis;
++    float *caret = stack_caret;
++    uint8_t *has_lead = stack_has;
++    bool caret_ready = false;
++    size_t nruns = 0;
++    double line_x0 = 0.0;
++    double line_x1 = 0.0;
++    bool mixed = false;
++    uint64_t done = 0;
++
++    CFArrayRef ct_runs = CTLineGetGlyphRuns(line);
++    CFIndex rc = ct_runs ? CFArrayGetCount(ct_runs) : 0;
++    if (rc > 1) {
++        bool any_ltr = false;
++        bool any_rtl = false;
++        bool disordered = false;
++        CFIndex prev_lo = 0;
++        CFIndex prev_hi = 0;
++        for (CFIndex k = 0; k < rc; ++k) {
++            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(ct_runs, k);
++            CFRange rng = CTRunGetStringRange(run);
++            bool rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
++            if (rtl) any_rtl = true; else any_ltr = true;
++            if (k > 0 && (rtl ? (rng.location + rng.length != prev_lo) : (rng.location != prev_hi))) {
++                disordered = true;
++            }
++            prev_lo = rng.location;
++            prev_hi = rng.location + rng.length;
++        }
++        mixed = (any_ltr && any_rtl) || disordered;
++    }
++
++    if (mixed) {
++        size_t need = (size_t)rc;
++        if (need > 32u) {
++            if (need > SIZE_MAX / sizeof(UiCtRun) || need > SIZE_MAX / sizeof(size_t)) goto cleanup;
++            heap_runs = calloc(need, sizeof(UiCtRun));
++            heap_vis = calloc(need, sizeof(size_t));
++            if (!heap_runs || !heap_vis) goto cleanup;
++            runs = heap_runs;
++            vis_log = heap_vis;
++        }
++        double pen = 0.0;
++        for (CFIndex k = 0; k < rc; ++k) {
++            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(ct_runs, k);
++            CFRange rng = CTRunGetStringRange(run);
++            double rw = CTRunGetTypographicBounds(run, CFRangeMake(0, 0), NULL, NULL, NULL);
++            if (rng.location >= 0 && rng.length > 0) {
++                CFIndex lo = rng.location;
++                CFIndex hi = rng.location + rng.length;
++                bool rtl = (CTRunGetStatus(run) & kCTRunStatusRightToLeft) != 0;
++                if (nruns > 0 && runs[nruns - 1].rtl == rtl &&
++                    (rtl ? (hi == runs[nruns - 1].lo) : (lo == runs[nruns - 1].hi))) {
++                    if (rtl) runs[nruns - 1].lo = lo; else runs[nruns - 1].hi = hi;
++                    runs[nruns - 1].w += rw;
++                } else {
++                    runs[nruns] = (UiCtRun){ .lo = lo, .hi = hi, .x = pen, .w = rw, .vis = nruns, .rtl = rtl };
++                    nruns++;
++                }
++            }
++            pen += rw;
++        }
++        if (nruns == 0) {
++            mixed = false;
++        } else {
++            // Anchor to CoreText's own typographic caret coordinate (including any RTL trailing-space
++            // shift) rather than positioned glyph coordinates, which can include shaping offsets.
++            CFIndex left_idx = runs[0].rtl ? runs[0].hi : runs[0].lo;
++            CGFloat left_sec = 0.0;
++            CGFloat left_pri = CTLineGetOffsetForStringIndex(line, left_idx, &left_sec);
++            line_x0 = fmin((double)left_pri, (double)left_sec) - runs[0].x;
++            if (line_x0 != 0.0) {
++                for (size_t j = 0; j < nruns; ++j) runs[j].x += line_x0;
++            }
++            line_x1 = line_x0 + pen;
++            qsort(runs, nruns, sizeof(UiCtRun), ui_ct_run_cmp_lo);
++            for (size_t r = 0; r < nruns; ++r) vis_log[runs[r].vis] = r;
++        }
++    }
++
++    CFIndex utf16_len = (CFIndex)string.length;
++    bool have_base = false;
++    bool base_rtl = false;
++    size_t run_cur = 1;
++    uint64_t pos = 0;
++    CFIndex units = 0;
++    CFIndex prev_units = -1;
++    for (uint64_t i = 0; i < count; ++i) {
++        if (bytes[i] < pos || bytes[i] > len) goto cleanup;
++        while (pos < bytes[i]) {
++            uint8_t b = text[pos++];
++            if ((b & 0xC0u) != 0x80u) units += b >= 0xF0u ? 2 : 1;
++        }
++        if (i > 0 && units == prev_units) {
++            out[i] = out[i - 1];
++            continue;
++        }
++        prev_units = units;
++        if (mixed && (units == 0 || units == utf16_len)) {
++            if (!have_base) {
++                if (!ui_ct_line_base_rtl(text, len, string, font, &base_rtl)) goto cleanup;
++                have_base = true;
++            }
++            out[i] = (float)((units == 0) == base_rtl ? line_x1 : line_x0);
++            continue;
++        }
++        bool at_run_boundary = false;
++        if (mixed) {
++            while (run_cur < nruns && runs[run_cur].lo < units) run_cur++;
++            if (run_cur < nruns && runs[run_cur].lo == units && runs[run_cur - 1].hi == units) {
++                const UiCtRun *prev = &runs[run_cur - 1];
++                const UiCtRun *cur = &runs[run_cur];
++                bool override = false;
++                bool use_prev = false;
++                if (prev->rtl != cur->rtl) {
++                    // Under UAX #9 L2, min(lvl(prev), lvl(cur)) is odd iff prev appears right of cur.
++                    bool enc_rtl = prev->vis > cur->vis;
++                    use_prev = (prev->rtl == enc_rtl);
++                    override = true;
++                } else if (prev->vis + 1u != cur->vis && cur->vis + 1u != prev->vis) {
++                    // Same parity and visually separated: any intervening run belongs to the deeper side.
++                    size_t mid_vis = (prev->vis < cur->vis) ? (prev->vis + 1u) : (cur->vis + 1u);
++                    if (vis_log[mid_vis] > run_cur) {
++                        use_prev = true;
++                        override = true;
++                    } else if (vis_log[mid_vis] + 1u < run_cur) {
++                        use_prev = false;
++                        override = true;
++                    }
++                }
++                if (override) {
++                    const UiCtRun *enc = use_prev ? prev : cur;
++                    bool right_edge = use_prev ? !enc->rtl : enc->rtl;
++                    out[i] = (float)(right_edge ? (enc->x + enc->w) : enc->x);
++                    continue;
++                }
++                // Rare same-parity visually adjacent swapped run boundary: keep CoreText's
++                // exact primary caret choice.
++                at_run_boundary = true;
++            }
++        }
++        // End-of-line (at most once after deduplication) and tiny stop queries skip the table.
++        if (at_run_boundary || units >= utf16_len || count <= UI_CARET_DIRECT_MAX) {
++            out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
++            continue;
++        }
++        if (!caret_ready) {
++            size_t utf16_n = (size_t)utf16_len;
++            size_t has_bytes = (utf16_n + 7u) / 8u;
++            if (utf16_n > UI_CARET_STACK) {
++                if (utf16_n > SIZE_MAX / sizeof(float)) goto cleanup;
++                heap_caret = malloc(utf16_n * sizeof(float));
++                heap_has = calloc(has_bytes, 1u);
++                if (!heap_caret || !heap_has) goto cleanup;
++                caret = heap_caret;
++                has_lead = heap_has;
++            } else {
++                memset(stack_has, 0, has_bytes);
++            }
++            ui_ct_fill_caret_table(line, utf16_len, caret, has_lead);
++            caret_ready = true;
++        }
++        out[i] = caret[units];
++    }
++    done = count;
++
++cleanup:
++    free(heap_caret);
++    free(heap_has);
++    free(heap_runs);
++    free(heap_vis);
++    CFRelease(line);
++    CFRelease(font);
++    return done;
++}

@@ -1,0 +1,155 @@
+diff --git a/pkg/ui/mac/native_cpu_raster.h b/pkg/ui/mac/native_cpu_raster.h
+index c00153d..3166fa4 100644
+--- a/pkg/ui/mac/native_cpu_raster.h
++++ b/pkg/ui/mac/native_cpu_raster.h
+@@ -12,13 +12,16 @@ typedef struct {
+     CGImageRef image;
+     uint64_t accepted,refused,painted,installed,generation,last_result;
+     size_t pixel_w,pixel_h;
++    uint32_t logical_w,logical_h;double effective_scale;
++    uint64_t painted_frame,painted_generation;
+     bool show_requested;
+ } UiCpuSurface;
+ 
+ static inline void ui_cpu_retire(UiCpuSurface*s){
+     if(s->image)CGImageRelease(s->image);
+     if(s->retained)CGContextRelease(s->retained);
+-    s->image=NULL;s->retained=NULL;s->pixel_w=0;s->pixel_h=0;s->generation++;
++    s->image=NULL;s->retained=NULL;s->pixel_w=0;s->pixel_h=0;s->logical_w=0;s->logical_h=0;s->effective_scale=0;
++    s->painted_frame=0;s->painted_generation=0;s->last_result=0;s->generation++;
+ }
+ static inline void ui_cpu_destroy(UiCpuSurface*s){
+     if(!s)return;ui_cpu_retire(s);ui_ct_destroy(&s->text);free(s);
+@@ -201,7 +204,7 @@ static inline uint64_t ui_cpu_render(UiCpuSurface*s,uint32_t w,uint32_t h,double
+     CGImageRef image=CGBitmapContextCreateImage(c);CGColorSpaceRelease(space);
+     if(!image){CGContextRelease(c);return ui_cpu_reject(s,UI_CPU_ALLOC);}
+     if(s->image)CGImageRelease(s->image);if(s->retained)CGContextRelease(s->retained);
+-    s->image=image;s->retained=c;s->pixel_w=pw;s->pixel_h=ph;s->accepted++;s->last_result=UI_CPU_ACCEPTED;return UI_CPU_ACCEPTED;
++    s->image=image;s->retained=c;s->pixel_w=pw;s->pixel_h=ph;s->logical_w=w;s->logical_h=h;s->effective_scale=scale;s->accepted++;s->last_result=UI_CPU_ACCEPTED;return UI_CPU_ACCEPTED;
+ refuse:
+     CGColorSpaceRelease(space);CGContextRelease(c);return ui_cpu_reject(s,UI_CPU_UNSUPPORTED);
+ }
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index d5261df..ac1089e 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -731,8 +731,8 @@ static void sync_metal_scale(MacShell *s) {
+     if (!s) return;
+     if (s->cpu) {
+         double scale=s->scale*(s->ui_scale>0?s->ui_scale:1);
+-        if(s->cpu->image&&(s->cpu->pixel_w!=(size_t)llround(s->w_pt*scale)||s->cpu->pixel_h!=(size_t)llround(s->h_pt*scale))){
+-            ui_cpu_retire(s->cpu);s->metal_view.layer.contents=nil;[s->metal_view setNeedsDisplay:YES];
++        if(s->cpu->image&&(s->cpu->logical_w!=s->w_pt||s->cpu->logical_h!=s->h_pt||s->cpu->effective_scale!=scale)){
++            ui_cpu_retire(s->cpu);s->metal_view.layer.contents=nil;[s->metal_view.layer setNeedsDisplay];
+         }
+         return;
+     }
+@@ -1377,21 +1377,35 @@ @interface UiMetalView : NSView <NSTextInputClient> {
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
+-@implementation UiMetalView
+-- (CALayer *)makeBackingLayer { return self.cpuRaster ? [CALayer layer] : [CAMetalLayer layer]; }
+-- (BOOL)isFlipped { return YES; }
+-- (BOOL)wantsUpdateLayer { return YES; }
+-- (BOOL)acceptsFirstResponder { return !self.cpuRaster; }
+-- (void)updateLayer {
+-    if(!self.cpuRaster){[super updateLayer];return;}
++@interface UiCpuBitmapLayer : CALayer
++@property(nonatomic,assign) uint64_t shellHandle;
++@end
++@implementation UiCpuBitmapLayer
++- (void)display {
+     BORROW_SHELL(s,self.shellHandle);
+     if(!s||!s->cpu)return;
++    UiCpuSurface*c=s->cpu;
++    if(!c->image||c->logical_w!=s->w_pt||c->logical_h!=s->h_pt||c->effective_scale!=s->scale*s->ui_scale){
++        self.contents=nil;return;
++    }
+     [CATransaction begin];[CATransaction setDisableActions:YES];
+-    self.layer.contents=s->cpu->image?(__bridge id)s->cpu->image:nil;
+-    self.layer.contentsScale=s->scale;
++    self.contents=(__bridge id)c->image;
++    self.contentsScale=s->scale;
+     [CATransaction commit];
+-    if(s->cpu->image)s->cpu->painted++;
++    c->painted++;
++    c->painted_frame=c->accepted;
++    c->painted_generation=c->generation;
++    c->installed++;
+ }
++@end
++@implementation UiMetalView
++- (CALayer *)makeBackingLayer {
++    if(!self.cpuRaster)return [CAMetalLayer layer];
++    UiCpuBitmapLayer*l=[UiCpuBitmapLayer layer];l.shellHandle=self.shellHandle;return l;
++}
++- (BOOL)isFlipped { return YES; }
++- (BOOL)wantsUpdateLayer { return YES; }
++- (BOOL)acceptsFirstResponder { return !self.cpuRaster; }
+ - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+ #ifdef UI_METAL_TEST
+ - (void)interpretKeyEvents:(NSArray<NSEvent *> *)eventArray {
+@@ -3520,16 +3534,12 @@ uint64_t blood_ui_present_frame(
+         uint64_t status=ui_cpu_render(s->cpu,s->w_pt,s->h_pt,s->scale*s->ui_scale,quads,quad_count,
+            runs,run_count,text_bytes,text_len,strokes,stroke_count,clips,clip_count,tri_count,icon_count,image_count);
+         if(status!=UI_CPU_ACCEPTED)return 0;
+-        // Install accepted bitmap into the existing native layer. This is not a display receipt;
+-        // AppKit may later call updateLayer independently.
+-        [CATransaction begin];[CATransaction setDisableActions:YES];
+-        s->metal_view.layer.contents=(__bridge id)s->cpu->image;
+-        s->metal_view.layer.contentsScale=s->scale;
+-        [CATransaction commit];s->cpu->installed++;
++        // Ask the actual backing CALayer to paint; its callback installs the exact accepted
++        // immutable bitmap and records frame+geometry. This is not a compositor receipt.
++        [s->metal_view.layer setNeedsDisplay];
++        [s->metal_view.layer displayIfNeeded];
++        if(s->cpu->painted_frame!=s->cpu->accepted||s->cpu->painted_generation!=s->cpu->generation)return 0;
+         if(s->cpu->show_requested&&!s->window.isVisible)(void)blood_ui_set_visible(host,1);
+-        [s->metal_view setNeedsDisplay:YES];
+-        [s->metal_view displayIfNeeded];
+-        [s->window displayIfNeeded];
+         uint64_t end=shell_now_ns(s);
+         return end>begin?MAX((end-begin)/1000u,1u):1u;
+     }
+@@ -3669,6 +3679,14 @@ uint64_t blood_mac_cpu_raster_status(uint64_t host,uint64_t*out,uint64_t cap){
+     uint64_t v[9]={c->accepted,c->refused,c->painted,c->generation,c->last_result,c->pixel_w,c->pixel_h,s->metal==NULL,c->installed};
+     memcpy(out,v,sizeof v);return 9;
+ }
++// Same-frame native paint callback witness (not compositor display/presentation).
++uint64_t blood_mac_cpu_paint_status(uint64_t host,uint64_t*out,uint64_t cap){
++    BORROW_SHELL(s,host);
++    if(!s||!s->cpu||!out||cap<4||![NSThread isMainThread])return 0;
++    UiCpuSurface*c=s->cpu;
++    uint64_t v[4]={c->painted_frame,c->painted_generation,c->accepted,c->generation};
++    memcpy(out,v,sizeof v);return 4;
++}
+ uint64_t blood_mac_cpu_raster_pixel(uint64_t host,uint64_t x,uint64_t y){
+     BORROW_SHELL(s,host);
+     if(!s||!s->cpu||!s->cpu->retained||![NSThread isMainThread]||x>=s->cpu->pixel_w||y>=s->cpu->pixel_h)return 0;
+@@ -3804,6 +3822,7 @@ uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text, uint64_t len
+ 
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return 0;
+     if (!s || !s->window) return 0;
+     @autoreleasepool {
+         NSString *str = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+@@ -4290,6 +4309,7 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
+ 
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);
++    if(s&&s->cpu)return scale_milli==1000?1:0; // fixed logical zoom in preview
+     if (!s || scale_milli == 0uLL) return 0u;
+     if (scale_milli < 750uLL) scale_milli = 750uLL;
+     // Panels resize to their logical content. Document windows zoom in place.
+diff --git a/pkg/ui/mac/ui_abi.h b/pkg/ui/mac/ui_abi.h
+index 94dda4f..1f77f1d 100644
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -226,4 +226,5 @@ void     ui_metal_destroy(UiMetal *m);
+ 
+ // Optional diagnostic CPU backing, no presentation authority. Values are process-local.
+ uint64_t blood_mac_cpu_raster_status(uint64_t host,uint64_t*out,uint64_t cap);
++uint64_t blood_mac_cpu_paint_status(uint64_t host,uint64_t*out,uint64_t cap);
+ uint64_t blood_mac_cpu_raster_pixel(uint64_t host,uint64_t x,uint64_t y);

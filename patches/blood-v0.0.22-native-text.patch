@@ -1,0 +1,909 @@
+diff --git a/pkg/ui/mac/metal_mac.m b/pkg/ui/mac/metal_mac.m
+index 3c86997..26903dd 100644
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -33,6 +33,7 @@
+ #include <string.h>
+ #include <dispatch/dispatch.h>
+ #include "ui_abi.h"
++#include "native_text.h"
+ #include "../ui_clips.h"
+ 
+ // C23 embeds the guarded types followed by the shaders as one NUL-terminated MSL string.
+@@ -87,18 +88,11 @@
+ // Release idle staging buffers and frost blur targets after this many consecutive unused frames.
+ #define IDLE_RELEASE_FRAMES    60u
+ #define FONT_ID_CAP            512u
+-#define FONT_CACHE_SIZE        256
+ #define WIDTH_CACHE_SIZE  4096
+ #define WIDTH_MAX_BYTES   96
+ #define CTFRAME_CACHE_SIZE 128
+ // Image ids are 1..MAX_IMAGES; 0 names none.
+ #define MAX_IMAGES       256
+-// TextRun.face slots 0..6 are the system faces; from FACE_USER on an app registers its own.
+-#define FACE_MONO         4
+-#define FACE_LIGHT        5
+-#define FACE_TABULAR_MONO 6
+-#define FACE_USER         16
+-#define FACE_SLOTS        256
+ // Overlay quads flagged QUAD_FROST that get a frosted backdrop in one frame; the rest draw unfrosted.
+ #define MAX_FROSTED      8
+ #define QUAD_FROST       16u
+@@ -249,14 +243,6 @@ @implementation UiReceiptMailbox
+ static _Atomic uint64_t g_receipt_device_seq = 0uLL;
+ static _Atomic uint64_t g_receipt_layer_seq = 0uLL;
+ 
+-typedef struct {
+-    uint16_t size_milli;
+-    uint8_t  face;
+-    CTFontRef font;
+-    // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
+-    uint64_t last_use;
+-} CachedFont;
+-
+ // Retained CTFontRef -> monotonic 32-bit generation ID table. Retaining the font while resident
+ // prevents malloc address reuse from aliasing a different CoreText cascade or evicted font, and
+ // evicting assigns strictly newer IDs so glyph_map keys never collide.
+@@ -307,13 +293,6 @@ @implementation UiReceiptMailbox
+     bool     color;
+ } GlyphBlit;
+ 
+-// A registered face: the descriptor CoreText makes a font of at any size (NULL for the system face),
+-// plus optional per-slot OpenType feature settings (guarded by font_mu).
+-typedef struct {
+-    CTFontDescriptorRef desc;
+-    CFArrayRef          features;
+-} FaceSlot;
+-
+ typedef struct {
+     uint32_t start[UI_MAX_DRAW_BAND + 1u];
+     uint32_t count[UI_MAX_DRAW_BAND + 1u];
+@@ -555,23 +534,17 @@ static inline uint32_t ui_max32(uint32_t a, uint32_t b) {
+     uint16_t                   color_shelf_y;
+     uint16_t                   color_shelf_h;
+     AtlasEntry                 glyph_map[GLYPH_HASH_SIZE];
+-    CachedFont                 fonts[FONT_CACHE_SIZE];
+-    FaceSlot                   faces[FACE_SLOTS];
++    UiNativeText               native_text;
+     Label                      labels[LABEL_SETS][LABEL_WAYS];
+     uint64_t                   label_clock;
+     WidthCacheEntry            width_cache[WIDTH_CACHE_SIZE];
+     // Guards width_cache and width_gen: measuring and face rebinding may run on different
+     // threads. calloc leaves it at OS_UNFAIR_LOCK_INIT. Never held across CoreText work.
+     os_unfair_lock             width_mu;
+-    // Guards fonts[] and the face table lookups: render, measuring and metrics may run on
+-    // different threads. calloc leaves both locks at OS_UNFAIR_LOCK_INIT.
+-    os_unfair_lock             font_mu;
+     uint64_t                   width_gen;
+     CTFrameCacheEntry          txb_frames[CTFRAME_CACHE_SIZE];
+     uint64_t                   txb_frame_clock;
+     os_unfair_lock             txb_frame_mu;
+-    uint32_t                   font_count;
+-    uint64_t                   font_clock;
+     FontIdEntry                font_ids[FONT_ID_CAP];
+     uint32_t                   font_id_count;
+     uint32_t                   next_font_id;
+@@ -893,186 +866,9 @@ static inline MTLStorageMode cpu_tex_storage_mode(id<MTLDevice> dev) {
+ #endif
+ }
+ 
+-// The CoreText weight trait of system weight w (0 regular, 1 medium, 2 semibold, 3 bold, 5 light).
+-static CGFloat weight_trait(uint8_t w) {
+-    if (w == FACE_LIGHT) return -0.40;
+-    return w == 0 ? 0.0 : (w == 1 ? 0.23 : (w == 2 ? 0.30 : 0.40));
+-}
+-
+-// `base` at weight w, or `base` itself when CoreText has no such weight of it.
+-static CTFontRef with_weight(CTFontRef base, CGFloat pt, uint8_t w) {
+-    if (!base || w == 0) return base;
+-    CGFloat wval = weight_trait(w);
+-    CFNumberRef wn = CFNumberCreate(NULL, kCFNumberCGFloatType, &wval);
+-    CFMutableDictionaryRef traits = wn ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-    if (traits) CFDictionarySetValue(traits, kCTFontWeightTrait, wn);
+-    CFMutableDictionaryRef attrs = traits ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-    if (attrs) CFDictionarySetValue(attrs, kCTFontTraitsAttribute, traits);
+-    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+-    CTFontRef weighted = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
+-    if (desc) CFRelease(desc);
+-    if (attrs) CFRelease(attrs);
+-    if (traits) CFRelease(traits);
+-    if (wn) CFRelease(wn);
+-    if (weighted) { CFRelease(base); return weighted; }
+-    return base;
+-}
+-
+-// Applies monospaced / tabular lining figures (kNumberSpacingType, kMonospacedNumbersSelector)
+-// and case-sensitive layout (kCaseSensitiveLayoutType, kCaseSensitiveLayoutOnSelector) so numeric
+-// counters and timers never jitter horizontally and ':' sits at digit height instead of dropping.
+-static CTFontRef with_tabular_digits(CTFontRef base, CGFloat pt) {
+-    if (!base) return NULL;
+-    static const int types[2] = { kNumberSpacingType, kCaseSensitiveLayoutType };
+-    static const int sels[2]  = { kMonospacedNumbersSelector, kCaseSensitiveLayoutOnSelector };
+-    CFMutableArrayRef farr = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
+-    for (int i = 0; i < 2 && farr; i++) {
+-        int ftype = types[i];
+-        int fsel = sels[i];
+-        CFNumberRef fn_type = CFNumberCreate(NULL, kCFNumberIntType, &ftype);
+-        CFNumberRef fn_sel = CFNumberCreate(NULL, kCFNumberIntType, &fsel);
+-        const void *fkeys[2] = { kCTFontFeatureTypeIdentifierKey, kCTFontFeatureSelectorIdentifierKey };
+-        const void *fvals[2] = { fn_type, fn_sel };
+-        CFDictionaryRef feat = (fn_type && fn_sel) ? CFDictionaryCreate(NULL, fkeys, fvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-        if (feat) CFArrayAppendValue(farr, feat);
+-        if (feat) CFRelease(feat);
+-        if (fn_sel) CFRelease(fn_sel);
+-        if (fn_type) CFRelease(fn_type);
+-    }
+-    const void *akeys[1] = { kCTFontFeatureSettingsAttribute };
+-    const void *avals[1] = { farr };
+-    CFDictionaryRef attrs = farr ? CFDictionaryCreate(NULL, akeys, avals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+-    CTFontRef tab = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
+-    if (desc) CFRelease(desc);
+-    if (attrs) CFRelease(attrs);
+-    if (farr) CFRelease(farr);
+-    if (tab) { CFRelease(base); return tab; }
+-    return base;
+-}
+-
+-// Applies a CoreText kCTFontFeatureSettingsAttribute array, consuming base on success.
+-static CTFontRef with_feature_array(CTFontRef base, CGFloat pt, CFArrayRef features) {
+-    if (!base || !features || CFArrayGetCount(features) == 0) return base;
+-    const void *akeys[1] = { kCTFontFeatureSettingsAttribute };
+-    const void *avals[1] = { features };
+-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, akeys, avals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+-    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+-    CTFontRef out = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
+-    if (desc) CFRelease(desc);
+-    if (attrs) CFRelease(attrs);
+-    if (out) { CFRelease(base); return out; }
+-    return base;
+-}
+-
+-// Attaches kCTFontOpticalSizeAttribute = pt to a system-face font so SF switches between its
+-// Text and Display optical designs at the exact drawn size instead of a fixed default.
+-static CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
+-    if (!base) return NULL;
+-    CTFontDescriptorRef base_desc = CTFontCopyFontDescriptor(base);
+-    if (!base_desc) return base;
+-    CFNumberRef opt = CFNumberCreate(NULL, kCFNumberCGFloatType, &pt);
+-    const void *keys[1] = { kCTFontOpticalSizeAttribute };
+-    const void *vals[1] = { opt };
+-    CFDictionaryRef attrs = opt ? CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateCopyWithAttributes(base_desc, attrs) : NULL;
+-    CTFontRef out = desc ? CTFontCreateWithFontDescriptor(desc, pt, NULL) : NULL;
+-    if (desc) CFRelease(desc);
+-    if (attrs) CFRelease(attrs);
+-    if (opt) CFRelease(opt);
+-    CFRelease(base_desc);
+-    if (out) { CFRelease(base); return out; }
+-    return base;
+-}
+-
+-// Caller holds font_mu.
+-static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face) {
+-    // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
+-    if (!m || size_milli == 0u) return NULL;
+-    for (uint32_t i = 0; i < m->font_count; i++) {
+-        if (m->fonts[i].size_milli == size_milli && m->fonts[i].face == face) {
+-            m->fonts[i].last_use = ++m->font_clock;
+-            return m->fonts[i].font;
+-        }
+-    }
+-    CGFloat pt = (CGFloat)size_milli / 16.0;
+-    if (pt < 6.0) pt = 6.0;
+-    CTFontRef base = NULL;
+-    bool system_face = false;
+-    if (m->faces[face].desc) {
+-        // A registered face carries its own family and weight; a slot nobody filled is the system face.
+-        base = CTFontCreateWithFontDescriptor(m->faces[face].desc, pt, NULL);
+-    }
+-    if (base) {
+-        // Registered and made: nothing more to choose.
+-    } else if (face == FACE_MONO) {
+-        // monospacedSystemFontOfSize:weight: resolves to SF Mono (.AppleSystemUIFontMonospaced-Regular).
+-        // CoreText's fixed-pitch UI font resolves to Menlo on macOS, so use it only as a fallback.
+-        // CTFontCreateWithName never answers NULL for a name it lacks: it substitutes another face.
+-        system_face = true;
+-        @autoreleasepool {
+-#if TARGET_OS_IOS
+-            UIFont *mono = [UIFont monospacedSystemFontOfSize:pt weight:UIFontWeightRegular];
+-            if (mono) base = (__bridge_retained CTFontRef)mono;
+-#else
+-            NSFont *mono = [NSFont monospacedSystemFontOfSize:pt weight:NSFontWeightRegular];
+-            if (mono) base = (__bridge_retained CTFontRef)mono;
+-#endif
+-        }
+-        if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, pt, NULL);
+-        if (!base) base = CTFontCreateWithName(CFSTR("Menlo-Regular"), pt, NULL);
+-    } else if (face == FACE_LIGHT) {
+-        system_face = true;
+-        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
+-        base = with_weight(base, pt, FACE_LIGHT);
+-    } else if (face == FACE_TABULAR_MONO) {
+-        system_face = true;
+-        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
+-        base = with_tabular_digits(base, pt);
+-        if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, pt, NULL);
+-    } else {
+-        system_face = true;
+-        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
+-        base = with_weight(base, pt, face < FACE_MONO ? face : 0);
+-    }
+-    if (!base) base = CTFontCreateWithName(CFSTR("Helvetica"), pt, NULL);
+-    if (!base) return NULL;
+-    if (system_face) base = with_optical_size(base, pt);
+-    if (m->faces[face].features) base = with_feature_array(base, pt, m->faces[face].features);
+-    // The cache always owns the face it returns: a new one takes a free slot, and a full cache
+-    // releases its coldest face before overwriting it, so a frame never adds an uncached +1
+-    // reference that nothing ever gives back. Evicting a face leaves the glyph atlas alone: each
+-    // CTFontRef is mapped via CFEqual to a monotonic 32-bit font_id (never a raw pointer tag), so
+-    // recreating the same face reuses its cached glyphs while a different face never collides.
+-    uint32_t slot;
+-    if (m->font_count < FONT_CACHE_SIZE) {
+-        slot = m->font_count++;
+-    } else {
+-        slot = 0;
+-        for (uint32_t i = 1; i < m->font_count; i++) {
+-            if (m->fonts[i].last_use < m->fonts[slot].last_use) slot = i;
+-        }
+-        if (m->fonts[slot].font) CFRelease(m->fonts[slot].font);
+-    }
+-    m->fonts[slot] = (CachedFont){ size_milli, face, base, ++m->font_clock };
+-    return base;
+-}
+-
+-// Returns a +1 retained CTFontRef so concurrent LRU eviction or face rebinding never frees a
+-// borrowed font while a caller is measuring, querying metrics, or shaping a run.
+ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features) {
+-    if (out_system_mono) *out_system_mono = false;
+-    if (out_has_features) *out_has_features = false;
+-    if (!m || size_milli == 0u) return NULL;
+-    os_unfair_lock_lock(&m->font_mu);
+-    CTFontRef font = get_font_locked(m, size_milli, face);
+-    if (font) CFRetain(font);
+-    if (out_system_mono) *out_system_mono = (face == FACE_MONO && m->faces[FACE_MONO].desc == NULL);
+-    if (out_has_features) *out_has_features = (m->faces[face].features != NULL);
+-    os_unfair_lock_unlock(&m->font_mu);
+-    return font;
++    return ui_ct_copy_font_with_meta(m ? &m->native_text : NULL, size_milli, face, out_system_mono, out_has_features);
+ }
+-
+ static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
+     return copy_font_with_meta(m, size_milli, face, NULL, NULL);
+ }
+@@ -1089,20 +885,6 @@ static void txb_frame_cache_clear(UiMetal *m) {
+     os_unfair_lock_unlock(&m->txb_frame_mu);
+ }
+ 
+-// Caller holds font_mu. Drops every cached CTFontRef built from slot `face`.
+-static void evict_cached_fonts_locked(UiMetal *m, uint8_t face) {
+-    uint32_t kept = 0;
+-    for (uint32_t i = 0; i < m->font_count; i++) {
+-        if (m->fonts[i].face == face) {
+-            if (m->fonts[i].font) CFRelease(m->fonts[i].font);
+-        } else {
+-            m->fonts[kept++] = m->fonts[i];
+-        }
+-    }
+-    for (uint32_t i = kept; i < m->font_count; i++) m->fonts[i] = (CachedFont){ 0 };
+-    m->font_count = kept;
+-}
+-
+ // Clears shaped frame/width caches and schedules a glyph-atlas/label/cp_glyph reset next frame.
+ // Caller must not hold font_mu.
+ static void invalidate_face_caches(UiMetal *m) {
+@@ -1114,72 +896,11 @@ static void invalidate_face_caches(UiMetal *m) {
+     atomic_fetch_or_explicit(&m->atlas_reset_bits, ATLAS_RESET_OTHER, memory_order_release);
+ }
+ 
+-// Atomically swaps slot `face`'s descriptor and drops every cached face made from `face` inside
+-// `font_mu`, then clears cached frames/widths and marks the glyph atlas for reset next frame.
+-// Preserves `m->faces[face].features` when `desc != NULL`; clears and releases it when
+-// `desc == NULL` (failed rebind resetting the slot to the fallback system face).
+ static void replace_face(UiMetal *m, uint8_t face, CTFontDescriptorRef desc) {
+-    CTFontDescriptorRef old_desc = NULL;
+-    CFArrayRef old_features = NULL;
+-    os_unfair_lock_lock(&m->font_mu);
+-    old_desc = m->faces[face].desc;
+-    m->faces[face].desc = desc;
+-    if (!desc) {
+-        old_features = m->faces[face].features;
+-        m->faces[face].features = NULL;
+-    }
+-    evict_cached_fonts_locked(m, face);
+-    os_unfair_lock_unlock(&m->font_mu);
+-    if (old_desc) CFRelease(old_desc);
+-    if (old_features) CFRelease(old_features);
++    ui_ct_replace_face(&m->native_text, face, desc);
+     invalidate_face_caches(m);
+ }
+ 
+-// A descriptor for the family (or PostScript name) `name` at system weight w, or NULL when no
+-// installed font matches.
+-static CTFontDescriptorRef family_desc(CFStringRef name, uint8_t w) {
+-    CTFontDescriptorRef found = NULL;
+-    CFStringRef keys[2] = { kCTFontFamilyNameAttribute, kCTFontNameAttribute };
+-    for (int k = 0; k < 2 && !found; k++) {
+-        CGFloat wval = weight_trait(w);
+-        CFNumberRef wn = CFNumberCreate(NULL, kCFNumberCGFloatType, &wval);
+-        CFMutableDictionaryRef traits = wn ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-        if (traits) CFDictionarySetValue(traits, kCTFontWeightTrait, wn);
+-        CFMutableDictionaryRef attrs = traits ? CFDictionaryCreateMutable(NULL, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+-        if (attrs) {
+-            CFDictionarySetValue(attrs, keys[k], name);
+-            if (k == 0) CFDictionarySetValue(attrs, kCTFontTraitsAttribute, traits);
+-        }
+-        CTFontDescriptorRef want = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
+-        if (want) {
+-            CFSetRef mandatory = CFSetCreate(NULL, (const void **)&keys[k], 1, &kCFTypeSetCallBacks);
+-            found = CTFontDescriptorCreateMatchingFontDescriptor(want, mandatory);
+-            if (mandatory) CFRelease(mandatory);
+-            CFRelease(want);
+-        }
+-        if (attrs) CFRelease(attrs);
+-        if (traits) CFRelease(traits);
+-        if (wn) CFRelease(wn);
+-    }
+-    return found;
+-}
+-
+-// The first face in the font file at `path` (.ttf, .otf, .ttc), or NULL when it is not one.
+-static CTFontDescriptorRef file_desc(const uint8_t *path, uint64_t len) {
+-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, path, (CFIndex)len, false);
+-    if (!url) return NULL;
+-    CFArrayRef all = CTFontManagerCreateFontDescriptorsFromURL(url);
+-    CFRelease(url);
+-    if (!all) return NULL;
+-    CTFontDescriptorRef first = NULL;
+-    if (CFArrayGetCount(all) > 0) {
+-        first = (CTFontDescriptorRef)CFArrayGetValueAtIndex(all, 0);
+-        if (first) CFRetain(first);
+-    }
+-    CFRelease(all);
+-    return first;
+-}
+-
+ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     if (!m || face < FACE_USER || face >= FACE_SLOTS || !spec || spec_len == 0 || spec_len > 4096) return false;
+     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
+@@ -1273,43 +994,13 @@ bool ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec,
+             pos = comma + 1u;
+         }
+     }
+-    CFArrayRef old_features = NULL;
+-    os_unfair_lock_lock(&m->font_mu);
+-    old_features = m->faces[face].features;
+-    m->faces[face].features = arr;
+-    evict_cached_fonts_locked(m, (uint8_t)face);
+-    os_unfair_lock_unlock(&m->font_mu);
+-    if (old_features) CFRelease(old_features);
++    ui_ct_replace_features(&m->native_text, (uint8_t)face, arr);
+     invalidate_face_caches(m);
+     return true;
+ }
+ 
+-// Exact size quantization (INTERFACE §1.4): floor(size_pt * 16 + 0.5), clamped to 1..65535,
+-// matching ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood bit-for-bit for finite sizes. Invalid/non-finite sizes return 0.
+-static uint16_t txb_size_milli(float size_pt) {
+-    if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
+-    if (size_pt >= 4095.9375f) return 65535u;
+-    long long sm = llround((double)size_pt * 16.0);
+-    if (sm < 1) sm = 1;
+-    return (uint16_t)sm;
+-}
+-
+-// CoreText ascent, descent (positive), leading and cap height in points of slot `face` at
+-// exactly `size_pt`, from the same CTFont TextRun drawing uses (unbound FACE_MONO drains its own
+-// autorelease pool on a cache miss).
+ bool ui_metal_font_metrics(UiMetal *m, float size_pt, uint32_t face, float out[4]) {
+-    if (!m || !out) return false;
+-    uint16_t sm = txb_size_milli(size_pt);
+-    if (sm == 0u) return false;
+-    uint8_t slot = face < FACE_SLOTS ? (uint8_t)face : 0u;
+-    CTFontRef font = copy_font(m, sm, slot);
+-    if (!font) return false;
+-    out[0] = (float)CTFontGetAscent(font);
+-    out[1] = (float)CTFontGetDescent(font);
+-    out[2] = (float)CTFontGetLeading(font);
+-    out[3] = (float)CTFontGetCapHeight(font);
+-    CFRelease(font);
+-    return true;
++    return m && ui_ct_font_metrics(&m->native_text, size_pt, face, out);
+ }
+ 
+ static inline uint64_t fnv1a_bytes(const uint8_t *bytes, uint32_t len) {
+@@ -1805,50 +1496,8 @@ float ui_metal_measure_text(
+             : (text_len <= 192u ? TRACE_W_BYPASS_97_192 : TRACE_W_BYPASS_193_PLUS));
+     }
+ 
+-    CTFontRef font = NULL;
+-    if (custom_family) {
+-        CGFloat pt = (CGFloat)size_milli / 16.0;
+-        if (pt < 6.0) pt = 6.0;
+-        CTFontDescriptorRef desc = NULL;
+-        if (memchr(family, '/', (size_t)family_len) != NULL) {
+-            desc = file_desc(family, family_len);
+-        } else {
+-            CFStringRef fname = CFStringCreateWithBytes(NULL, family, (CFIndex)family_len, kCFStringEncodingUTF8, false);
+-            if (fname) {
+-                desc = family_desc(fname, (uint8_t)(weight > 3u ? 3u : weight));
+-                CFRelease(fname);
+-            }
+-        }
+-        if (desc) {
+-            font = CTFontCreateWithFontDescriptor(desc, pt, NULL);
+-            CFRelease(desc);
+-            if (font && memchr(family, '/', (size_t)family_len) != NULL && weight > 0u) {
+-                font = with_weight(font, pt, (uint8_t)(weight > 3u ? 3u : weight));
+-            }
+-        }
+-        if (!font) font = copy_font(m, size_milli, (uint8_t)(weight <= FACE_MONO ? weight : 0u));
+-    } else {
+-        font = copy_font(m, size_milli, face);
+-    }
+-    if (!font) return 0.0f;
+-
+-    CFStringRef str = CFStringCreateWithBytesNoCopy(NULL, text, (CFIndex)text_len, kCFStringEncodingUTF8, false, kCFAllocatorNull);
+-    if (!str) {
+-        CFRelease(font);
+-        return 0.0f;
+-    }
+-    const void *keys[1] = { kCTFontAttributeName };
+-    const void *vals[1] = { font };
+-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+-    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
+-    CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
+-    double tw = line ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0.0;
+-    if (line) CFRelease(line);
+-    if (astr) CFRelease(astr);
+-    if (attrs) CFRelease(attrs);
+-    CFRelease(str);
+-    CFRelease(font);
+-    float out_pt = tw > 0.0 ? (float)tw : 0.0f;
++    float out_pt = 0.0f;
++    if (!ui_ct_measure_uncached(&m->native_text, text, text_len, size_milli, weight, family, family_len, &out_pt)) return 0.0f;
+ 
+     if (cacheable) {
+         // Look the slot up again under the lock; a face rebound meanwhile (new width_gen)
+@@ -7401,15 +7050,7 @@ void ui_metal_destroy(UiMetal *m) {
+     clear_font_ids(m);
+     free(m->cp_glyphs);
+     m->cp_glyphs = NULL;
+-    for (uint32_t i = 0; i < m->font_count; i++) {
+-        if (m->fonts[i].font) CFRelease(m->fonts[i].font);
+-    }
+-    for (uint32_t i = 0; i < FACE_SLOTS; i++) {
+-        if (m->faces[i].desc) CFRelease(m->faces[i].desc);
+-        m->faces[i].desc = NULL;
+-        if (m->faces[i].features) CFRelease(m->faces[i].features);
+-        m->faces[i].features = NULL;
+-    }
++    ui_ct_destroy(&m->native_text);
+     for (uint32_t i = 0; i < MAX_IMAGES; i++) m->images[i] = nil;
+     clear_image_ring(m);
+     // Drop every pointer before the bytes go away, so a late handler or a double destroy can
+diff --git a/pkg/ui/mac/native_text.h b/pkg/ui/mac/native_text.h
+new file mode 100644
+index 0000000..3acaa34
+--- /dev/null
++++ b/pkg/ui/mac/native_text.h
+@@ -0,0 +1,419 @@
++// Native CoreText face cache and uncached measurement; independent of Metal, drawable or atlas.
++// Keep width/shape/glyph cache invalidation in the owning renderer.
++#pragma once
++#import <Foundation/Foundation.h>
++#import <TargetConditionals.h>
++#if TARGET_OS_IOS
++#import <UIKit/UIKit.h>
++#else
++#import <AppKit/AppKit.h>
++#endif
++#import <CoreText/CoreText.h>
++#include <os/lock.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#define FONT_CACHE_SIZE 256
++// TextRun.face slots 0..6 are the system faces; from FACE_USER on an app registers its own.
++#define FACE_MONO         4
++#define FACE_LIGHT        5
++#define FACE_TABULAR_MONO 6
++#define FACE_USER         16
++#define FACE_SLOTS        256
++typedef struct {
++    uint16_t size_milli;
++    uint8_t  face;
++    CTFontRef font;
++    // The cache's own tick when this face was last asked for, so a full cache evicts the coldest.
++    uint64_t last_use;
++} CachedFont;
++
++// A registered face: the descriptor CoreText makes a font of at any size (NULL for the system face),
++// plus optional per-slot OpenType feature settings (guarded by font_mu).
++typedef struct {
++    CTFontDescriptorRef desc;
++    CFArrayRef          features;
++} FaceSlot;
++
++typedef struct {
++    CachedFont fonts[FONT_CACHE_SIZE];
++    FaceSlot faces[FACE_SLOTS];
++    os_unfair_lock font_mu; // zero-initialized, same as the old UiMetal fields
++    uint32_t font_count;
++    uint64_t font_clock;
++} UiNativeText; // never copy after initializing; owner serializes destruction.
++
++// The CoreText weight trait of system weight w (0 regular, 1 medium, 2 semibold, 3 bold, 5 light).
++static inline CGFloat weight_trait(uint8_t w) {
++    if (w == FACE_LIGHT) return -0.40;
++    return w == 0 ? 0.0 : (w == 1 ? 0.23 : (w == 2 ? 0.30 : 0.40));
++}
++
++// `base` at weight w, or `base` itself when CoreText has no such weight of it.
++static inline CTFontRef with_weight(CTFontRef base, CGFloat pt, uint8_t w) {
++    if (!base || w == 0) return base;
++    CGFloat wval = weight_trait(w);
++    CFNumberRef wn = CFNumberCreate(NULL, kCFNumberCGFloatType, &wval);
++    CFMutableDictionaryRef traits = wn ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    if (traits) CFDictionarySetValue(traits, kCTFontWeightTrait, wn);
++    CFMutableDictionaryRef attrs = traits ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    if (attrs) CFDictionarySetValue(attrs, kCTFontTraitsAttribute, traits);
++    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
++    CTFontRef weighted = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
++    if (desc) CFRelease(desc);
++    if (attrs) CFRelease(attrs);
++    if (traits) CFRelease(traits);
++    if (wn) CFRelease(wn);
++    if (weighted) { CFRelease(base); return weighted; }
++    return base;
++}
++
++// Applies monospaced / tabular lining figures (kNumberSpacingType, kMonospacedNumbersSelector)
++// and case-sensitive layout (kCaseSensitiveLayoutType, kCaseSensitiveLayoutOnSelector) so numeric
++// counters and timers never jitter horizontally and ':' sits at digit height instead of dropping.
++static inline CTFontRef with_tabular_digits(CTFontRef base, CGFloat pt) {
++    if (!base) return NULL;
++    static const int types[2] = { kNumberSpacingType, kCaseSensitiveLayoutType };
++    static const int sels[2]  = { kMonospacedNumbersSelector, kCaseSensitiveLayoutOnSelector };
++    CFMutableArrayRef farr = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
++    for (int i = 0; i < 2 && farr; i++) {
++        int ftype = types[i];
++        int fsel = sels[i];
++        CFNumberRef fn_type = CFNumberCreate(NULL, kCFNumberIntType, &ftype);
++        CFNumberRef fn_sel = CFNumberCreate(NULL, kCFNumberIntType, &fsel);
++        const void *fkeys[2] = { kCTFontFeatureTypeIdentifierKey, kCTFontFeatureSelectorIdentifierKey };
++        const void *fvals[2] = { fn_type, fn_sel };
++        CFDictionaryRef feat = (fn_type && fn_sel) ? CFDictionaryCreate(NULL, fkeys, fvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++        if (feat) CFArrayAppendValue(farr, feat);
++        if (feat) CFRelease(feat);
++        if (fn_sel) CFRelease(fn_sel);
++        if (fn_type) CFRelease(fn_type);
++    }
++    const void *akeys[1] = { kCTFontFeatureSettingsAttribute };
++    const void *avals[1] = { farr };
++    CFDictionaryRef attrs = farr ? CFDictionaryCreate(NULL, akeys, avals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
++    CTFontRef tab = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
++    if (desc) CFRelease(desc);
++    if (attrs) CFRelease(attrs);
++    if (farr) CFRelease(farr);
++    if (tab) { CFRelease(base); return tab; }
++    return base;
++}
++
++// Applies a CoreText kCTFontFeatureSettingsAttribute array, consuming base on success.
++static inline CTFontRef with_feature_array(CTFontRef base, CGFloat pt, CFArrayRef features) {
++    if (!base || !features || CFArrayGetCount(features) == 0) return base;
++    const void *akeys[1] = { kCTFontFeatureSettingsAttribute };
++    const void *avals[1] = { features };
++    CFDictionaryRef attrs = CFDictionaryCreate(NULL, akeys, avals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
++    CTFontRef out = desc ? CTFontCreateCopyWithAttributes(base, pt, NULL, desc) : NULL;
++    if (desc) CFRelease(desc);
++    if (attrs) CFRelease(attrs);
++    if (out) { CFRelease(base); return out; }
++    return base;
++}
++
++// Attaches kCTFontOpticalSizeAttribute = pt to a system-face font so SF switches between its
++// Text and Display optical designs at the exact drawn size instead of a fixed default.
++static inline CTFontRef with_optical_size(CTFontRef base, CGFloat pt) {
++    if (!base) return NULL;
++    CTFontDescriptorRef base_desc = CTFontCopyFontDescriptor(base);
++    if (!base_desc) return base;
++    CFNumberRef opt = CFNumberCreate(NULL, kCFNumberCGFloatType, &pt);
++    const void *keys[1] = { kCTFontOpticalSizeAttribute };
++    const void *vals[1] = { opt };
++    CFDictionaryRef attrs = opt ? CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++    CTFontDescriptorRef desc = attrs ? CTFontDescriptorCreateCopyWithAttributes(base_desc, attrs) : NULL;
++    CTFontRef out = desc ? CTFontCreateWithFontDescriptor(desc, pt, NULL) : NULL;
++    if (desc) CFRelease(desc);
++    if (attrs) CFRelease(attrs);
++    if (opt) CFRelease(opt);
++    CFRelease(base_desc);
++    if (out) { CFRelease(base); return out; }
++    return base;
++}
++
++// Caller holds font_mu.
++static inline CTFontRef get_font_locked(UiNativeText *m, uint16_t size_milli, uint8_t face) {
++    // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
++    if (!m || size_milli == 0u) return NULL;
++    for (uint32_t i = 0; i < m->font_count; i++) {
++        if (m->fonts[i].size_milli == size_milli && m->fonts[i].face == face) {
++            m->fonts[i].last_use = ++m->font_clock;
++            return m->fonts[i].font;
++        }
++    }
++    CGFloat pt = (CGFloat)size_milli / 16.0;
++    if (pt < 6.0) pt = 6.0;
++    CTFontRef base = NULL;
++    bool system_face = false;
++    if (m->faces[face].desc) {
++        // A registered face carries its own family and weight; a slot nobody filled is the system face.
++        base = CTFontCreateWithFontDescriptor(m->faces[face].desc, pt, NULL);
++    }
++    if (base) {
++        // Registered and made: nothing more to choose.
++    } else if (face == FACE_MONO) {
++        // monospacedSystemFontOfSize:weight: resolves to SF Mono (.AppleSystemUIFontMonospaced-Regular).
++        // CoreText's fixed-pitch UI font resolves to Menlo on macOS, so use it only as a fallback.
++        // CTFontCreateWithName never answers NULL for a name it lacks: it substitutes another face.
++        system_face = true;
++        @autoreleasepool {
++#if TARGET_OS_IOS
++            UIFont *mono = [UIFont monospacedSystemFontOfSize:pt weight:UIFontWeightRegular];
++            if (mono) base = (__bridge_retained CTFontRef)mono;
++#else
++            NSFont *mono = [NSFont monospacedSystemFontOfSize:pt weight:NSFontWeightRegular];
++            if (mono) base = (__bridge_retained CTFontRef)mono;
++#endif
++        }
++        if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, pt, NULL);
++        if (!base) base = CTFontCreateWithName(CFSTR("Menlo-Regular"), pt, NULL);
++    } else if (face == FACE_LIGHT) {
++        system_face = true;
++        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
++        base = with_weight(base, pt, FACE_LIGHT);
++    } else if (face == FACE_TABULAR_MONO) {
++        system_face = true;
++        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
++        base = with_tabular_digits(base, pt);
++        if (!base) base = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, pt, NULL);
++    } else {
++        system_face = true;
++        base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, pt, NULL);
++        base = with_weight(base, pt, face < FACE_MONO ? face : 0);
++    }
++    if (!base) base = CTFontCreateWithName(CFSTR("Helvetica"), pt, NULL);
++    if (!base) return NULL;
++    if (system_face) base = with_optical_size(base, pt);
++    if (m->faces[face].features) base = with_feature_array(base, pt, m->faces[face].features);
++    // The cache always owns the face it returns: a new one takes a free slot, and a full cache
++    // releases its coldest face before overwriting it, so a frame never adds an uncached +1
++    // reference that nothing ever gives back. Evicting a face leaves the glyph atlas alone: each
++    // CTFontRef is mapped via CFEqual to a monotonic 32-bit font_id (never a raw pointer tag), so
++    // recreating the same face reuses its cached glyphs while a different face never collides.
++    uint32_t slot;
++    if (m->font_count < FONT_CACHE_SIZE) {
++        slot = m->font_count++;
++    } else {
++        slot = 0;
++        for (uint32_t i = 1; i < m->font_count; i++) {
++            if (m->fonts[i].last_use < m->fonts[slot].last_use) slot = i;
++        }
++        if (m->fonts[slot].font) CFRelease(m->fonts[slot].font);
++    }
++    m->fonts[slot] = (CachedFont){ size_milli, face, base, ++m->font_clock };
++    return base;
++}
++
++// Returns a +1 retained CTFontRef so concurrent LRU eviction or face rebinding never frees a
++// borrowed font while a caller is measuring, querying metrics, or shaping a run.
++static inline CTFontRef ui_ct_copy_font_with_meta(UiNativeText *m, uint16_t size_milli, uint8_t face, bool *out_system_mono, bool *out_has_features) {
++    if (out_system_mono) *out_system_mono = false;
++    if (out_has_features) *out_has_features = false;
++    if (!m || size_milli == 0u) return NULL;
++    os_unfair_lock_lock(&m->font_mu);
++    CTFontRef font = get_font_locked(m, size_milli, face);
++    if (font) CFRetain(font);
++    if (out_system_mono) *out_system_mono = (face == FACE_MONO && m->faces[FACE_MONO].desc == NULL);
++    if (out_has_features) *out_has_features = (m->faces[face].features != NULL);
++    os_unfair_lock_unlock(&m->font_mu);
++    return font;
++}
++
++static inline CTFontRef ui_ct_copy_font(UiNativeText *m, uint16_t size_milli, uint8_t face) {
++    return ui_ct_copy_font_with_meta(m, size_milli, face, NULL, NULL);
++}
++
++// Caller holds font_mu. Drops every cached CTFontRef built from slot `face`.
++static inline void evict_cached_fonts_locked(UiNativeText *m, uint8_t face) {
++    uint32_t kept = 0;
++    for (uint32_t i = 0; i < m->font_count; i++) {
++        if (m->fonts[i].face == face) {
++            if (m->fonts[i].font) CFRelease(m->fonts[i].font);
++        } else {
++            m->fonts[kept++] = m->fonts[i];
++        }
++    }
++    for (uint32_t i = kept; i < m->font_count; i++) m->fonts[i] = (CachedFont){ 0 };
++    m->font_count = kept;
++}
++
++// Atomically swaps slot `face`'s descriptor and drops every cached face made from `face` inside
++// `font_mu`, renderer invalidation remains the caller’s responsibility.
++// Preserves `m->faces[face].features` when `desc != NULL`; clears and releases it when
++// `desc == NULL` (failed rebind resetting the slot to the fallback system face).
++static inline void ui_ct_replace_face(UiNativeText *m, uint8_t face, CTFontDescriptorRef desc) {
++    CTFontDescriptorRef old_desc = NULL;
++    CFArrayRef old_features = NULL;
++    os_unfair_lock_lock(&m->font_mu);
++    old_desc = m->faces[face].desc;
++    m->faces[face].desc = desc;
++    if (!desc) {
++        old_features = m->faces[face].features;
++        m->faces[face].features = NULL;
++    }
++    evict_cached_fonts_locked(m, face);
++    os_unfair_lock_unlock(&m->font_mu);
++    if (old_desc) CFRelease(old_desc);
++    if (old_features) CFRelease(old_features);
++}
++
++// A descriptor for the family (or PostScript name) `name` at system weight w, or NULL when no
++// installed font matches.
++static inline CTFontDescriptorRef family_desc(CFStringRef name, uint8_t w) {
++    CTFontDescriptorRef found = NULL;
++    CFStringRef keys[2] = { kCTFontFamilyNameAttribute, kCTFontNameAttribute };
++    for (int k = 0; k < 2 && !found; k++) {
++        CGFloat wval = weight_trait(w);
++        CFNumberRef wn = CFNumberCreate(NULL, kCFNumberCGFloatType, &wval);
++        CFMutableDictionaryRef traits = wn ? CFDictionaryCreateMutable(NULL, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++        if (traits) CFDictionarySetValue(traits, kCTFontWeightTrait, wn);
++        CFMutableDictionaryRef attrs = traits ? CFDictionaryCreateMutable(NULL, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
++        if (attrs) {
++            CFDictionarySetValue(attrs, keys[k], name);
++            if (k == 0) CFDictionarySetValue(attrs, kCTFontTraitsAttribute, traits);
++        }
++        CTFontDescriptorRef want = attrs ? CTFontDescriptorCreateWithAttributes(attrs) : NULL;
++        if (want) {
++            CFSetRef mandatory = CFSetCreate(NULL, (const void **)&keys[k], 1, &kCFTypeSetCallBacks);
++            found = CTFontDescriptorCreateMatchingFontDescriptor(want, mandatory);
++            if (mandatory) CFRelease(mandatory);
++            CFRelease(want);
++        }
++        if (attrs) CFRelease(attrs);
++        if (traits) CFRelease(traits);
++        if (wn) CFRelease(wn);
++    }
++    return found;
++}
++
++// The first face in the font file at `path` (.ttf, .otf, .ttc), or NULL when it is not one.
++static inline CTFontDescriptorRef file_desc(const uint8_t *path, uint64_t len) {
++    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, path, (CFIndex)len, false);
++    if (!url) return NULL;
++    CFArrayRef all = CTFontManagerCreateFontDescriptorsFromURL(url);
++    CFRelease(url);
++    if (!all) return NULL;
++    CTFontDescriptorRef first = NULL;
++    if (CFArrayGetCount(all) > 0) {
++        first = (CTFontDescriptorRef)CFArrayGetValueAtIndex(all, 0);
++        if (first) CFRetain(first);
++    }
++    CFRelease(all);
++    return first;
++}
++
++// Exact size quantization (INTERFACE §1.4): floor(size_pt * 16 + 0.5), clamped to 1..65535,
++// matching ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood bit-for-bit for finite sizes. Invalid/non-finite sizes return 0.
++static inline uint16_t txb_size_milli(float size_pt) {
++    if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
++    if (size_pt >= 4095.9375f) return 65535u;
++    long long sm = llround((double)size_pt * 16.0);
++    if (sm < 1) sm = 1;
++    return (uint16_t)sm;
++}
++
++// CoreText ascent, descent (positive), leading and cap height in points of slot `face` at
++// exactly `size_pt`, from the same CTFont TextRun drawing uses (unbound FACE_MONO drains its own
++// autorelease pool on a cache miss).
++static inline bool ui_ct_font_metrics(UiNativeText *m, float size_pt, uint32_t face, float out[4]) {
++    if (!m || !out) return false;
++    uint16_t sm = txb_size_milli(size_pt);
++    if (sm == 0u) return false;
++    uint8_t slot = face < FACE_SLOTS ? (uint8_t)face : 0u;
++    CTFontRef font = ui_ct_copy_font(m, sm, slot);
++    if (!font) return false;
++    out[0] = (float)CTFontGetAscent(font);
++    out[1] = (float)CTFontGetDescent(font);
++    out[2] = (float)CTFontGetLeading(font);
++    out[3] = (float)CTFontGetCapHeight(font);
++    CFRelease(font);
++    return true;
++}
++
++static inline void ui_ct_replace_features(UiNativeText *m, uint8_t face, CFArrayRef arr) {
++    CFArrayRef old_features = NULL;
++    os_unfair_lock_lock(&m->font_mu);
++    old_features = m->faces[face].features;
++    m->faces[face].features = arr;
++    evict_cached_fonts_locked(m, face);
++    os_unfair_lock_unlock(&m->font_mu);
++    if (old_features) CFRelease(old_features);
++}
++static inline void ui_ct_destroy(UiNativeText *m) {
++    for (uint32_t i = 0; i < m->font_count; i++) {
++        if (m->fonts[i].font) CFRelease(m->fonts[i].font);
++    }
++    for (uint32_t i = 0; i < FACE_SLOTS; i++) {
++        if (m->faces[i].desc) CFRelease(m->faces[i].desc);
++        m->faces[i].desc = NULL;
++        if (m->faces[i].features) CFRelease(m->faces[i].features);
++        m->faces[i].features = NULL;
++    }
++    memset(m, 0, sizeof *m);
++}
++
++// Returns false where the old uncached path returned before inserting into the width cache.
++static inline bool ui_ct_measure_uncached(UiNativeText *m, const uint8_t *text, uint64_t text_len,
++    uint16_t size_milli, uint32_t weight, const uint8_t *family, uint64_t family_len, float *out) {
++    bool custom_family = family != NULL && family_len > 0 && family_len <= 4096u;
++    uint8_t face = (uint8_t)(weight < FACE_SLOTS ? weight : 0u);
++    CTFontRef font = NULL;
++    if (custom_family) {
++        CGFloat pt = (CGFloat)size_milli / 16.0;
++        if (pt < 6.0) pt = 6.0;
++        CTFontDescriptorRef desc = NULL;
++        if (memchr(family, '/', (size_t)family_len) != NULL) {
++            desc = file_desc(family, family_len);
++        } else {
++            CFStringRef fname = CFStringCreateWithBytes(NULL, family, (CFIndex)family_len, kCFStringEncodingUTF8, false);
++            if (fname) {
++                desc = family_desc(fname, (uint8_t)(weight > 3u ? 3u : weight));
++                CFRelease(fname);
++            }
++        }
++        if (desc) {
++            font = CTFontCreateWithFontDescriptor(desc, pt, NULL);
++            CFRelease(desc);
++            if (font && memchr(family, '/', (size_t)family_len) != NULL && weight > 0u) {
++                font = with_weight(font, pt, (uint8_t)(weight > 3u ? 3u : weight));
++            }
++        }
++        if (!font) font = ui_ct_copy_font(m, size_milli, (uint8_t)(weight <= FACE_MONO ? weight : 0u));
++    } else {
++        font = ui_ct_copy_font(m, size_milli, face);
++    }
++    if (!font) return false;
++
++    CFStringRef str = CFStringCreateWithBytesNoCopy(NULL, text, (CFIndex)text_len, kCFStringEncodingUTF8, false, kCFAllocatorNull);
++    if (!str) {
++        CFRelease(font);
++        return false;
++    }
++    const void *keys[1] = { kCTFontAttributeName };
++    const void *vals[1] = { font };
++    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++    CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
++    CTLineRef line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
++    double tw = line ? CTLineGetTypographicBounds(line, NULL, NULL, NULL) : 0.0;
++    if (line) CFRelease(line);
++    if (astr) CFRelease(astr);
++    if (attrs) CFRelease(attrs);
++    CFRelease(str);
++    CFRelease(font);
++    *out = tw > 0.0 ? (float)tw : 0.0f;
++    return true;
++
++}
++static inline float ui_ct_measure_text(UiNativeText *m, const uint8_t *text, uint64_t len,
++    float size_pt, uint32_t face, const uint8_t *family, uint64_t family_len) {
++    if (!m || !text || !len || len > 1048576u || !(size_pt > 0.0f) || !isfinite(size_pt)) return 0.0f;
++    float out = 0.0f;
++    (void)ui_ct_measure_uncached(m,text,len,txb_size_milli(size_pt),face,family,family_len,&out);
++    return out;
++}

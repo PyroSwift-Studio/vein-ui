@@ -1,0 +1,6 @@
+7ddc32f7926fe3471db97d8962414c4a6167e587c051dc8723aee9231245d16d  pkg/ui/mac/shell_mac.m
+16d2ac88c401285baa9514a573d8b0f085c17cfe1db29153268acecc5e1f87c9  pkg/ui/mac/ui_abi.h
+77bbb965274dc7b77918f24d32256897e24fe2a19a7a38ed20d4143857895f4d  pkg/ui/mac/native_cpu_raster.h
+4151dd93e78fcfbf05472ef56ebc9213bd8bbc5afd464f80f0999e97c409da9f  pkg/ui/mac/native_text_layout.h
+116e5fdb42600977d03f3967adf22a4eca593cfc5da9f1ec2261b8f16dc4050b  pkg/ui/mac/native_text.h
+ef9e4ebc3d4b24fa70f307b88614909ee7a906ff0b07e6711651df86702a0c2d  pkg/ui/mac/native_text_offsets.h
