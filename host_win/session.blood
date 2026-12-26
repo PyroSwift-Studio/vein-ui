@@ -8,12 +8,15 @@ pub struct PendingWinReceipt {
     window_id: u64
     stamp: ui.authority.Stamp
     submit_serial: u64
+    onscreen: bool
 }
 
-@derive(Copy, Eq, Show)
+// FrameReceipt has no Show implementation on the pinned 0.0.22 compiler.
+@derive(Copy, Eq)
 pub enum WinReceiptOutcome {
     None
     Promoted { receipt: vein_ui_engine.FrameReceipt }
+    DisplayedInputHeld { receipt: vein_ui_engine.FrameReceipt }
     Dropped { receipt: vein_ui_engine.FrameReceipt }
     Unknown { receipt: vein_ui_engine.FrameReceipt }
     RejectedStale
@@ -81,7 +84,7 @@ priv fn query_adapter(handle: u64) -> Option<WinAdapterDesc> needs { ui.WinRecei
 
 /// Host-owned native Windows D3D12/DirectComposition window + Vein retained tree session (`#3`).
 /// Consumers cannot invoke `Tree.confirm_present` directly; snapshot promotion occurs
-/// strictly when `WinReceiptHost` delivers a DXGI swapchain + D3D12 fence receipt with matching
+/// strictly when `WinReceiptHost` delivers an exact DXGI statistics witness and retired GPU fence with matching
 /// `(host_handle, device_gen, layer_gen, window_id, stamp_rev, submit_serial)` and
 /// strictly positive `presented_ns`.
 pub linear struct WinSession {
@@ -101,6 +104,13 @@ pub linear struct WinSession {
     priv logical_h: f32 = 0.0
     priv pointer_x: f32 = -1.0
     priv pointer_y: f32 = -1.0
+    priv input_generation: u64 = 0u64
+    priv last_input_sequence: u64 = 0u64
+    priv capture_sequence: u64 = 0u64
+    priv capture_generation: u64 = 0u64
+    priv composition_sequence: u64 = 0u64
+    priv composition_generation: u64 = 0u64
+    priv held_focus_owner: Option<ui.authority.Owner> = .None
 }
 
 pub fn WinSession.open(
@@ -221,14 +231,14 @@ pub fn WinSession.adopt(
     let WinSession {
         window, tree, host_handle, window_id, device_gen, layer_gen,
         pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats,
-        logical_w, logical_h, pointer_x, pointer_y
+        logical_w, logical_h, pointer_x, pointer_y, input_generation, last_input_sequence, capture_sequence, capture_generation, composition_sequence, composition_generation, held_focus_owner
     } = move s
     if closed || host_handle == 0u64 {
         return WinSession {
             window: move window, tree: move tree, host_handle, window_id,
             device_gen, layer_gen, pending, last_finalized_serial,
             last_confirmed, last_outcome, closed, stats,
-            logical_w, logical_h, pointer_x, pointer_y
+            logical_w, logical_h, pointer_x, pointer_y, input_generation, last_input_sequence, capture_sequence, capture_generation, composition_sequence, composition_generation, held_focus_owner
         }
     }
     let detached = window.detach()
@@ -259,6 +269,7 @@ pub fn WinSession.adopt(
         return move out
     }
     out.host_handle = out.window.host_handle()
+    out.revoke_native_input()
     out.sync_identity()
     move out
 }
@@ -268,25 +279,68 @@ pub fn WinSession.post_event(s: WinSession, kind: u32, mods: u32, a: i32, b: i32
     s.window.post_event(kind, mods, a, b)
 }
 
-pub fn WinSession.poll_events(mut s: WinSession, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return 0u64 }
-    s.window.poll(wait_ms, mut ev)
+pub fn empty_win_host_event() -> ui.WinHostEvent {
+    ui.WinHostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64,
+        host_handle: 0u64, generation: 0u64, sequence: 0u64 }
 }
 
-pub fn WinSession.route_host_event(mut s: WinSession, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
-    if ev.kind == ui.engine.EV_QUIT { return false }
-    if s.closed || !s.window.is_open() { return false }
-    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
-        s.pointer_x = ev.a.to_f32() / 16.0
-        s.pointer_y = ev.b.to_f32() / 16.0
-    } else if ev.kind == ui.engine.EV_RESIZE {
-        s.logical_w = ev.a.to_f32() / 16.0
-        s.logical_h = ev.b.to_f32() / 16.0
+pub fn WinSession.poll_events(mut s: WinSession, wait_ms: u64, mut ev: [ui.WinHostEvent]) -> u64 needs { ui.WinReceiptHost } {
+    if s.closed || !s.window.is_open() { return 0u64 }
+    ui.WinReceiptHost.input_poll(s.host_handle, wait_ms, mut ev)
+}
+
+fn win_raw_event(ev: ui.WinHostEvent) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: ev.a, b: ev.b, t_ns: ev.t_ns }
+}
+
+/// A native record's generation was fixed at enqueue, not at poll or route.
+fn WinSession.accept_native_input(mut s: WinSession, ev: ui.WinHostEvent) -> bool needs { ui.WinReceiptHost } {
+    if s.closed || ev.host_handle != s.host_handle || ev.generation == 0u64 ||
+        ev.generation != s.input_generation || ev.sequence <= s.last_input_sequence { return false }
+    s.sync_identity()
+    if ev.generation != s.input_generation ||
+        ui.WinReceiptHost.input_current(s.host_handle) != ev.generation || !s.tree.display_current() { return false }
+    s.last_input_sequence = ev.sequence
+    true
+}
+
+fn WinSession.hold_native_input(mut s: WinSession, serial: u64) needs { ui.WinReceiptHost } {
+    if s.input_generation != 0u64 {
+        s.held_focus_owner = s.focused_owner()
     }
-    if s.window.event_input(ev, s.pointer_x, s.pointer_y) is .Some(inp) {
-        if inp is .Resize { .. } { s.sync_identity() }
-        s.tree.input(inp)
-    }
+    s.input_generation = 0u64
+    let _ = ui.WinReceiptHost.input_hold(s.host_handle, serial)
+}
+
+fn WinSession.focused_owner(s: WinSession) -> Option<ui.authority.Owner> {
+    let .Some(p) = s.tree.control(s.tree.focused()) else { return .None }
+    .Some(p.target.owner)
+}
+
+fn WinSession.close_native_input(mut s: WinSession) needs { ui.WinReceiptHost } {
+    s.input_generation = 0u64
+    s.held_focus_owner = .None
+    s.capture_sequence = 0u64
+    s.capture_generation = 0u64
+    s.composition_sequence = 0u64
+    s.composition_generation = 0u64
+    let _ = ui.WinReceiptHost.input_hold(s.host_handle, 0u64)
+}
+
+fn WinSession.revoke_native_input(mut s: WinSession) needs { ui.WinReceiptHost } {
+    s.close_native_input()
+    s.tree.revoke_presentation_authority()
+}
+
+fn WinSession.settle_unwitnessed(mut s: WinSession, sub: ui.authority.Submission) needs { ui.WinReceiptHost } {
+    s.close_native_input()
+    s.tree.settle_unwitnessed_present(sub)
+}
+
+pub fn WinSession.route_host_event(mut s: WinSession, ev: ui.WinHostEvent) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
+    if ev.host_handle != s.host_handle { return true }
+    if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return false }
+    let _ = s.route_ime_host_event(ev)
     true
 }
 
@@ -307,15 +361,19 @@ priv fn WinSession.retire_pending_as_dropped(mut s: WinSession) {
 
 fn WinSession.sync_identity(mut s: WinSession) needs { ui.WinReceiptHost } {
     let .Some(ident) = query_identity(s.host_handle) else {
-        s.device_gen = 0u64
-        s.layer_gen = 0u64
-        s.retire_pending_as_dropped()
+        if s.device_gen != 0u64 || s.layer_gen != 0u64 {
+            s.device_gen = 0u64
+            s.layer_gen = 0u64
+            s.retire_pending_as_dropped()
+            s.revoke_native_input()
+        }
         return
     }
     if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
         s.device_gen = ident.device_gen
         s.layer_gen = ident.layer_gen
         s.retire_pending_as_dropped()
+        s.revoke_native_input()
     }
 }
 
@@ -327,6 +385,7 @@ priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> 
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }
     if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        if !offscreen { s.tree.disable_presentation_input() }
         let empty: [u8; 0] = []
         let _ = if offscreen {
             s.window.flush_offscreen(empty, kind, false)
@@ -361,6 +420,7 @@ priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> 
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    if !offscreen { s.hold_native_input(serial); s.tree.hold_presentation_authority(stamp) }
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
         device_gen: s.device_gen
@@ -368,6 +428,7 @@ priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> 
         window_id: stamp.window
         stamp
         submit_serial: serial
+        onscreen: !offscreen
     })
     s.stats.armed += 1u64
     let empty: [u8; 0] = []
@@ -452,6 +513,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     let .Some(ident) = query_identity(s.host_handle) else {
+        s.sync_identity()
         s.stats.rejected_closed += 1u64
         s.last_outcome = .RejectedClosed
         return s.last_outcome
@@ -460,6 +522,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         s.device_gen = ident.device_gen
         s.layer_gen = ident.layer_gen
         s.retire_pending_as_dropped()
+        s.revoke_native_input()
     }
     if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen {
         s.stats.rejected_stale += 1u64
@@ -489,7 +552,8 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
     s.last_finalized_serial = rec.submit_serial
     let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
     if rec.status == ui.WIN_RECEIPT_UNKNOWN {
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.onscreen { s.settle_unwitnessed(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -503,7 +567,8 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     if rec.status == ui.WIN_RECEIPT_DROPPED {
-        let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.onscreen { s.settle_unwitnessed(sub) }
+        else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -517,8 +582,9 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     if rec.status == ui.WIN_RECEIPT_DISPLAYED {
-        if rec.presented_ns == 0u64 {
-            let _ = s.tree.confirm_present(sub, .Dropped)
+        if rec.presented_ns == 0u64 || (rec.flags & ui.WIN_RECEIPT_FLAG_PRESENTED_TIME) == 0u32 || !p.onscreen {
+            if p.onscreen { s.settle_unwitnessed(sub) }
+            else { let _ = s.tree.confirm_present(sub, .Dropped) }
             s.stats.rejected_zero_time += 1u64
             s.last_outcome = .RejectedZeroTime
             return s.last_outcome
@@ -532,23 +598,46 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
             status: .Confirmed { presented_ns: rec.presented_ns }
         }
         if s.tree.confirm_with_receipt(fr) {
+            let current_owner = s.focused_owner()
+            let same_owner = current_owner.is_some() && current_owner == s.held_focus_owner
+            s.input_generation = ui.WinReceiptHost.input_promote(s.host_handle, rec.submit_serial, if same_owner { 1u64 } else { 0u64 })
+            s.held_focus_owner = .None
+            if !same_owner { let _ = s.tree.cancel_preedit(); s.composition_sequence = 0u64 }
+            if s.input_generation == 0u64 {
+                s.close_native_input()
+                s.tree.disable_presentation_input()
+                s.last_confirmed = .Some(fr)
+                s.last_outcome = .DisplayedInputHeld { receipt: fr }
+                return s.last_outcome
+            }
             s.last_confirmed = .Some(fr)
             s.stats.promoted += 1u64
             s.last_outcome = .Promoted { receipt: fr }
             return s.last_outcome
         }
+        // The exact terminal host receipt consumed its GPU flight even when
+        // the logical submission can no longer be promoted.
+        s.settle_unwitnessed(sub)
         s.stats.rejected_stale += 1u64
-        s.last_outcome = .RejectedStale
+        s.last_outcome = .Dropped { receipt: vein_ui_engine.FrameReceipt { status: .Dropped, ..fr } }
         return s.last_outcome
     }
-    let _ = s.tree.confirm_present(sub, .Dropped)
+    if p.onscreen { s.settle_unwitnessed(sub) }
+    else { let _ = s.tree.confirm_present(sub, .Dropped) }
     s.stats.unknown += 1u64
-    s.last_outcome = .RejectedStale
+    s.last_outcome = .Unknown { receipt: vein_ui_engine.FrameReceipt {
+        host_handle: rec.host_handle
+        device_gen: rec.device_gen
+        layer_gen: rec.layer_gen
+        stamp: p.stamp
+        submit_serial: rec.submit_serial
+        status: .Unknown
+    } }
     s.last_outcome
 }
 
 priv fn WinReceiptOutcome.is_settlement(o: WinReceiptOutcome) -> bool {
-    o is .Promoted { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
+    o is .Promoted { .. } | .DisplayedInputHeld { .. } | .Dropped { .. } | .Unknown { .. } | .RejectedZeroTime
 }
 
 pub fn WinSession.poll_receipts(mut s: WinSession) -> WinReceiptOutcome needs { ui.WindowHost, ui.WinReceiptHost } {

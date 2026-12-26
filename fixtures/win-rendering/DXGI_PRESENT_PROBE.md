@@ -12,7 +12,7 @@ Build from an existing x64 Visual Studio Developer Command Prompt, in a
 disposable directory (no package installation needed):
 
 ```powershell
-cl /nologo /W4 /EHsc /std:c++17 /Fe:dxgi_present_probe.exe <repo>\fixtures\win-rendering\dxgi_present_probe.cpp d3d12.lib dxgi.lib dcomp.lib user32.lib
+cl /nologo /W4 /EHsc /std:c++17 /Fe:dxgi_present_probe.exe <repo>\fixtures\win-rendering\dxgi_present_probe.cpp d3d12.lib dxgi.lib dcomp.lib dwmapi.lib user32.lib
 ```
 
 Run from a PowerShell session on an interactive Windows desktop when it is free.
@@ -72,3 +72,29 @@ Microsoft references:
 - [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics)
 - [DXGI_FRAME_STATISTICS (scheduler/QPC timing)](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics)
 - [DComp commit completion is not a display witness](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-waitforcommitcompletion)
+
+## Actual-chain comparison
+
+The default no-argument experiment is unchanged (two buffers, sequential, plain,
+opaque). For one bounded four-case matrix use the following flags, always with
+three buffers, premultiplied alpha and the same attached DComp visual:
+
+- `discard plain`
+- `discard waitable`
+- `sequential plain`
+- `sequential waitable`
+
+The optional third argument `flush` adds one diagnostic DwmFlush after each
+completed GPU fence, before statistics observation. Use it for one additional
+discard/waitable case or where the zero-statistics path is observed. It does not
+prove a displayed frame. Link `dwmapi.lib` in addition to the original SDK libs.
+
+Each matrix case logs requested creation status, resolved GetDesc1 settings,
+waitable handle validity and successful visual SetContent/SetRoot/Commit plus
+WaitForCommitCompletion to stderr. Creation failure or mismatched resolved
+configuration is Unsupported, with no hidden fallback. Frame records remain the
+same strict verifier format on stdout; run the existing verifier separately for
+each successful complete transcript. The external owned watchdog must bound
+each case (15 seconds) even if a DXGI or DComp call blocks.
+
+The chain-only probe cannot qualify actual production host UI or physical scanout.

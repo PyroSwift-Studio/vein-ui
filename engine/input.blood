@@ -337,6 +337,7 @@ pub fn Tree.capture_owner(t: Tree) -> Option<CaptureOwner> {
 pub fn Tree.route_input(mut t: Tree, expected_stamp: ui.authority.Stamp, ev: NormalizedInput) -> RoutedInput {
     t.sync_capture_liveness()
     if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        if t.witness_held && (ev is .PointerUp { .. } | .Cancel) { t.cancel_held_gesture() }
         return .Rejected { reason: .Unconfirmed }
     }
     if t.snapshots.is_unconfirmed_stamp(expected_stamp) {

@@ -27,3 +27,11 @@ git apply --check "$patch"
 git apply "$patch"
 sha_check "$after"
 sha_print "$patch"
+
+# Windows retained input producer envelope (after UIA composite patch).
+input="$repo/patches/blood-v0.0.22-win-input-authority"
+sha_check "$input.before.sha256"
+git apply --check "$input.patch"
+git apply "$input.patch"
+sha_check "$input.after.sha256"
+sha_print "$input.patch"

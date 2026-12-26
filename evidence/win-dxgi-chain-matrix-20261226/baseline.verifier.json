@@ -1,0 +1,41 @@
+{
+  "host": {
+    "remote": 1,
+    "software": 0,
+    "vendor": 4098,
+    "device": 29631,
+    "qpc_freq": 10000000
+  },
+  "frames": [
+    {
+      "epoch": 1,
+      "serial": 1,
+      "present_id": 1,
+      "classification": "REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH",
+      "samples": 1
+    },
+    {
+      "epoch": 1,
+      "serial": 2,
+      "present_id": 2,
+      "classification": "REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH",
+      "samples": 1
+    },
+    {
+      "epoch": 1,
+      "serial": 3,
+      "present_id": 3,
+      "classification": "REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH",
+      "samples": 3
+    },
+    {
+      "epoch": 1,
+      "serial": 4,
+      "present_id": 4,
+      "classification": "REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH",
+      "samples": 2
+    }
+  ],
+  "physical_qualification": false,
+  "note": "Exact stats match is a diagnostic OS observation, not proof of physical scanout."
+}

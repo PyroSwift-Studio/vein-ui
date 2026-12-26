@@ -1,0 +1,219 @@
+diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
+index 1bb79dd..425759c 100644
+--- a/pkg/ui/win/d3d12_win.c
++++ b/pkg/ui/win/d3d12_win.c
+@@ -92,15 +92,19 @@ static uint64_t now_us(void) {
+ // -----------------------------------------------------------------------------
+ // Process-wide refcounted generation-based ID3D12Device + Root Signature + 6 PSOs
+ // -----------------------------------------------------------------------------
+-static uint64_t now_ns_mono(void) {
+-    static LARGE_INTEGER freq = { 0 };
+-    if (freq.QuadPart <= 0) QueryPerformanceFrequency(&freq);
+-    LARGE_INTEGER ctr = { 0 };
+-    if (!QueryPerformanceCounter(&ctr) || freq.QuadPart <= 0 || ctr.QuadPart <= 0) return 1uLL;
++#include "present_witness.h"
++
++static uint64_t qpc_to_ns(LARGE_INTEGER ctr) {
++    LARGE_INTEGER freq = { 0 };
++    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 || ctr.QuadPart <= 0) return 0uLL;
+     uint64_t ticks = (uint64_t)ctr.QuadPart;
+     uint64_t f = (uint64_t)freq.QuadPart;
+-    uint64_t ns = (ticks / f) * 1000000000uLL + ((ticks % f) * 1000000000uLL) / f;
+-    return ns > 0uLL ? ns : 1uLL;
++    return (ticks / f) * 1000000000uLL + ((ticks % f) * 1000000000uLL) / f;
++}
++
++static uint64_t now_ns_mono(void) {
++    LARGE_INTEGER ctr = { 0 };
++    return QueryPerformanceCounter(&ctr) ? qpc_to_ns(ctr) : 0uLL;
+ }
+ 
+ typedef struct UiWinShared {
+@@ -505,6 +509,7 @@ typedef struct {
+     uint64_t window_id;
+     uint64_t stamp_rev;
+     uint64_t d3d_fence;
++    UiWinWitness witness;
+ } UiWinReceiptInflight;
+ 
+ typedef struct {
+@@ -537,6 +542,7 @@ struct UiGpu {
+     uint64_t                    receipt_host_handle;
+     uint64_t                    receipt_next_serial;
+     uint64_t                    receipt_last_ns;
++    uint64_t                    receipt_stats_layer_gen;
+     UiWinArmedReceipt           armed_receipt;
+     UiWinReceiptInflight        receipt_inflight[UI_WIN_RECEIPT_INFLIGHT_CAP];
+     UiWinReceipt                receipt_queue[UI_WIN_RECEIPT_MAILBOX_CAP];
+@@ -1485,7 +1491,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
+     ReleaseSRWLockExclusive(&g->receipt_lock);
+ }
+ 
+-static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uint64_t d3d_fence) {
++static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uint64_t d3d_fence, UiWinWitness witness) {
+     if (!g || !armed.active || armed.submit_serial == 0uLL || d3d_fence == 0uLL) return false;
+     bool ok = false;
+     AcquireSRWLockExclusive(&g->receipt_lock);
+@@ -1507,6 +1513,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
+                     .window_id = armed.window_id,
+                     .stamp_rev = armed.stamp_rev,
+                     .d3d_fence = d3d_fence,
++                    .witness = witness,
+                 };
+                 ok = true;
+                 break;
+@@ -1578,6 +1585,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
+         ReleaseSRWLockExclusive(&g->receipt_lock);
+         return 0uLL;
+     }
++    bool available = false;
++    for (uint32_t i = 0u; i < UI_WIN_RECEIPT_INFLIGHT_CAP; i++) {
++        if (!g->receipt_inflight[i].used) { available = true; break; }
++    }
++    if (!available) {
++        ReleaseSRWLockExclusive(&g->receipt_lock);
++        return 0uLL;
++    }
+     uint64_t serial = ++g->receipt_next_serial;
+     if (serial == 0uLL) serial = ++g->receipt_next_serial;
+     g->armed_receipt = (UiWinArmedReceipt){
+@@ -1621,10 +1636,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+                 .flags = 0u,
+             });
+             e->used = false;
+-        } else if (fence_done >= e->d3d_fence) {
+-            uint64_t ns = now_ns_mono();
+-            if (ns <= g->receipt_last_ns) ns = g->receipt_last_ns + 1uLL;
+-            g->receipt_last_ns = ns;
++        } else {
++            if (e->witness.state == UI_WIN_WITNESS_PENDING) {
++                DXGI_FRAME_STATISTICS stats = { 0 };
++                HRESULT hr = IDXGISwapChain3_GetFrameStatistics(g->swapchain, &stats);
++                ui_win_witness_observe(&e->witness, hr == S_OK, stats.PresentCount,
++                    qpc_to_ns(stats.SyncQPCTime), now_ns_mono(),
++                    stats.PresentRefreshCount != 0u && stats.SyncRefreshCount != 0u);
++            }
++            if (!ui_win_witness_settled(e->witness, fence_done, e->d3d_fence)) continue;
++            uint64_t ns = e->witness.observed_ns;
++            bool exact = e->witness.state == UI_WIN_WITNESS_EXACT && ns > g->receipt_last_ns;
++            if (exact) g->receipt_last_ns = ns;
+             win_receipt_push_locked(g, (UiWinReceipt){
+                 .host_handle = e->host_handle,
+                 .device_gen = e->device_gen,
+@@ -1632,9 +1655,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+                 .window_id = e->window_id,
+                 .stamp_rev = e->stamp_rev,
+                 .submit_serial = e->submit_serial,
+-                .presented_ns = ns,
+-                .status = UI_WIN_RECEIPT_DISPLAYED,
+-                .flags = UI_WIN_RECEIPT_FLAG_PRESENTED_TIME,
++                .presented_ns = exact ? ns : 0uLL,
++                .status = exact ? UI_WIN_RECEIPT_DISPLAYED : UI_WIN_RECEIPT_UNKNOWN,
++                .flags = exact ? UI_WIN_RECEIPT_FLAG_PRESENTED_TIME : 0u,
+             });
+             e->used = false;
+         }
+@@ -2063,18 +2086,32 @@ uint64_t ui_gpu_render(
+     ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
+     ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
+ 
++    UiWinWitness witness = ui_win_witness_start(false, 0u, 0u, 0uLL);
+     if (!use_offscreen && g->swapchain) {
++        // A freshly created/resized composition layer starts a new DXGI
++        // statistics sequence. Discard its first baseline before submitting.
++        // It cannot confirm any frame; only the post-Present exact ID can.
++        if (armed.active && g->receipt_stats_layer_gen != g->layer_gen) {
++            DXGI_FRAME_STATISTICS baseline = { 0 };
++            (void)IDXGISwapChain3_GetFrameStatistics(g->swapchain, &baseline);
++            g->receipt_stats_layer_gen = g->layer_gen;
++        }
++        UINT before = 0u, after = 0u;
++        HRESULT before_hr = armed.active ? IDXGISwapChain3_GetLastPresentCount(g->swapchain, &before) : E_FAIL;
++        uint64_t submitted_ns = armed.active ? now_ns_mono() : 0uLL;
+         HRESULT phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
+-        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET || FAILED(phr)) {
+-            g->frame_latency_ready = false;
+-            if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
+-                g->device_lost = true;
+-                note_recover_failed(g);
+-            }
++        HRESULT after_hr = armed.active ? IDXGISwapChain3_GetLastPresentCount(g->swapchain, &after) : E_FAIL;
++        witness = ui_win_witness_start(before_hr == S_OK && phr == S_OK && after_hr == S_OK,
++            before, after, submitted_ns);
++        g->frame_latency_ready = false;
++        if (phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET) {
++            g->device_lost = true;
++            note_recover_failed(g);
+             finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
+             return 0uLL;
+         }
+-        g->frame_latency_ready = false;
++        // Even a failed/non-S_OK Present follows ExecuteCommandLists. Signal
++        // and retire the real GPU work; witness remains Unknown.
+     }
+ 
+     uint64_t sig = ++g->fence_next;
+@@ -2090,7 +2127,7 @@ uint64_t ui_gpu_render(
+     g->ring_fence[ri] = sig;
+     if (atlas_dirty) g->atlas_fence = sig;
+     if (armed.active && !use_offscreen && g->swapchain) {
+-        if (!win_receipt_register_inflight(g, armed, sig)) {
++        if (!win_receipt_register_inflight(g, armed, sig, witness)) {
+             finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
+         } else {
+             armed.active = false;
+diff --git a/pkg/ui/win/present_witness.h b/pkg/ui/win/present_witness.h
+new file mode 100644
+index 0000000..48e8906
+--- /dev/null
++++ b/pkg/ui/win/present_witness.h
+@@ -0,0 +1,49 @@
++#ifndef UI_WIN_PRESENT_WITNESS_H
++#define UI_WIN_PRESENT_WITNESS_H
++#include <stdbool.h>
++#include <stdint.h>
++
++typedef enum {
++    UI_WIN_WITNESS_PENDING, UI_WIN_WITNESS_EXACT, UI_WIN_WITNESS_UNKNOWN
++} UiWinWitnessState;
++
++typedef struct {
++    uint32_t present_id;
++    uint64_t submitted_ns;
++    uint64_t observed_ns;
++    UiWinWitnessState state;
++} UiWinWitness;
++
++static inline UiWinWitness ui_win_witness_start(bool ok, uint32_t before, uint32_t after, uint64_t submitted_ns) {
++    return (UiWinWitness){
++        .present_id = after,
++        .submitted_ns = submitted_ns,
++        .state = ok && before != UINT32_MAX && after == before + 1u && submitted_ns > 0u
++            ? UI_WIN_WITNESS_PENDING : UI_WIN_WITNESS_UNKNOWN,
++    };
++}
++
++// A later present ID proves nothing about an earlier ID. No fabricated timestamp.
++static inline void ui_win_witness_observe(UiWinWitness *w, bool stats_ok, uint32_t id,
++        uint64_t sample_ns, uint64_t now_ns, bool refresh_valid) {
++    if (w->state != UI_WIN_WITNESS_PENDING) return;
++    if (!stats_ok || now_ns < w->submitted_ns || now_ns - w->submitted_ns >= 1000000000uLL ||
++        id > w->present_id) {
++        w->state = UI_WIN_WITNESS_UNKNOWN;
++        return;
++    }
++    if (id != w->present_id) return;
++    if (!refresh_valid || sample_ns < w->submitted_ns || sample_ns > now_ns || sample_ns == 0u) {
++        w->state = UI_WIN_WITNESS_UNKNOWN;
++        return;
++    }
++    w->observed_ns = sample_ns;
++    w->state = UI_WIN_WITNESS_EXACT;
++}
++
++// A terminal display disposition cannot release the GPU lease before the GPU fence.
++static inline bool ui_win_witness_settled(UiWinWitness w, uint64_t completed_fence, uint64_t target_fence) {
++    return target_fence != 0u && completed_fence != UINT64_MAX &&
++        completed_fence >= target_fence && w.state != UI_WIN_WITNESS_PENDING;
++}
++#endif

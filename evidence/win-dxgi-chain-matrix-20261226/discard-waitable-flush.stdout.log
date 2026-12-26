@@ -1,0 +1,23 @@
+PROBE remote=1 software=0 vendor=4098 device=29631 qpc_freq=10000000
+BASE hr=887a000b id=0 refresh=0 sync_refresh=0 qpc=0
+SUBMIT epoch=1 serial=1 before_hr=00000000 before=0 present_hr=00000000 after_hr=00000000 after=1 qpc=476994022815
+FENCE epoch=1 serial=1 qpc=476994702869
+STAT epoch=1 serial=1 hr=00000000 id=1 refresh=1526383 sync_refresh=1526383 qpc=476994687500 observed=476995020125
+END epoch=1 serial=1
+SUBMIT epoch=1 serial=2 before_hr=00000000 before=1 present_hr=00000000 after_hr=00000000 after=2 qpc=476995761476
+FENCE epoch=1 serial=2 qpc=476996298942
+STAT epoch=1 serial=2 hr=00000000 id=2 refresh=1526388 sync_refresh=1526388 qpc=476996250000 observed=476996884265
+END epoch=1 serial=2
+SUBMIT epoch=1 serial=3 before_hr=00000000 before=2 present_hr=00000000 after_hr=00000000 after=3 qpc=476996977217
+FENCE epoch=1 serial=3 qpc=476997056334
+STAT epoch=1 serial=3 hr=00000000 id=2 refresh=1526388 sync_refresh=1526388 qpc=476996250000 observed=476997203874
+STAT epoch=1 serial=3 hr=00000000 id=2 refresh=1526388 sync_refresh=1526388 qpc=476996250000 observed=476997503314
+STAT epoch=1 serial=3 hr=00000000 id=3 refresh=1526392 sync_refresh=1526392 qpc=476997500000 observed=476997816212
+END epoch=1 serial=3
+SUBMIT epoch=1 serial=4 before_hr=00000000 before=3 present_hr=00000000 after_hr=00000000 after=4 qpc=476997910886
+FENCE epoch=1 serial=4 qpc=476997984244
+STAT epoch=1 serial=4 hr=00000000 id=3 refresh=1526392 sync_refresh=1526392 qpc=476997500000 observed=476998138053
+STAT epoch=1 serial=4 hr=00000000 id=3 refresh=1526392 sync_refresh=1526392 qpc=476997500000 observed=476998439458
+STAT epoch=1 serial=4 hr=00000000 id=4 refresh=1526395 sync_refresh=1526395 qpc=476998437500 observed=476998754478
+END epoch=1 serial=4
+PROBE_END

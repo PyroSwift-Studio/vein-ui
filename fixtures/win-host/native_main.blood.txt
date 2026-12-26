@@ -139,7 +139,7 @@ fn log_adapter(mode: str, s: vein_host_win.WinSession) -> bool needs { ui.WinRec
 fn pump_until_confirmed(
     mut br: vein_host_win.WinResourceBridge,
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _tick: u64 in 0u64..180u64 {
         match br.poll_and_settle(mut s) {
@@ -156,6 +156,22 @@ fn pump_until_confirmed(
     .None
 }
 
+fn pump_after_layer_change(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    leases: [vein_ui_engine.ResourceLease],
+    old_stamp: ui.authority.Stamp,
+    mut ev: [ui.WinHostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio } {
+    if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) { return .Some(rec) }
+    // A terminal Unknown/Drop on the new layer is not displayed. Retry one
+    // fresh frame only after the old flight settled and old route is refused.
+    if s.pending_receipt() is .Some(_) || !(s.last_outcome() is .Unknown { .. } | .Dropped { .. }) { return .None }
+    if s.route_normalized(old_stamp, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .Unconfirmed }) { return .None }
+    log_line("PRESENT_LAYER_UNKNOWN_RETRY")
+    if !(br.step_and_present_with(mut s, leases) is .Ok(_)) { return .None }
+    pump_until_confirmed(mut br, mut s, mut ev)
+}
 fn warmup_until_promoted(
     mut br: vein_host_win.WinResourceBridge,
     mut s: vein_host_win.WinSession,
@@ -166,7 +182,7 @@ fn warmup_until_promoted(
     with_modal: bool,
     swapped: bool,
     include_c: bool,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _attempt: u64 in 0u64..10u64 {
         for _d: u64 in 0u64..3u64 {
@@ -191,7 +207,7 @@ fn warmup_until_promoted(
 
 fn drain_one_posted_displayed(
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
     kind: u32,
     mods: u32,
     a: i32,
@@ -254,7 +270,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         360.0, 280.0, "Vein Win Host Native Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
     ) else { return 2u8 }
     let br = vein_host_win.WinResourceBridge.open_for(s, 8u64, 4u64, 16u64)
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let code: u8 = 0u8
 
     let h_id = vein_ui_engine.node_id("panel", "header")
@@ -355,9 +371,34 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
     let stamp2 = stamp1
     let gh2_w: f32 = 0.0
     let px2_w: i64 = 0i64
+    let queued_old = vein_host_win.empty_win_host_event()
+    let queued_held = vein_host_win.empty_win_host_event()
     if code == 0u8 {
+        // Drain a tag while frame A is current, retain it without routing, then
+        // enqueue another event under the held frame before promotion of B.
+        if !s.post_event(ui.engine.EV_MOVE, 0u32, 20 * 16, 20 * 16) { code = 94u8 }
+        let n_old = s.poll_events(8u64, mut ev)
+        for i: u64 in 0u64..n_old {
+            if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation != 0u64 { queued_old = ev[i] }
+            else { let _ = s.route_host_event(ev[i]) }
+        }
+        if queued_old.generation == 0u64 { code = 94u8 }
         if !commit_ok(mut s, native_nodes(l1.slot, s.value_of(note_id) ?? "", "Stage 2 Pre-Replace", false, false, true)) { code = 24u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l1]) is .Ok(_)) { code = 25u8 }
+        if code == 0u8 {
+            if s.control(a_id) is .Some(_) || s.route_normalized(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .Unconfirmed }) {
+                code = 25u8
+            } else { log_line("PRESENT_AUTHORITY_PENDING_OK") }
+        }
+        if code == 0u8 {
+            if !s.post_event(ui.engine.EV_MOVE, 0u32, 40 * 16, 40 * 16) { code = 95u8 }
+            let n_held = s.poll_events(0u64, mut ev)
+            for i: u64 in 0u64..n_held {
+                if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation == 0u64 { queued_held = ev[i] }
+                else { let _ = s.route_host_event(ev[i]) }
+            }
+            if queued_held.sequence == 0u64 { code = 95u8 }
+        }
         let img2 = rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
         if code == 0u8 {
             match br.replace_image(mut s, l1, img2.view_of(), 32u64, 32u64) {
@@ -368,6 +409,26 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         if code == 0u8 && br.stats().pool.retired_pending_count != 1u64 { code = 27u8 }
         if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 28u8 }
         if code == 0u8 && (br.stats().pool.retired_pending_count != 0u64 || br.stats().reclaimed_gpu_textures != 1u64) { code = 29u8 }
+        if code == 0u8 {
+            if s.control(a_id) is .None || s.route_normalized(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) {
+                code = 29u8
+            } else { log_line("PRESENT_AUTHORITY_RECOVERY_OK") }
+            if s.route_host_event_displayed(queued_old) != .Some(.Rejected { reason: .Unconfirmed }) ||
+                s.route_host_event_displayed(queued_held) != .Some(.Rejected { reason: .Unconfirmed }) { code = 96u8 }
+            if code == 0u8 && s.post_event(ui.engine.EV_MOVE, 0u32, 20 * 16, 20 * 16) {
+                let n_fresh = s.poll_events(8u64, mut ev)
+                let saw_fresh = false
+                for i: u64 in 0u64..n_fresh {
+                    if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation != 0u64 && ev[i].generation != queued_old.generation {
+                        let once = s.route_host_event_displayed(ev[i])
+                        let twice = s.route_host_event_displayed(ev[i])
+                        if once is .Some(_) && once != .Some(.Rejected { reason: .Unconfirmed }) &&
+                            twice == .Some(.Rejected { reason: .Unconfirmed }) { saw_fresh = true }
+                    } else { let _ = s.route_host_event(ev[i]) }
+                }
+                if !saw_fresh { code = 97u8 } else { log_line("WIN_INPUT_PRODUCER_RACE_OK") }
+            } else { code = 97u8 }
+        }
 
         if code == 0u8 && !(br.begin_resize(mut s, 520u32, 340u32) is .Ok(_)) { code = 30u8 }
         if code == 0u8 && !(br.can_present(s) is .Err(.BlockedOnResize)) { code = 31u8 }
@@ -381,7 +442,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Resized", false, false, true)) { code = 34u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 35u8 }
         if code == 0u8 {
-            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(r2) {
+            if pump_after_layer_change(mut br, mut s, [l2], stamp1, mut ev) is .Some(r2) {
                 stamp2 = s.presented_stamp()
                 ser2 = r2.submit_serial
                 t2 = r2.presented_ns() ?? 0u64
@@ -412,7 +473,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         if code == 0u8 && s.window_scale() < 1.20 { code = 41u8 }
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.25x", false, false, true)) { code = 41u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 42u8 }
-        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 42u8 }
+        if code == 0u8 && pump_after_layer_change(mut br, mut s, [l2], stamp2, mut ev) is .None { code = 42u8 }
         if code == 0u8 {
             if s.presented_geometry(h_id) is .Ok(gh_dpi) {
                 if gh_dpi.backing_scale < 1.20 { code = 42u8 }
@@ -427,7 +488,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         let _ = s.sync_backing()
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.0x", false, false, true)) { code = 43u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 43u8 }
-        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 44u8 }
+        if code == 0u8 && pump_after_layer_change(mut br, mut s, [l2], stamp2, mut ev) is .None { code = 44u8 }
         stamp3 = s.presented_stamp()
 
         if code == 0u8 {
@@ -475,6 +536,12 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
                 if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, bx, by) is .Some(ld) {
                     if !(ld is .Delivered { outcome } && outcome.target == .Some(d_id) && outcome.button == .Some(.Left)) { code = 55u8 }
                 } else { code = 55u8 }
+                // Press-driven repaint must retain capture for a fresh release.
+                if code == 0u8 {
+                    if !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) ||
+                        pump_until_confirmed(mut br, mut s, mut ev) is .None ||
+                        s.capture_owner().is_none() { code = 98u8 }
+                }
                 if code == 0u8 {
                     if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_UP, 0u32, bx, by) is .Some(lu) {
                         if !(lu is .Delivered { outcome } && outcome.action == .Some(104u64)) { code = 56u8 }

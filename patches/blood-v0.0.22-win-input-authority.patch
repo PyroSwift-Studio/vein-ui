@@ -1,0 +1,1019 @@
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index 07b902e..3a1f1d1 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -568,6 +568,19 @@ pub struct WinAdapterInfo {
+     device_removed_count: u64
+ }
+ 
++/// Native WinSession-only event envelope. Raw HostEvent remains unchanged.
++@repr(C, nopad) @derive(abi.C, Copy)
++pub struct WinHostEvent {
++    kind: u32
++    mods: u32
++    a: i32
++    b: i32
++    t_ns: u64
++    host_handle: u64
++    generation: u64
++    sequence: u64
++}
++
+ /// Windows-only native presentation receipt and DXGI adapter service (`blood_ui_win_*` in `pkg/ui/win/{shell_win,d3d12_win}.c`).
+ @derive(abi.C)
+ pub extern service WinReceiptHost {
+@@ -587,6 +600,12 @@ pub extern service WinReceiptHost {
+     ) -> u64 = "blood_ui_win_receipt_test_inject"
+     fn adapter_info(host: u64, mut desc_utf8: [u8], mut out: [ui.WinAdapterInfo]) -> u64 = "blood_ui_win_adapter_info"
+     fn trigger_device_removed(host: u64, mode: u64) -> u64 = "blood_ui_win_trigger_device_removed"
++    fn input_poll(host: u64, wait_ms: u64, mut out: [ui.WinHostEvent]) -> u64 = "blood_ui_win_input_poll"
++    fn input_hold(host: u64, serial: u64) -> u64 = "blood_ui_win_input_hold"
++    fn input_promote(host: u64, serial: u64, same_ime_owner: u64) -> u64 = "blood_ui_win_input_promote"
++    fn input_current(host: u64) -> u64 = "blood_ui_win_input_current"
++    fn input_ime(host: u64, generation: u64, sequence: u64, kind: u32, mut out: [u8]) -> u64 = "blood_ui_win_input_ime"
++    fn input_a11y(host: u64, token: u64, nodes: [ui.engine.A11yNode], removed: [u64], text: [u8], focus: u64, focus_changed: u64) -> u64 = "blood_ui_win_input_a11y"
+ }
+ 
+ /// Queries the linked platform host's capability bitmask without opening a window.
+diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
+index 638b0e0..96b73e8 100644
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -41,6 +41,7 @@
+ #include "../ui_inbox.h"
+ #include "../ui_clips.h"
+ #include "ui_win.h"
++#include "win_input_authority.h"
+ 
+ // -----------------------------------------------------------------------------
+ // Constants & fallback SDK definitions
+@@ -337,6 +338,14 @@ typedef struct WinShell {
+ 
+     // Event inbox (coalescing ring)
+     HostEvent         inbox[INBOX_CAP];
++    uint64_t          inbox_generation[INBOX_CAP], inbox_sequence[INBOX_CAP];
++    uint64_t          input_sequence;
++    WinInputAuthority input_authority;
++    uint32_t          input_boundary_ms;
++    bool              input_managed;
++    bool              ime_composition_live;
++    uint64_t          ime_preedit_generation, ime_preedit_sequence;
++    uint64_t          ime_commit_sequence[UI_IME_COMMIT_MAX];
+     uint32_t          head;
+     uint32_t          tail;
+     bool              quit_pending;
+@@ -393,6 +402,8 @@ static void win_live_leave(uint64_t host) {
+ }
+ 
+ static _Thread_local bool          tl_win_in_live_cb = false;
++static _Thread_local bool          tl_win_queued_dispatch = false;
++static _Thread_local uint32_t      tl_win_message_ms;
+ static _Thread_local UiLiveEventFn tl_win_live_fn = NULL;
+ static _Thread_local uint64_t      tl_win_live_ctx = 0uLL;
+ 
+@@ -422,7 +433,52 @@ static float clamp_min_dim_pt(float v) {
+     return v > 16384.0f ? 16384.0f : v;
+ }
+ 
++static void input_revoke_locked(WinShell *s) {
++    if (!s->input_managed) return;
++    win_input_revoke(&s->input_authority);
++    s->ime_composition_live = false;
++    s->ime_preedit_generation = 0uLL;
++    s->ime_preedit_sequence = 0uLL;
++    s->ime_preedit_len = 0u;
++    s->ime_preedit[0] = '\0';
++    s->pending_high_surrogate = 0u;
++    /* Retire the outgoing generation's window-local payloads, not its events.
++     * A delayed event can never pop a later generation's commit. */
++    s->ime_commits = (UiImeCommitQueue){0};
++}
++static void input_revoke(WinShell *s) {
++    AcquireSRWLockExclusive(&s->mu);
++    input_revoke_locked(s);
++    ReleaseSRWLockExclusive(&s->mu);
++}
++static uint64_t input_generation_locked(WinShell *s) {
++    if (!s->input_managed) return 0uLL;
++    if (tl_win_queued_dispatch && !win_input_after_ms(tl_win_message_ms, s->input_boundary_ms)) return 0uLL;
++    return s->input_authority.active;
++}
++static bool input_evict_locked(WinShell *s) {
++    uint32_t victim = INBOX_CAP, best = 0u;
++    for (uint32_t i = s->head; i != s->tail; i = (i + 1u) % INBOX_CAP) {
++        uint32_t rank = ui_inbox_evict_rank(s->inbox[i]);
++        if (rank && (!best || rank < best)) { victim = i; best = rank; if (rank == 1u) break; }
++    }
++    if (victim == INBOX_CAP) return false;
++    for (uint32_t dst = victim, src = (dst + 1u) % INBOX_CAP; src != s->tail; dst = src, src = (src + 1u) % INBOX_CAP) {
++        s->inbox[dst] = s->inbox[src];
++        s->inbox_generation[dst] = s->inbox_generation[src];
++        s->inbox_sequence[dst] = s->inbox_sequence[src];
++    }
++    s->tail = (s->tail + INBOX_CAP - 1u) % INBOX_CAP;
++    return true;
++}
+ static bool push_core_locked(WinShell *s, HostEvent ev) {
++    if (ev.kind == EV_RESIZE || ev.kind == EV_QUIT) input_revoke_locked(s);
++    uint64_t generation = input_generation_locked(s);
++    if (ev.kind == UI_EV_PREEDIT || ev.kind == UI_EV_COMMIT) {
++        if (s->input_managed && !s->ime_composition_live) generation = 0uLL;
++    }
++    uint64_t sequence = s->input_sequence == UINT64_MAX ? 0uLL : ++s->input_sequence;
++    if (!sequence) generation = 0uLL;
+     if (s->head != s->tail) {
+         uint32_t last = (s->tail + INBOX_CAP - 1u) % INBOX_CAP;
+         HostEvent *prev = &s->inbox[last];
+@@ -433,10 +489,11 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
+             if (ev.mods == 0u) s->queued_resize_synthetic = false;
+             return true;
+         }
+-        if (ev.kind == EV_MOVE && prev->kind == EV_MOVE && prev->mods == ev.mods) {
++        if (ev.kind == EV_MOVE && prev->kind == EV_MOVE && prev->mods == ev.mods && s->inbox_generation[last] == generation) {
+             prev->a = ev.a;
+             prev->b = ev.b;
+             prev->t_ns = ev.t_ns;
++            s->inbox_sequence[last] = sequence;
+             return true;
+         }
+         if (ev.kind == EV_TICK
+@@ -449,10 +506,16 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
+     if (next == s->head) {
+         if (ev.kind == EV_QUIT) return false;
+         if (!ui_inbox_is_never_drop(ev.kind)) return false;
+-        if (!ui_inbox_evict_one(s->inbox, INBOX_CAP, s->head, &s->tail)) return false;
++        if (!input_evict_locked(s)) return false;
+         next = (s->tail + 1u) % INBOX_CAP;
+     }
+     s->inbox[s->tail] = ev;
++    s->inbox_generation[s->tail] = generation;
++    s->inbox_sequence[s->tail] = sequence;
++    if (ev.kind == UI_EV_PREEDIT) {
++        s->ime_preedit_generation = generation;
++        s->ime_preedit_sequence = sequence;
++    }
+     s->tail = next;
+     if (ev.kind == EV_RESIZE && ev.mods == 0u) s->queued_resize_synthetic = false;
+     return true;
+@@ -496,7 +559,11 @@ static void inbox_drop_resize_locked(WinShell *s) {
+             if (s->inbox[src].mods == 0u) s->queued_resize_synthetic = false;
+             continue;
+         }
+-        if (dst != src) s->inbox[dst] = s->inbox[src];
++        if (dst != src) {
++            s->inbox[dst] = s->inbox[src];
++            s->inbox_generation[dst] = s->inbox_generation[src];
++            s->inbox_sequence[dst] = s->inbox_sequence[src];
++        }
+         dst = (dst + 1u) % INBOX_CAP;
+     }
+     s->tail = dst;
+@@ -535,9 +602,9 @@ static void wake_shell_for_close(void *ptr) {
+     if (s->hwnd) (void)PostMessageW(s->hwnd, WM_APP_WAKE, 0u, 0);
+ }
+ 
+-static void on_a11y_action(void *ctx, uint32_t action, uint64_t node_id) {
++static bool on_a11y_action(void *ctx, uint32_t action, uint64_t node_id, uint64_t token) {
+     WinShell *s = (WinShell *)ctx;
+-    if (!s) return;
++    if (!s) return false;
+     HostEvent ev = {
+         .kind = UI_EV_A11Y_ACTION,
+         .mods = action,
+@@ -546,10 +613,16 @@ static void on_a11y_action(void *ctx, uint32_t action, uint64_t node_id) {
+         .t_ns = mono_ns(),
+     };
+     AcquireSRWLockExclusive(&s->mu);
+-    bool ok = push_locked(s, ev);
++    bool allowed = !s->input_managed || (token && token == s->input_authority.active);
++    bool ok = allowed && push_locked(s, ev);
++    if (ok && s->input_managed) {
++        uint32_t slot = (s->tail + INBOX_CAP - 1u) % INBOX_CAP;
++        s->inbox_generation[slot] = token;
++    }
+     if (ok && s->wake_event) (void)SetEvent(s->wake_event);
+     ReleaseSRWLockExclusive(&s->mu);
+     if (ok) signal_wake_post_hwnd(s);
++    return ok;
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -829,7 +902,10 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+                             if (n8 > 0) {
+                                 AcquireSRWLockExclusive(&s->mu);
+                                 bool composed = s->ime_preedit_len > 0u;
+-                                uint32_t queued = ui_ime_commit_queue_push(&s->ime_commits, u8, (size_t)n8);
++                                uint64_t ime_gen = input_generation_locked(s);
++                                uint32_t queued = (!s->input_managed || (ime_gen && s->ime_composition_live))
++                                    ? ui_ime_commit_queue_push(&s->ime_commits, u8, (size_t)n8) : 0u;
++                                uint32_t commit_slot = (s->ime_commits.tail + UI_IME_COMMIT_MAX - 1u) % UI_IME_COMMIT_MAX;
+                                 if (queued > 0u) {
+                                     int32_t first = (int32_t)ui_utf8_first_scalar(u8, queued);
+                                     if (!push_locked(s, (HostEvent){
+@@ -840,8 +916,15 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+                                         .t_ns = ts,
+                                     })) {
+                                         ui_ime_commit_queue_unpush(&s->ime_commits);
++                                    } else {
++                                        s->ime_commit_sequence[commit_slot] = s->input_sequence;
+                                     }
+                                 }
++                                if (s->input_managed && !queued && s->ime_composition_live) {
++                                    (void)push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .t_ns = ts });
++                                    s->ime_composition_live = false;
++                                }
++                                s->ime_preedit_sequence = 0uLL;
+                                 s->ime_preedit_len = 0u;
+                                 s->ime_preedit[0] = '\0';
+                                 ReleaseSRWLockExclusive(&s->mu);
+@@ -876,6 +959,7 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+                                 AcquireSRWLockExclusive(&s->mu);
+                                 if (clamped > 0u) memcpy(s->ime_preedit, u8, clamped);
+                                 s->ime_preedit[clamped] = '\0';
++                                s->ime_preedit_sequence = 0uLL;
+                                 s->ime_preedit_len = (uint32_t)clamped;
+                                 pre_len = s->ime_preedit_len;
+                                 ReleaseSRWLockExclusive(&s->mu);
+@@ -901,21 +985,30 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+             }
+         } else {
+             AcquireSRWLockExclusive(&s->mu);
++            s->ime_preedit_sequence = 0uLL;
+             s->ime_preedit_len = 0u;
+             s->ime_preedit[0] = '\0';
+             ReleaseSRWLockExclusive(&s->mu);
+         }
+-        (void)push_event_shell(s, (HostEvent){
++        AcquireSRWLockExclusive(&s->mu);
++        if (s->input_managed && !s->ime_composition_live) {
++            s->ime_preedit_sequence = 0uLL;
++            s->ime_preedit_len = 0u;
++            pre_len = 0u;
++        }
++        (void)push_locked(s, (HostEvent){
+             .kind = UI_EV_PREEDIT,
+             .mods = pre_len,
+             .a = (int32_t)byte_cur,
+             .b = (int32_t)byte_cur,
+             .t_ns = ts,
+         });
++        ReleaseSRWLockExclusive(&s->mu);
+     } else if (lp == 0) {
+         bool had_preedit = false;
+         AcquireSRWLockExclusive(&s->mu);
+         if (s->ime_preedit_len > 0u) {
++            s->ime_preedit_sequence = 0uLL;
+             s->ime_preedit_len = 0u;
+             s->ime_preedit[0] = '\0';
+             had_preedit = true;
+@@ -1112,6 +1205,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+         }
+ 
+         case WM_DPICHANGED: {
++            input_revoke(s);
+             UINT new_dpi = HIWORD(wp);
+             if (new_dpi >= 48u) s->scale = (float)new_dpi / 96.0f;
+             AcquireSRWLockShared(&s->a11y_mu);
+@@ -1151,7 +1245,12 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             return 0;
+         }
+ 
++        case WM_SHOWWINDOW:
++            if (!wp) input_revoke(s);
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
+         case WM_SIZE: {
++            input_revoke(s);
+             if (wp == SIZE_MINIMIZED) return 0;
+             uint32_t px_w = (uint32_t)LOWORD(lp);
+             uint32_t px_h = (uint32_t)HIWORD(lp);
+@@ -1215,7 +1314,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             return 0;
+ 
+         case WM_KILLFOCUS:
++            AcquireSRWLockExclusive(&s->mu);
+             s->pending_high_surrogate = 0u;
++            if (s->input_managed) {
++                s->ime_composition_live = false;
++                s->ime_preedit_generation = 0uLL;
++                s->ime_preedit_sequence = 0uLL;
++                s->ime_preedit_len = 0u;
++                s->ime_commits = (UiImeCommitQueue){0};
++            }
++            ReleaseSRWLockExclusive(&s->mu);
+             if (s->focused) {
+                 s->focused = false;
+                 (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = mono_ns() });
+@@ -1430,6 +1538,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             return 0;
+ 
+         case WM_IME_STARTCOMPOSITION:
++            AcquireSRWLockExclusive(&s->mu);
++            s->ime_composition_live = input_generation_locked(s) != 0uLL;
++            ReleaseSRWLockExclusive(&s->mu);
+             sync_ime_windows(s);
+             return 0;
+ 
+@@ -1442,13 +1553,13 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             bool had_preedit = false;
+             AcquireSRWLockExclusive(&s->mu);
+             if (s->ime_preedit_len > 0u) {
++                s->ime_preedit_sequence = 0uLL;
+                 s->ime_preedit_len = 0u;
+                 s->ime_preedit[0] = '\0';
+                 had_preedit = true;
+             }
+-            ReleaseSRWLockExclusive(&s->mu);
+             if (had_preedit) {
+-                (void)push_event_shell(s, (HostEvent){
++                (void)push_locked(s, (HostEvent){
+                     .kind = UI_EV_PREEDIT,
+                     .mods = 0u,
+                     .a = 0,
+@@ -1456,6 +1567,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+                     .t_ns = mono_ns(),
+                 });
+             }
++            s->ime_composition_live = false;
++            ReleaseSRWLockExclusive(&s->mu);
+             return 0;
+         }
+ 
+@@ -1914,17 +2027,23 @@ static DWORD ms_until(uint64_t when, uint64_t now) {
+     return ms > 2000uLL ? 2000u : (DWORD)ms;
+ }
+ 
+-static uint64_t drain_inbox(WinShell *s, HostEvent *ev_buf, uint64_t ev_cap) {
++static uint64_t drain_inbox(WinShell *s, HostEvent *ev_buf, uint64_t ev_cap, UiWinHostEvent *tagged) {
+     uint64_t written = 0uLL;
+     AcquireSRWLockExclusive(&s->mu);
+     (void)flush_quit_locked(s);
+     while (s->head != s->tail && written < ev_cap) {
+         HostEvent popped = s->inbox[s->head];
+         if (popped.kind == EV_RESIZE && popped.mods == 0u) s->queued_resize_synthetic = false;
++        if (tagged) tagged[written] = (UiWinHostEvent){
++            .event = popped, .host_handle = s->self_handle,
++            .generation = s->inbox_generation[s->head], .sequence = s->inbox_sequence[s->head]
++        };
+         ev_buf[written++] = popped;
+         s->head = (s->head + 1u) % INBOX_CAP;
+     }
++    uint64_t n0 = written;
+     written = ui_inbox_finish_drain_quit(&s->quit_pending, &s->quit_pending_mods, &s->quit_pending_ns, s->head, s->tail, ev_buf, written, ev_cap);
++    if (tagged && written > n0) tagged[n0] = (UiWinHostEvent){ .event=ev_buf[n0], .host_handle=s->self_handle };
+     if (s->quit_pending) (void)flush_quit_locked(s);
+     ReleaseSRWLockExclusive(&s->mu);
+     return written;
+@@ -1984,8 +2103,24 @@ static void pump_win_messages(void) {
+             }
+             ui_host_borrow_end(&wb);
+         }
++        if (msg.hwnd && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
++            UiHostBorrow kb = { &g_shells, 0uLL, NULL };
++            WinShell *ks = borrow_shell_for_hwnd(msg.hwnd, &kb.handle);
++            kb.ptr = ks;
++            if (ks) {
++                AcquireSRWLockShared(&ks->mu);
++                if (ks->input_managed && (!ks->input_authority.active ||
++                    !win_input_after_ms(msg.time, ks->input_boundary_ms))) skip_translate = true;
++                ReleaseSRWLockShared(&ks->mu);
++            }
++            ui_host_borrow_end(&kb);
++        }
+         if (!skip_translate) TranslateMessage(&msg);
++        bool old_dispatch = tl_win_queued_dispatch;
++        uint32_t old_time = tl_win_message_ms;
++        tl_win_queued_dispatch = true; tl_win_message_ms = msg.time;
+         if (!skip_dispatch) DispatchMessageW(&msg);
++        tl_win_queued_dispatch = old_dispatch; tl_win_message_ms = old_time;
+     }
+ }
+ 
+@@ -2118,7 +2253,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+         return 0uLL;
+     }
+ 
+-    s->a11y = ui_win_a11y_create(s->title, on_a11y_action, s);
++    s->a11y = ui_win_a11y_create_tagged(s->title, on_a11y_action, s);
+ 
+     WinShell *prev_creating_shell = tl_win_creating_shell;
+     HWND prev_creating_hwnd = tl_win_creating_hwnd;
+@@ -2250,7 +2385,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
+     HCURSOR prev_cursor = s->hcursor;
+     s->hcursor = arrow;
+     if (!s->headless && s->hwnd && s->hcursor != prev_cursor) SetCursor(arrow);
+-    UiWinA11y *fresh_a11y = ui_win_a11y_create(s->title, on_a11y_action, s);
++    UiWinA11y *fresh_a11y = ui_win_a11y_create_tagged(s->title, on_a11y_action, s);
+     AcquireSRWLockExclusive(&s->a11y_mu);
+     AcquireSRWLockExclusive(&s->mu);
+     if (ui_shell_core_is_closing(&s->core) ||
+@@ -2290,9 +2425,11 @@ uint64_t blood_ui_adopt(uint64_t host) {
+         return 0uLL;
+     }
+     if (s->headless) s->custom_headless = true;
++    input_revoke_locked(s);
+     s->pending_high_surrogate = 0u;
+     s->last_mods = 0u;
+     s->ime_cursor = (UiImeCursor){ 0 };
++    s->ime_preedit_sequence = 0uLL;
+     s->ime_preedit_len = 0u;
+     s->ime_preedit[0] = '\0';
+     s->ime_commits = (UiImeCommitQueue){ 0 };
+@@ -2344,6 +2481,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
+     if (!s || s->headless || !s->hwnd) return 0uLL;
+     bool want_hidden = (visible == 0uLL);
+     if (s->hidden == want_hidden) return 0uLL;
++    input_revoke(s);
+     s->hidden = want_hidden;
+     if (want_hidden) {
+         ShowWindow(s->hwnd, SW_HIDE);
+@@ -2498,7 +2636,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
+ }
+ 
+ // 10. blood_ui_poll
+-static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
++static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap, UiWinHostEvent *tagged) {
+     BORROW_SHELL(s, host);
+     if (!s || !ev_buf || ev_cap == 0uLL) return 0uLL;
+ 
+@@ -2510,13 +2648,17 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+         s->wake_signaled = false;
+         if (empty && !explicit_wake && s->wake_event) (void)ResetEvent(s->wake_event);
+         ReleaseSRWLockExclusive(&s->mu);
+-        if (!custom) return headless_next_event(s, ev_buf);
++        if (!custom) {
++            uint64_t n = headless_next_event(s, ev_buf);
++            if (tagged && n) tagged[0] = (UiWinHostEvent){ .event=ev_buf[0], .host_handle=host };
++            return n;
++        }
+         if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+         if (empty && !explicit_wake && wait_ms > 0uLL && s->wake_event) {
+             DWORD timeout = wait_ms > 2000uLL ? 2000u : (DWORD)wait_ms;
+             (void)WaitForSingleObject(s->wake_event, timeout);
+         }
+-        return drain_inbox(s, ev_buf, ev_cap);
++        return drain_inbox(s, ev_buf, ev_cap, tagged);
+     }
+ 
+     if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+@@ -2578,12 +2720,66 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+         (void)push_event_shell(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
+     }
+-    return drain_inbox(s, ev_buf, ev_cap);
++    return drain_inbox(s, ev_buf, ev_cap, tagged);
+ }
+ 
+ uint64_t blood_ui_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+     if (tl_win_in_live_cb) return 0uLL;
+-    return poll_internal(host, wait_ms, ev_buf, ev_cap);
++    return poll_internal(host, wait_ms, ev_buf, ev_cap, NULL);
++}
++
++uint64_t blood_ui_win_input_poll(uint64_t host, uint64_t wait_ms, UiWinHostEvent *out, uint64_t cap) {
++    if (tl_win_in_live_cb || !out || !cap) return 0uLL;
++    HostEvent raw[INBOX_CAP];
++    if (cap > INBOX_CAP) cap = INBOX_CAP;
++    return poll_internal(host, wait_ms, raw, cap, out);
++}
++uint64_t blood_ui_win_input_hold(uint64_t host, uint64_t serial) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    AcquireSRWLockExclusive(&s->mu);
++    s->input_managed = true;
++    if (!serial) input_revoke_locked(s);
++    else {
++        /* A frame hold fences queued payloads, not an ongoing OS IME
++         * composition. Exact owner continuity is checked at promotion. */
++        s->ime_preedit_sequence = 0uLL;
++        s->ime_preedit_generation = 0uLL;
++        s->ime_commits = (UiImeCommitQueue){0};
++        s->pending_high_surrogate = 0u;
++    }
++    win_input_hold(&s->input_authority, serial);
++    ReleaseSRWLockExclusive(&s->mu);
++    return 1uLL;
++}
++uint64_t blood_ui_win_input_promote(uint64_t host, uint64_t serial, uint64_t same_ime_owner) {
++    BORROW_SHELL(s, host);
++    if (!s || s->headless || s->hidden || !s->hwnd || IsIconic(s->hwnd) ||
++        GetWindowThreadProcessId(s->hwnd, NULL) != GetCurrentThreadId()) return 0uLL;
++    /* Old queued OS messages dispatch while admission is still closed. */
++    pump_win_messages();
++    AcquireSRWLockExclusive(&s->mu);
++    bool ok = win_shell_alive(s) && win_input_promote(&s->input_authority, serial);
++    uint64_t token = ok ? s->input_authority.active : 0uLL;
++    if (ok) {
++        s->input_boundary_ms = GetTickCount();
++        if (!same_ime_owner) {
++            s->ime_composition_live = false;
++            s->ime_preedit_sequence = 0uLL;
++            s->ime_preedit_len = 0u;
++            s->ime_preedit[0] = '\0';
++        }
++    }
++    ReleaseSRWLockExclusive(&s->mu);
++    return token;
++}
++uint64_t blood_ui_win_input_current(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    AcquireSRWLockShared(&s->mu);
++    uint64_t token = s->input_managed ? s->input_authority.active : 0uLL;
++    ReleaseSRWLockShared(&s->mu);
++    return token;
+ }
+ 
+ // 11. blood_ui_poll_live
+@@ -2598,7 +2794,7 @@ uint64_t blood_ui_poll_live(
+     uint64_t prev_ctx = tl_win_live_ctx;
+     tl_win_live_fn = on_live;
+     tl_win_live_ctx = ctx;
+-    uint64_t n = poll_internal(host, wait_ms, ev_buf, ev_cap);
++    uint64_t n = poll_internal(host, wait_ms, ev_buf, ev_cap, NULL);
+     tl_win_live_fn = prev_fn;
+     tl_win_live_ctx = prev_ctx;
+ 
+@@ -3573,6 +3769,25 @@ uint64_t blood_ui_a11y_update(
+     return ok;
+ }
+ 
++uint64_t blood_ui_win_input_a11y(
++    uint64_t host, uint64_t token,
++    const UiA11yNode *nodes, uint64_t node_count, const uint64_t *removed, uint64_t removed_count,
++    const uint8_t *text_bytes, uint64_t text_len, uint64_t focus_id, uint64_t focus_changed
++) {
++    BORROW_SHELL(s, host);
++    if (!s || !token) return 0uLL;
++    AcquireSRWLockShared(&s->mu);
++    bool valid = s->input_managed && token == s->input_authority.active;
++    ReleaseSRWLockShared(&s->mu);
++    if (!valid) return 0uLL;
++    AcquireSRWLockShared(&s->a11y_mu);
++    UiWinA11y *a = s->a11y;
++    uint64_t ok = a && ui_win_a11y_update_tagged(a, token, nodes, node_count, removed, removed_count,
++        text_bytes, text_len, focus_id, focus_changed != 0uLL) ? 1uLL : 0uLL;
++    ReleaseSRWLockShared(&s->a11y_mu);
++    return ok;
++}
++
+ // 40. blood_ui_a11y_announce
+ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
+     BORROW_SHELL(s, host);
+@@ -3594,6 +3809,9 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+     deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
+     s->ime_cursor = next;
+     if (next.active == 0u) {
++        s->ime_composition_live = false;
++        s->ime_preedit_generation = 0uLL;
++        s->ime_preedit_sequence = 0uLL;
+         s->ime_preedit_len = 0u;
+         s->ime_preedit[0] = '\0';
+     }
+@@ -3641,6 +3859,28 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+     return n;
+ }
+ 
++uint64_t blood_ui_win_input_ime(uint64_t host, uint64_t generation, uint64_t sequence, uint32_t kind, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    if (!s || !out || !cap || !sequence) return UINT64_MAX;
++    if (cap > UI_IME_BUF_CAP) cap = UI_IME_BUF_CAP;
++    AcquireSRWLockExclusive(&s->mu);
++    uint64_t n = UINT64_MAX;
++    if (kind == UI_EV_COMMIT) {
++        while (s->ime_commits.count && s->ime_commit_sequence[s->ime_commits.head] < sequence)
++            (void)ui_ime_commit_queue_pop(&s->ime_commits, out, (size_t)cap);
++        if (s->ime_commits.count && s->ime_commit_sequence[s->ime_commits.head] == sequence) {
++            uint64_t got = ui_ime_commit_queue_pop(&s->ime_commits, out, (size_t)cap);
++            if (generation && generation == s->input_authority.active) n = got;
++        }
++    } else if (kind == UI_EV_PREEDIT && generation && generation == s->input_authority.active &&
++               win_input_payload_matches(&s->input_authority, generation, sequence, s->ime_preedit_generation, s->ime_preedit_sequence)) {
++        n = (uint64_t)ui_utf8_clamp((const uint8_t *)s->ime_preedit, s->ime_preedit_len, (size_t)cap);
++        if (n) memcpy(out, s->ime_preedit, (size_t)n);
++    }
++    ReleaseSRWLockExclusive(&s->mu);
++    return n;
++}
++
+ // 44. blood_ui_watch_fd (unsupported on Windows; returns 0 cleanly)
+ uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind) {
+     (void)host; (void)fd; (void)event_kind;
+diff --git a/pkg/ui/win/smoke_uia_win.c b/pkg/ui/win/smoke_uia_win.c
+index 7d40863..0e0d656 100644
+--- a/pkg/ui/win/smoke_uia_win.c
++++ b/pkg/ui/win/smoke_uia_win.c
+@@ -88,6 +88,29 @@ static void mock_action(void *ctx, uint32_t action, uint64_t node_id) {
+     g_act_node = node_id;
+ }
+ 
++static uint64_t tagged_seen;
++static bool mock_tagged(void *ctx, uint32_t action, uint64_t node_id, uint64_t token) {
++    (void)ctx; (void)action; (void)node_id;
++    tagged_seen = token; return true;
++}
++static bool test_stale_provider(void) {
++    UiWinA11y *a = ui_win_a11y_create_tagged("Authority", mock_tagged, NULL);
++    if (!a) return false;
++    const uint8_t label[] = "AB";
++    UiA11yNode n = { .id=7uLL, .role=UI_A11Y_ROLE_BUTTON, .label_at=0u, .label_len=1u };
++    bool ok = ui_win_a11y_update_tagged(a, 41uLL, &n, 1uLL, NULL, 0uLL, label, 2uLL, 0uLL, false);
++    UiWinUiaNode *old = uia_node_create(a, n.id, 41uLL);
++    ok = ok && old && old->invoke.lpVtbl->Invoke(&old->invoke)==S_OK && tagged_seen==41uLL;
++    n.label_at=1u;
++    ok = ok && ui_win_a11y_update_tagged(a, 42uLL, &n, 1uLL, NULL, 0uLL, label, 2uLL, 0uLL, false);
++    if (old) ok = ok && old->invoke.lpVtbl->Invoke(&old->invoke)==UIA_E_ELEMENTNOTAVAILABLE && tagged_seen==41uLL;
++    UiWinUiaNode *fresh = uia_node_create(a, n.id, 42uLL);
++    ok = ok && fresh && fresh->invoke.lpVtbl->Invoke(&fresh->invoke)==S_OK && tagged_seen==42uLL;
++    if (old) (void)node_release_impl(old);
++    if (fresh) (void)node_release_impl(fresh);
++    ui_win_a11y_destroy(a); return ok;
++}
++
+ static bool test_value_and_toggle_patterns(bool *out_val_ok, bool *out_tog_ok) {
+     *out_val_ok = false;
+     *out_tog_ok = false;
+@@ -132,10 +155,10 @@ static bool test_value_and_toggle_patterns(bool *out_val_ok, bool *out_tog_ok) {
+         return false;
+     }
+ 
+-    UiWinUiaNode *tf = uia_node_create(pa, 10uLL);
+-    UiWinUiaNode *sw = uia_node_create(pa, 20uLL);
+-    UiWinUiaNode *bt = uia_node_create(pa, 30uLL);
+-    UiWinUiaNode *lb = uia_node_create(pa, 40uLL);
++    UiWinUiaNode *tf = uia_node_create(pa, 10uLL, 0uLL);
++    UiWinUiaNode *sw = uia_node_create(pa, 20uLL, 0uLL);
++    UiWinUiaNode *bt = uia_node_create(pa, 30uLL, 0uLL);
++    UiWinUiaNode *lb = uia_node_create(pa, 40uLL, 0uLL);
+     if (!tf || !sw || !bt || !lb) {
+         if (tf) (void)node_release_impl(tf);
+         if (sw) (void)node_release_impl(sw);
+@@ -463,7 +486,7 @@ int main(void) {
+     bool ok_val = false, ok_tog = false;
+     (void)test_value_and_toggle_patterns(&ok_val, &ok_tog);
+ 
+-    bool ok = loaded_ok && ok1 && ok65 && ok130 && ok_det && ok_oom && ok_val && ok_tog;
++    bool ok = loaded_ok && ok1 && ok65 && ok130 && ok_det && ok_oom && ok_val && ok_tog && test_stale_provider();
+     printf("smoke_uia_win: loaded=%d insert=%d spill65=%d spill130=%d detach=%d oom=%d value=%d toggle=%d -> %s\n",
+            loaded_ok, ok1, ok65, ok130, ok_det, ok_oom, ok_val, ok_tog, ok ? "ok" : "FAILED");
+     return ok ? 0 : 1;
+diff --git a/pkg/ui/win/ui_win.h b/pkg/ui/win/ui_win.h
+index a31070d..014f97d 100644
+--- a/pkg/ui/win/ui_win.h
++++ b/pkg/ui/win/ui_win.h
+@@ -375,8 +375,26 @@ typedef struct UiWinA11y UiWinA11y;
+ // Invoked while holding UiWinA11y's shared SRWLock so ui_win_a11y_destroy drains in-flight
+ // callbacks before teardown frees ctx. Must be non-blocking and never re-enter ui_win_a11y_*.
+ typedef void (*UiWinA11yActionFn)(void *ctx, uint32_t action, uint64_t node_id);
++typedef bool (*UiWinA11yTaggedActionFn)(void *ctx, uint32_t action, uint64_t node_id, uint64_t token);
++typedef struct UiWinHostEvent {
++    HostEvent event;
++    uint64_t host_handle, generation, sequence;
++} UiWinHostEvent;
++_Static_assert(sizeof(UiWinHostEvent) == 48, "Win input envelope size");
++uint64_t blood_ui_win_input_poll(uint64_t host, uint64_t wait_ms, UiWinHostEvent *out, uint64_t cap);
++uint64_t blood_ui_win_input_hold(uint64_t host, uint64_t serial);
++uint64_t blood_ui_win_input_promote(uint64_t host, uint64_t serial, uint64_t same_ime_owner);
++uint64_t blood_ui_win_input_current(uint64_t host);
++uint64_t blood_ui_win_input_ime(uint64_t host, uint64_t generation, uint64_t sequence, uint32_t kind, uint8_t *out, uint64_t cap);
++uint64_t blood_ui_win_input_a11y(uint64_t host, uint64_t token,
++    const UiA11yNode *nodes, uint64_t node_count, const uint64_t *removed, uint64_t removed_count,
++    const uint8_t *text_bytes, uint64_t text_len, uint64_t focus_id, uint64_t focus_changed);
+ 
+ UiWinA11y *ui_win_a11y_create(const char *title_utf8, UiWinA11yActionFn on_action, void *action_ctx);
++UiWinA11y *ui_win_a11y_create_tagged(const char *title_utf8, UiWinA11yTaggedActionFn on_action, void *action_ctx);
++bool ui_win_a11y_update_tagged(UiWinA11y *a, uint64_t token,
++    const UiA11yNode *nodes, uint64_t node_count, const uint64_t *removed, uint64_t removed_count,
++    const uint8_t *text_bytes, uint64_t text_len, uint64_t focus_id, bool focus_changed);
+ void       ui_win_a11y_set_hwnd(UiWinA11y *a, void *hwnd);
+ void       ui_win_a11y_set_scale(UiWinA11y *a, float dpi_scale, float ui_scale);
+ // When focus_changed is true, updates focus to focus_id (or clears on 0 / unknown ID).
+diff --git a/pkg/ui/win/uia_win.c b/pkg/ui/win/uia_win.c
+index ab94c91..8a946b0 100644
+--- a/pkg/ui/win/uia_win.c
++++ b/pkg/ui/win/uia_win.c
+@@ -179,6 +179,8 @@ struct UiWinA11y {
+     LONG              refs;
+     HWND              hwnd;
+     UiWinA11yActionFn on_action;
++    UiWinA11yTaggedActionFn on_tagged_action;
++    uint64_t authority_token;
+     void             *action_ctx;
+     float             dpi_scale;
+     float             ui_scale;
+@@ -517,10 +519,10 @@ static LONG node_toggle_state(const UiA11yNode *n, const wchar_t *value) {
+     return 0;
+ }
+ 
+-static HRESULT a11y_dispatch_action_if_n(UiWinA11y *a, uint32_t action, uint64_t node_id, bool (*pred)(const UiA11yNode *)) {
++static HRESULT a11y_dispatch_action_if_n(UiWinA11y *a, uint32_t action, uint64_t node_id, uint64_t token, bool (*pred)(const UiA11yNode *)) {
+     if (!a) return UIA_E_ELEMENTNOTAVAILABLE;
+     AcquireSRWLockShared(&a->mu);
+-    if (a->detached) {
++    if (a->detached || token != a->authority_token) {
+         ReleaseSRWLockShared(&a->mu);
+         return UIA_E_ELEMENTNOTAVAILABLE;
+     }
+@@ -545,15 +547,20 @@ static HRESULT a11y_dispatch_action_if_n(UiWinA11y *a, uint32_t action, uint64_t
+     }
+     // Hold SRWLockShared(&a->mu) across on_action so ui_win_a11y_destroy's Exclusive lock
+     // drains any in-flight MTA UIA callback before WinShell teardown frees action_ctx.
+-    if (a->on_action) {
++    if (a->on_tagged_action) {
++        if (!a->on_tagged_action(a->action_ctx, action, node_id, token)) {
++            ReleaseSRWLockShared(&a->mu);
++            return UIA_E_ELEMENTNOTAVAILABLE;
++        }
++    } else if (a->on_action) {
+         a->on_action(a->action_ctx, action, node_id);
+     }
+     ReleaseSRWLockShared(&a->mu);
+     return S_OK;
+ }
+ 
+-static HRESULT a11y_dispatch_action(UiWinA11y *a, uint32_t action, uint64_t node_id) {
+-    return a11y_dispatch_action_if_n(a, action, node_id, NULL);
++static HRESULT a11y_dispatch_action(UiWinA11y *a, uint32_t action, uint64_t node_id, uint64_t token) {
++    return a11y_dispatch_action_if_n(a, action, node_id, token, NULL);
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -578,10 +585,11 @@ typedef struct UiWinUiaNode {
+     LONG                        refs;
+     UiWinA11y                  *tree;
+     uint64_t                    node_id;
++    uint64_t authority_token;
+ } UiWinUiaNode;
+ 
+ static UiWinUiaRoot *uia_root_create(UiWinA11y *tree);
+-static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id);
++static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id, uint64_t token);
+ 
+ #define CONTAINER_OF(ptr, Type, member) \
+     ((Type *)((uint8_t *)(ptr) - offsetof(Type, member)))
+@@ -729,10 +737,11 @@ static HRESULT STDMETHODCALLTYPE root_frag_navigate(
+             target_id = a->entries[a->root_last_child].node.id;
+         }
+     }
++    uint64_t captured_token = a->authority_token;
+     ReleaseSRWLockShared(&a->mu);
+     if (detached) return UIA_E_ELEMENTNOTAVAILABLE;
+     if (target_id != 0uLL) {
+-        UiWinUiaNode *child = uia_node_create(a, target_id);
++        UiWinUiaNode *child = uia_node_create(a, target_id, captured_token);
+         if (!child) return E_OUTOFMEMORY;
+         *pRetVal = &child->frag;
+     }
+@@ -837,10 +846,11 @@ static HRESULT STDMETHODCALLTYPE root_froot_from_point(
+             }
+         }
+     }
++    uint64_t captured_token = a->authority_token;
+     ReleaseSRWLockShared(&a->mu);
+     if (detached) return UIA_E_ELEMENTNOTAVAILABLE;
+     if (hit_id != 0uLL) {
+-        UiWinUiaNode *node = uia_node_create(a, hit_id);
++        UiWinUiaNode *node = uia_node_create(a, hit_id, captured_token);
+         if (!node) return E_OUTOFMEMORY;
+         *pRetVal = &node->frag;
+     } else {
+@@ -863,10 +873,11 @@ static HRESULT STDMETHODCALLTYPE root_froot_get_focus(
+     if (!detached && a->has_focus && a->focus_id != 0uLL && find_entry_locked(a, a->focus_id) >= 0) {
+         fid = a->focus_id;
+     }
++    uint64_t captured_token = a->authority_token;
+     ReleaseSRWLockShared(&a->mu);
+     if (detached) return UIA_E_ELEMENTNOTAVAILABLE;
+     if (fid != 0uLL) {
+-        UiWinUiaNode *node = uia_node_create(a, fid);
++        UiWinUiaNode *node = uia_node_create(a, fid, captured_token);
+         if (!node) return E_OUTOFMEMORY;
+         *pRetVal = &node->frag;
+     }
+@@ -1194,7 +1205,7 @@ static HRESULT STDMETHODCALLTYPE node_frag_navigate(
+     bool found_self = false;
+     uint64_t target_id = 0uLL;
+     AcquireSRWLockShared(&a->mu);
+-    if (!a->detached) {
++    if (!a->detached && self->authority_token == a->authority_token) {
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             found_self = true;
+@@ -1221,6 +1232,7 @@ static HRESULT STDMETHODCALLTYPE node_frag_navigate(
+             }
+         }
+     }
++    uint64_t captured_token = a->authority_token;
+     ReleaseSRWLockShared(&a->mu);
+     if (!found_self) return UIA_E_ELEMENTNOTAVAILABLE;
+     if (return_root) {
+@@ -1228,7 +1240,7 @@ static HRESULT STDMETHODCALLTYPE node_frag_navigate(
+         if (!r) return E_OUTOFMEMORY;
+         *pRetVal = &r->frag;
+     } else if (target_id != 0uLL) {
+-        UiWinUiaNode *n = uia_node_create(a, target_id);
++        UiWinUiaNode *n = uia_node_create(a, target_id, captured_token);
+         if (!n) return E_OUTOFMEMORY;
+         *pRetVal = &n->frag;
+     }
+@@ -1298,7 +1310,7 @@ static HRESULT STDMETHODCALLTYPE node_frag_embedded_roots(IRawElementProviderFra
+ }
+ static HRESULT STDMETHODCALLTYPE node_frag_set_focus(IRawElementProviderFragment *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, frag);
+-    return a11y_dispatch_action(self->tree, UI_A11Y_ACT_FOCUS, self->node_id);
++    return a11y_dispatch_action(self->tree, UI_A11Y_ACT_FOCUS, self->node_id, self->authority_token);
+ }
+ static HRESULT STDMETHODCALLTYPE node_frag_get_root(IRawElementProviderFragment *p, IRawElementProviderFragmentRoot **pRetVal) {
+     if (!pRetVal) return E_POINTER;
+@@ -1322,7 +1334,7 @@ static ULONG STDMETHODCALLTYPE node_invoke_release(IInvokeProvider *p) {
+ }
+ static HRESULT STDMETHODCALLTYPE node_invoke_invoke(IInvokeProvider *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, invoke);
+-    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_is_invokable_n);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, self->authority_token, role_is_invokable_n);
+ }
+ 
+ static const IRawElementProviderSimpleVtbl g_node_simple_vtbl = {
+@@ -1445,7 +1457,7 @@ static ULONG STDMETHODCALLTYPE node_toggle_release(IToggleProvider *p) {
+ }
+ static HRESULT STDMETHODCALLTYPE node_toggle_toggle(IToggleProvider *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, toggle);
+-    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_supports_toggle_n);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, self->authority_token, role_supports_toggle_n);
+ }
+ static HRESULT STDMETHODCALLTYPE node_toggle_get_state(IToggleProvider *p, enum ToggleState *pRetVal) {
+     if (!pRetVal) return E_POINTER;
+@@ -1514,7 +1526,7 @@ static HRESULT STDMETHODCALLTYPE node_range_set_value(IRangeValueProvider *p, do
+     }
+     ReleaseSRWLockShared(&a->mu);
+     if (hr == S_OK && act != 0u) {
+-        hr = a11y_dispatch_action_if_n(a, act, self->node_id, role_supports_range_n);
++        hr = a11y_dispatch_action_if_n(a, act, self->node_id, self->authority_token, role_supports_range_n);
+     }
+     return hr;
+ }
+@@ -1644,7 +1656,7 @@ static ULONG STDMETHODCALLTYPE node_sel_release(ISelectionItemProvider *p) {
+ }
+ static HRESULT STDMETHODCALLTYPE node_sel_select(ISelectionItemProvider *p) {
+     UiWinUiaNode *self = CONTAINER_OF(p, UiWinUiaNode, sel_item);
+-    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, role_supports_selection_item_n);
++    return a11y_dispatch_action_if_n(self->tree, UI_A11Y_ACT_PRESS, self->node_id, self->authority_token, role_supports_selection_item_n);
+ }
+ static HRESULT STDMETHODCALLTYPE node_sel_add(ISelectionItemProvider *p) {
+     return node_sel_select(p);
+@@ -1698,7 +1710,7 @@ static HRESULT STDMETHODCALLTYPE node_sel_get_container(ISelectionItemProvider *
+     uint64_t parent_id = 0uLL;
+     HRESULT hr = UIA_E_ELEMENTNOTAVAILABLE;
+     AcquireSRWLockShared(&a->mu);
+-    if (!a->detached) {
++    if (!a->detached && self->authority_token == a->authority_token) {
+         int32_t ix = find_entry_locked(a, self->node_id);
+         if (ix >= 0) {
+             const UiWinA11yEntry *e = &a->entries[ix];
+@@ -1712,9 +1724,10 @@ static HRESULT STDMETHODCALLTYPE node_sel_get_container(ISelectionItemProvider *
+             }
+         }
+     }
++    uint64_t captured_token = a->authority_token;
+     ReleaseSRWLockShared(&a->mu);
+     if (hr == S_OK && parent_id != 0uLL) {
+-        UiWinUiaNode *pn = uia_node_create(a, parent_id);
++        UiWinUiaNode *pn = uia_node_create(a, parent_id, captured_token);
+         if (!pn) return E_OUTOFMEMORY;
+         *pRetVal = &pn->simple;
+     }
+@@ -1769,7 +1782,7 @@ static const ISelectionItemProviderVtbl g_node_sel_vtbl = {
+     .get_SelectionContainer = node_sel_get_container,
+ };
+ 
+-static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id) {
++static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id, uint64_t token) {
+     if (!tree || node_id == 0uLL) return NULL;
+     UiWinUiaNode *n = calloc(1u, sizeof(UiWinUiaNode));
+     if (!n) return NULL;
+@@ -1784,6 +1797,7 @@ static UiWinUiaNode *uia_node_create(UiWinA11y *tree, uint64_t node_id) {
+     a11y_addref(tree);
+     n->tree = tree;
+     n->node_id = node_id;
++    n->authority_token = token;
+     return n;
+ }
+ 
+@@ -1810,6 +1824,12 @@ UiWinA11y *ui_win_a11y_create(const char *title_utf8, UiWinA11yActionFn on_actio
+     return a;
+ }
+ 
++UiWinA11y *ui_win_a11y_create_tagged(const char *title_utf8, UiWinA11yTaggedActionFn action, void *ctx) {
++    UiWinA11y *a = ui_win_a11y_create(title_utf8, NULL, ctx);
++    if (a) a->on_tagged_action = action;
++    return a;
++}
++
+ void ui_win_a11y_set_hwnd(UiWinA11y *a, void *hwnd) {
+     if (!a) return;
+     AcquireSRWLockExclusive(&a->mu);
+@@ -1897,8 +1917,8 @@ static void uia_raise_prop(PFN_UiaRaiseAutomationPropertyChangedEvent fn, IRawEl
+     (void)VariantClear(&new_v);
+ }
+ 
+-bool ui_win_a11y_update(
+-    UiWinA11y *a,
++bool ui_win_a11y_update_tagged(
++    UiWinA11y *a, uint64_t token,
+     const UiA11yNode *nodes, uint64_t node_count,
+     const uint64_t *removed, uint64_t removed_count,
+     const uint8_t *text_bytes, uint64_t text_len,
+@@ -2032,6 +2052,7 @@ bool ui_win_a11y_update(
+         }
+     }
+     has_hwnd = (a->hwnd != NULL);
++    a->authority_token = token;
+     ReleaseSRWLockExclusive(&a->mu);
+ 
+     if (has_hwnd && (structure_changed || pb.len > 0u || emit_focus_event)) {
+@@ -2086,11 +2107,12 @@ bool ui_win_a11y_update(
+                             }
+                         }
+                     }
+-                    ReleaseSRWLockShared(&a->mu);
++                    uint64_t captured_token = a->authority_token;
++    ReleaseSRWLockShared(&a->mu);
+ 
+                     if (detached) { uia_prop_buf_free(&pb); return true; }
+                     if (emit_name || emit_value || emit_toggle || emit_range || emit_sel) {
+-                        UiWinUiaNode *pn = uia_node_create(a, ch->id);
++                        UiWinUiaNode *pn = uia_node_create(a, ch->id, captured_token);
+                         if (pn) {
+                             bool sent = false;
+                             if (emit_name) {
+@@ -2139,9 +2161,10 @@ bool ui_win_a11y_update(
+             if (emit_focus_event && api->raise_event) {
+                 AcquireSRWLockShared(&a->mu);
+                 bool still_focused = !a->detached && a->hwnd != NULL && a->has_focus && a->focus_id == new_focus_id;
+-                ReleaseSRWLockShared(&a->mu);
++                uint64_t captured_token = a->authority_token;
++    ReleaseSRWLockShared(&a->mu);
+                 if (still_focused) {
+-                    UiWinUiaNode *fn = uia_node_create(a, new_focus_id);
++                    UiWinUiaNode *fn = uia_node_create(a, new_focus_id, captured_token);
+                     if (fn) {
+                         (void)api->raise_event(&fn->simple, UI_UIA_AutomationFocusChangedEventId);
+                         (void)node_release_impl(fn);
+@@ -2154,6 +2177,13 @@ bool ui_win_a11y_update(
+     return true;
+ }
+ 
++bool ui_win_a11y_update(UiWinA11y *a,
++    const UiA11yNode *nodes, uint64_t node_count, const uint64_t *removed, uint64_t removed_count,
++    const uint8_t *text_bytes, uint64_t text_len, uint64_t focus_id, bool focus_changed) {
++    return ui_win_a11y_update_tagged(a, 0uLL, nodes, node_count, removed, removed_count,
++        text_bytes, text_len, focus_id, focus_changed);
++}
++
+ bool ui_win_a11y_announce(UiWinA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+     if (!a || !text || text_len == 0uLL) return false;
+     size_t max_len = text_len > 4096uLL ? 4096u : (size_t)text_len;
+diff --git a/pkg/ui/win/win_input_authority.h b/pkg/ui/win/win_input_authority.h
+new file mode 100644
+index 0000000..b9478f8
+--- /dev/null
++++ b/pkg/ui/win/win_input_authority.h
+@@ -0,0 +1,38 @@
++#ifndef WIN_INPUT_AUTHORITY_H
++#define WIN_INPUT_AUTHORITY_H
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Owned by the WinShell and accessed only under its inbox lock. Serial
++ * identifies an exact pending presentation; generation never reuses a serial. */
++typedef struct WinInputAuthority {
++    uint64_t next, active, pending;
++} WinInputAuthority;
++static inline void win_input_revoke(WinInputAuthority *a) {
++    a->active = 0; a->pending = 0;
++}
++static inline void win_input_hold(WinInputAuthority *a, uint64_t serial) {
++    a->active = 0; a->pending = serial;
++}
++static inline bool win_input_promote(WinInputAuthority *a, uint64_t serial) {
++    if (!serial || a->pending != serial || a->next == UINT64_MAX) return false;
++    a->pending = 0; a->active = ++a->next;
++    return true;
++}
++static inline bool win_input_accept(const WinInputAuthority *a, uint64_t host, uint64_t supplied_host, uint64_t generation) {
++    return host && host == supplied_host && generation && generation == a->active;
++}
++/* Payloads are owned by the enqueue generation+sequence. A newer preedit
++ * cannot supply bytes to an earlier cursor event, including empty updates. */
++static inline bool win_input_payload_matches(const WinInputAuthority *a, uint64_t generation, uint64_t sequence,
++                                             uint64_t payload_generation, uint64_t payload_sequence) {
++    return generation && sequence && generation == a->active &&
++           generation == payload_generation && sequence == payload_sequence;
++}
++/* MSG.time and GetTickCount share a 32-bit clock. Equal time is ambiguous.
++ * Require a strictly subsequent message, with no half-range ambiguity. */
++static inline bool win_input_after_ms(uint32_t message, uint32_t boundary) {
++    uint32_t delta = message - boundary;
++    return delta != 0 && delta < UINT32_C(0x80000000);
++}
++#endif

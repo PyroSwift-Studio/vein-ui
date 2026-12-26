@@ -1,0 +1,77 @@
+[
+  {
+    "case": "baseline",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 7,
+    "config": []
+  },
+  {
+    "case": "discard-plain",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 9,
+    "config": [
+      "MATRIX_CREATE discard=1 waitable=0 requested_buffers=3 hr=00000000",
+      "MATRIX_DESC effect=4 flags=0 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87",
+      "MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000"
+    ]
+  },
+  {
+    "case": "discard-waitable",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 6,
+    "config": [
+      "MATRIX_CREATE discard=1 waitable=1 requested_buffers=3 hr=00000000",
+      "MATRIX_DESC effect=4 flags=64 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87",
+      "MATRIX_WAITABLE latency_hr=00000000 handle_valid=1",
+      "MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000"
+    ]
+  },
+  {
+    "case": "sequential-plain",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 8,
+    "config": [
+      "MATRIX_CREATE discard=0 waitable=0 requested_buffers=3 hr=00000000",
+      "MATRIX_DESC effect=3 flags=0 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87",
+      "MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000"
+    ]
+  },
+  {
+    "case": "sequential-waitable",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 7,
+    "config": [
+      "MATRIX_CREATE discard=0 waitable=1 requested_buffers=3 hr=00000000",
+      "MATRIX_DESC effect=3 flags=64 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87",
+      "MATRIX_WAITABLE latency_hr=00000000 handle_valid=1",
+      "MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000"
+    ]
+  },
+  {
+    "case": "discard-waitable-flush",
+    "exit": 0,
+    "timed_out": false,
+    "submits": 4,
+    "stats": 8,
+    "config": [
+      "MATRIX_CREATE discard=1 waitable=1 requested_buffers=3 hr=00000000",
+      "MATRIX_DESC effect=4 flags=64 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87",
+      "MATRIX_WAITABLE latency_hr=00000000 handle_valid=1",
+      "MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000",
+      "MATRIX_DWM_FLUSH serial=1 hr=00000000",
+      "MATRIX_DWM_FLUSH serial=2 hr=00000000",
+      "MATRIX_DWM_FLUSH serial=3 hr=00000000",
+      "MATRIX_DWM_FLUSH serial=4 hr=00000000"
+    ]
+  }
+]

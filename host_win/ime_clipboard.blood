@@ -193,6 +193,7 @@ priv fn WinSession.step_and_present_dwrite_with(
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }
     if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        if !offscreen { s.tree.disable_presentation_input() }
         let empty: [u8; 0] = []
         let _ = if offscreen {
             s.window.flush_offscreen(empty, kind, false)
@@ -227,6 +228,7 @@ priv fn WinSession.step_and_present_dwrite_with(
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    if !offscreen { s.hold_native_input(serial); s.tree.hold_presentation_authority(stamp) }
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
         device_gen: s.device_gen
@@ -234,6 +236,7 @@ priv fn WinSession.step_and_present_dwrite_with(
         window_id: stamp.window
         stamp
         submit_serial: serial
+        onscreen: !offscreen
     })
     s.stats.armed += 1u64
     let empty: [u8; 0] = []
@@ -363,7 +366,7 @@ pub fn WinSession.clipboard_write(s: WinSession, text: str) -> bool needs { ui.W
 
 /// Copies the active selection in `id` to the Win32 `CF_UNICODETEXT` clipboard.
 pub fn WinSession.copy_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(sel) = s.tree.selected_text(id) else { return false }
     if !s.window.clipboard_write(sel) { return false }
     s.tree.set_clipboard_text(sel)
@@ -372,7 +375,7 @@ pub fn WinSession.copy_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> b
 
 /// Cuts the active selection in `id` ONLY if writing to the Win32 clipboard succeeds.
 pub fn WinSession.cut_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(sel) = s.tree.selected_text(id) else { return false }
     if !s.window.clipboard_write(sel) { return false }
     s.tree.set_clipboard_text(sel)
@@ -382,7 +385,7 @@ pub fn WinSession.cut_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bo
 /// Pastes non-empty single-line text from the Win32 clipboard into the focused field.
 /// Never falls back to stale cache or erases selection on empty/failed clipboard read.
 pub fn WinSession.paste_from_clipboard(mut s: WinSession) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(text) = s.window.clipboard_read() else { return false }
     s.tree.set_clipboard_text(text)
     s.tree.paste_text(s.tree.presented_stamp(), text)
@@ -429,12 +432,25 @@ pub fn WinSession.redo_field(mut s: WinSession, stamp: ui.authority.Stamp, id: u
 /// Win32 clipboard sync against the confirmed displayed `Stamp`.
 pub fn WinSession.route_ime_host_event(
     mut s: WinSession,
-    ev: ui.engine.HostEvent,
+    ev: ui.WinHostEvent,
 ) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.WinReceiptHost } {
-    if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
+    if ev.host_handle != s.host_handle || ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
     let stamp = s.tree.presented_stamp()
     if ev.kind == ui.engine.EV_PREEDIT {
-        let text = ui.field_ime_text(s.host_handle, ev)
+        let accepted = s.accept_native_input(ev)
+        let out: [u8; 1024] = [0u8; 1024]
+        let n = ui.WinReceiptHost.input_ime(s.host_handle, ev.generation, ev.sequence, ev.kind, mut out)
+        if !accepted || n > out.len {
+            if ev.mods == 0u32 && ev.sequence > s.composition_sequence && s.composition_sequence != 0u64 &&
+                (s.composition_generation != s.input_generation || ev.generation == s.composition_generation) {
+                s.tree.cancel_native_preedit()
+                s.composition_sequence = 0u64
+            }
+            return .Some(.Rejected { reason: .Unconfirmed })
+        }
+        s.composition_sequence = ev.sequence
+        s.composition_generation = ev.generation
+        let text = if n > 0u64 { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
         if ev.mods == 0u32 || text.len == 0u64 {
             return .Some(s.tree.apply_preedit(stamp, "", 0u32, 0u32))
         }
@@ -443,7 +459,12 @@ pub fn WinSession.route_ime_host_event(
         return .Some(s.tree.apply_preedit(stamp, text, cs, ce))
     }
     if ev.kind == ui.engine.EV_COMMIT {
-        let text = ui.field_ime_text(s.host_handle, ev)
+        let accepted = s.accept_native_input(ev)
+        let out: [u8; 1024] = [0u8; 1024]
+        let n = ui.WinReceiptHost.input_ime(s.host_handle, ev.generation, ev.sequence, ev.kind, mut out)
+        if !accepted || n > out.len { return .Some(.Rejected { reason: .Unconfirmed }) }
+        s.composition_sequence = 0u64
+        let text = if n > 0u64 { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
         let composed = (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
         return .Some(s.tree.apply_commit(stamp, text, composed))
     }
@@ -451,6 +472,7 @@ pub fn WinSession.route_ime_host_event(
         let key = ui.engine.mac_key(ev.a)
         let mods = ui.engine.mac_mods(ev.mods)
         if key is .Escape {
+            if !s.accept_native_input(ev) { return .Some(.Rejected { reason: .Unconfirmed }) }
             return .Some(s.tree.route_text_key(stamp, .Escape, mods))
         }
         // On Windows, VK_CONTROL maps to UI_MOD_CMD (`mods.cmd`).
@@ -461,7 +483,7 @@ pub fn WinSession.route_ime_host_event(
             }
             let foc = s.tree.focused()
             if !foc.is_none() && (ch == 99u32 || ch == 120u32 || ch == 118u32) {
-                if !s.tree.has_presented() {
+                if !s.accept_native_input(ev) || !s.tree.display_current() {
                     return .Some(.Rejected { reason: .Unconfirmed })
                 }
                 let ok = if ch == 99u32 {

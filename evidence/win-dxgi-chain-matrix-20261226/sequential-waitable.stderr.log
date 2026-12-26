@@ -1,0 +1,4 @@
+MATRIX_CREATE discard=0 waitable=1 requested_buffers=3 hr=00000000
+MATRIX_DESC effect=3 flags=64 buffers=3 alpha=1 width=320 height=240 scaling=0 format=87
+MATRIX_WAITABLE latency_hr=00000000 handle_valid=1
+MATRIX_VISUAL set_content=1 set_root=1 commit=1 wait_hr=00000000
