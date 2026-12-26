@@ -1,0 +1,1292 @@
+namespace vein_ui_engine
+
+pub const MAX_POLY_VERTICES: u64 = 64u64
+pub const MAX_POLY_HOLES: u64 = 8u64
+pub const MAX_PICK_SHAPES: u64 = 10000u64
+pub const MAX_PICK_COORD: f32 = 1000000.0
+pub const MAX_PICK_SLOP_LOGICAL: f32 = 64.0
+pub const MAX_PICK_SLOP_BACKING: f32 = 128.0
+pub const MAX_STROKE_PICK_WIDTH: f32 = 512.0
+
+@derive(Copy, Eq)
+pub enum PickError {
+    InvalidGeometry
+    SelfIntersecting
+    InvalidHole
+    CurveToleranceExceeded
+    BudgetExceeded
+    UnsupportedShape
+    InvalidTransform
+    UnconfirmedFrame
+    StaleFrame
+    ModalBlocked
+    OwnerRevoked
+}
+
+@derive(Copy, Eq)
+pub struct Transform2D {
+    a: f32 = 1.0
+    b: f32 = 0.0
+    c: f32 = 0.0
+    d: f32 = 1.0
+    tx: f32 = 0.0
+    ty: f32 = 0.0
+}
+
+pub fn Transform2D.identity() -> Transform2D { Transform2D {} }
+
+pub fn Transform2D.valid(xf: Transform2D) -> bool {
+    for v in [xf.a, xf.b, xf.c, xf.d, xf.tx, xf.ty] {
+        if !std.f32.is_finite(v) { return false }
+    }
+    if xf.tx.abs() > 1.0e8 || xf.ty.abs() > 1.0e8 { return false }
+    let det = xf.a.to_f64() * xf.d.to_f64() - xf.b.to_f64() * xf.c.to_f64()
+    std.f64.is_finite(det) && std.f64.abs(det) > 1.0e-8
+}
+
+pub fn Transform2D.from_camera(cam: Camera2D, origin_x: f32, origin_y: f32) -> Option<Transform2D> {
+    if !cam.valid() || !std.f32.is_finite(origin_x) || !std.f32.is_finite(origin_y) ||
+        origin_x.abs() > MAX_PICK_COORD || origin_y.abs() > MAX_PICK_COORD {
+        return .None
+    }
+    let tx = (origin_x.to_f64() - cam.pan_x.to_f64() * cam.zoom.to_f64()).to_f32()
+    let ty = (origin_y.to_f64() - cam.pan_y.to_f64() * cam.zoom.to_f64()).to_f32()
+    let xf = Transform2D { a: cam.zoom, b: 0.0, c: 0.0, d: cam.zoom, tx, ty }
+    if xf.valid() { .Some(xf) } else { .None }
+}
+
+pub fn Transform2D.apply(xf: Transform2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !xf.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let lx = (xf.a.to_f64() * p.x.to_f64() + xf.b.to_f64() * p.y.to_f64() + xf.tx.to_f64()).to_f32()
+    let ly = (xf.c.to_f64() * p.x.to_f64() + xf.d.to_f64() * p.y.to_f64() + xf.ty.to_f64()).to_f32()
+    if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { return .None }
+    .Some(ui.canvas.Pt.new(lx, ly))
+}
+
+pub fn Transform2D.inverse(xf: Transform2D, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !xf.valid() || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let det = xf.a.to_f64() * xf.d.to_f64() - xf.b.to_f64() * xf.c.to_f64()
+    if !std.f64.is_finite(det) || std.f64.abs(det) <= 1.0e-8 { return .None }
+    let dx = p.x.to_f64() - xf.tx.to_f64()
+    let dy = p.y.to_f64() - xf.ty.to_f64()
+    let wx = ((xf.d.to_f64() * dx - xf.b.to_f64() * dy) / det).to_f32()
+    let wy = ((-xf.c.to_f64() * dx + xf.a.to_f64() * dy) / det).to_f32()
+    if !std.f32.is_finite(wx) || !std.f32.is_finite(wy) { return .None }
+    .Some(ui.canvas.Pt.new(wx, wy))
+}
+
+pub fn Transform2D.to_backing(xf: Transform2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !valid_dpr(dpr) { return .None }
+    let lp = xf.apply(p)?
+    let bx = (lp.x.to_f64() * dpr.to_f64()).to_f32()
+    let by = (lp.y.to_f64() * dpr.to_f64()).to_f32()
+    if !std.f32.is_finite(bx) || !std.f32.is_finite(by) { return .None }
+    .Some(ui.canvas.Pt.new(bx, by))
+}
+
+pub fn Transform2D.from_backing(xf: Transform2D, dpr: f32, p: ui.canvas.Pt) -> Option<ui.canvas.Pt> {
+    if !valid_dpr(dpr) || !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) { return .None }
+    let lx = (p.x.to_f64() / dpr.to_f64()).to_f32()
+    let ly = (p.y.to_f64() / dpr.to_f64()).to_f32()
+    if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { return .None }
+    xf.inverse(ui.canvas.Pt.new(lx, ly))
+}
+
+@derive(Copy, Eq)
+pub struct PickTolerance {
+    logical_slop: f32 = 0.0
+    backing_slop_px: f32 = 0.0
+}
+
+pub fn PickTolerance.effective_logical(t: PickTolerance, dpr: f32) -> f32 fails { PickError } {
+    if !valid_dpr(dpr) { fail PickError.InvalidTransform }
+    if !std.f32.is_finite(t.logical_slop) || !std.f32.is_finite(t.backing_slop_px) ||
+        t.logical_slop < 0.0 || t.logical_slop > MAX_PICK_SLOP_LOGICAL ||
+        t.backing_slop_px < 0.0 || t.backing_slop_px > MAX_PICK_SLOP_BACKING {
+        fail PickError.InvalidGeometry
+    }
+    let out = (t.logical_slop.to_f64() + t.backing_slop_px.to_f64() / dpr.to_f64()).to_f32()
+    if !std.f32.is_finite(out) { fail PickError.InvalidGeometry }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum FillRule { EvenOdd, NonZero }
+
+pub struct PolygonShape {
+    outer: Vec<ui.canvas.Pt>
+    holes: Vec<Vec<ui.canvas.Pt>> = []
+    rule: FillRule = .EvenOdd
+}
+
+priv fn pick_pt_ok(p: ui.canvas.Pt) -> bool {
+    std.f32.is_finite(p.x) && std.f32.is_finite(p.y) &&
+    p.x.abs() <= MAX_PICK_COORD && p.y.abs() <= MAX_PICK_COORD
+}
+
+priv fn orient2d_f64(a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt) -> f64 {
+    (b.x.to_f64() - a.x.to_f64()) * (c.y.to_f64() - a.y.to_f64()) -
+    (b.y.to_f64() - a.y.to_f64()) * (c.x.to_f64() - a.x.to_f64())
+}
+
+priv fn point_on_seg_f64(p: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt, eps: f64) -> bool {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    let bx = b.x.to_f64()
+    let by = b.y.to_f64()
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+    let vx = bx - ax
+    let vy = by - ay
+    let len2 = vx * vx + vy * vy
+    if len2 <= 0.0 { return std.f64.hypot(px - ax, py - ay) <= eps }
+    let t = ((px - ax) * vx + (py - ay) * vy) / len2
+    let tc = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let dx = px - (ax + tc * vx)
+    let dy = py - (ay + tc * vy)
+    std.f64.hypot(dx, dy) <= eps
+}
+
+priv fn segs_intersect_f64(a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, d: ui.canvas.Pt) -> bool {
+    let min_ab_x = std.num.min<f64>(a.x.to_f64(), b.x.to_f64()) - 1.0e-7
+    let max_ab_x = std.num.max<f64>(a.x.to_f64(), b.x.to_f64()) + 1.0e-7
+    let min_ab_y = std.num.min<f64>(a.y.to_f64(), b.y.to_f64()) - 1.0e-7
+    let max_ab_y = std.num.max<f64>(a.y.to_f64(), b.y.to_f64()) + 1.0e-7
+    let min_cd_x = std.num.min<f64>(c.x.to_f64(), d.x.to_f64()) - 1.0e-7
+    let max_cd_x = std.num.max<f64>(c.x.to_f64(), d.x.to_f64()) + 1.0e-7
+    let min_cd_y = std.num.min<f64>(c.y.to_f64(), d.y.to_f64()) - 1.0e-7
+    let max_cd_y = std.num.max<f64>(c.y.to_f64(), d.y.to_f64()) + 1.0e-7
+    if max_ab_x < min_cd_x || max_cd_x < min_ab_x || max_ab_y < min_cd_y || max_cd_y < min_ab_y {
+        return false
+    }
+    let o1 = orient2d_f64(a, b, c)
+    let o2 = orient2d_f64(a, b, d)
+    let o3 = orient2d_f64(c, d, a)
+    let o4 = orient2d_f64(c, d, b)
+    let eps = 1.0e-9
+    if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+       ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps)) {
+        return true
+    }
+    if std.f64.abs(o1) <= eps && point_on_seg_f64(c, a, b, 1.0e-6) { return true }
+    if std.f64.abs(o2) <= eps && point_on_seg_f64(d, a, b, 1.0e-6) { return true }
+    if std.f64.abs(o3) <= eps && point_on_seg_f64(a, c, d, 1.0e-6) { return true }
+    if std.f64.abs(o4) <= eps && point_on_seg_f64(b, c, d, 1.0e-6) { return true }
+    false
+}
+
+priv fn adjacent_segs_overlap_f64(prev_pt: ui.canvas.Pt, shared: ui.canvas.Pt, next_pt: ui.canvas.Pt) -> bool {
+    let cross = orient2d_f64(prev_pt, shared, next_pt)
+    if std.f64.abs(cross) > 1.0e-7 { return false }
+    let d1x = prev_pt.x.to_f64() - shared.x.to_f64()
+    let d1y = prev_pt.y.to_f64() - shared.y.to_f64()
+    let d2x = next_pt.x.to_f64() - shared.x.to_f64()
+    let d2y = next_pt.y.to_f64() - shared.y.to_f64()
+    (d1x * d2x + d1y * d2y) > 0.0
+}
+
+priv fn validate_ring(ring: Vec<ui.canvas.Pt>) -> ui.Rect fails { PickError } {
+    let n = ring.len()
+    if n < 3u64 { fail PickError.InvalidGeometry }
+    if n > MAX_POLY_VERTICES { fail PickError.BudgetExceeded }
+    let min_x: f64 = ring[0].x.to_f64()
+    let min_y: f64 = ring[0].y.to_f64()
+    let max_x: f64 = min_x
+    let max_y: f64 = min_y
+    let area2: f64 = 0.0
+    for i in 0u64..n {
+        let p = ring[i]
+        if !pick_pt_ok(p) { fail PickError.InvalidGeometry }
+        let px = p.x.to_f64()
+        let py = p.y.to_f64()
+        if px < min_x { min_x = px }
+        if py < min_y { min_y = py }
+        if px > max_x { max_x = px }
+        if py > max_y { max_y = py }
+        let q = ring[(i + 1u64) % n]
+        if !pick_pt_ok(q) { fail PickError.InvalidGeometry }
+        let dx = q.x.to_f64() - px
+        let dy = q.y.to_f64() - py
+        if dx * dx + dy * dy <= 1.0e-10 { fail PickError.InvalidGeometry }
+        area2 += px * q.y.to_f64() - q.x.to_f64() * py
+    }
+    // Detect purely collinear degenerate polygons first
+    let has_non_collinear = false
+    for i in 2u64..n {
+        if std.f64.abs(orient2d_f64(ring[0], ring[1], ring[i])) > 1.0e-5 {
+            has_non_collinear = true
+            break
+        }
+    }
+    if !has_non_collinear { fail PickError.InvalidGeometry }
+    // Simple polygon check: no duplicate vertices, no collinear foldback, no non-adjacent crossings
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        let c_next = ring[(i + 2u64) % n]
+        if adjacent_segs_overlap_f64(a, b, c_next) { fail PickError.SelfIntersecting }
+        for j in (i + 1u64)..n {
+            let dist_sq = (ring[j].x.to_f64() - a.x.to_f64()) * (ring[j].x.to_f64() - a.x.to_f64()) +
+                          (ring[j].y.to_f64() - a.y.to_f64()) * (ring[j].y.to_f64() - a.y.to_f64())
+            if dist_sq <= 1.0e-10 { fail PickError.SelfIntersecting }
+            // Skip adjacent edges sharing a vertex
+            if j == i + 1u64 || (i == 0u64 && j == n - 1u64) { continue }
+            let c = ring[j]
+            let d = ring[(j + 1u64) % n]
+            if segs_intersect_f64(a, b, c, d) { fail PickError.SelfIntersecting }
+        }
+    }
+    if !std.f64.is_finite(area2) || std.f64.abs(area2) <= 1.0e-4 {
+        fail PickError.InvalidGeometry
+    }
+    ui.Rect.new(min_x.to_f32(), min_y.to_f32(), (max_x - min_x).to_f32(), (max_y - min_y).to_f32())
+}
+
+priv fn rings_intersect_f64(r1: Vec<ui.canvas.Pt>, r2: Vec<ui.canvas.Pt>) -> bool {
+    let n1 = r1.len()
+    let n2 = r2.len()
+    for i in 0u64..n1 {
+        let a = r1[i]
+        let b = r1[(i + 1u64) % n1]
+        for j in 0u64..n2 {
+            let c = r2[j]
+            let d = r2[(j + 1u64) % n2]
+            if segs_intersect_f64(a, b, c, d) { return true }
+        }
+    }
+    false
+}
+
+priv fn point_on_ring_boundary(p: ui.canvas.Pt, ring: Vec<ui.canvas.Pt>) -> bool {
+    let n = ring.len()
+    for i in 0u64..n {
+        if point_on_seg_f64(p, ring[i], ring[(i + 1u64) % n], 1.0e-6) { return true }
+    }
+    false
+}
+
+priv fn point_in_ring_even_odd(p: ui.canvas.Pt, ring: Vec<ui.canvas.Pt>) -> bool {
+    let n = ring.len()
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+    let inside = false
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        let ax = a.x.to_f64()
+        let ay = a.y.to_f64()
+        let bx = b.x.to_f64()
+        let by = b.y.to_f64()
+        let above_a = ay > py
+        let above_b = by > py
+        if above_a != above_b {
+            let x_int = ax + (py - ay) * (bx - ax) / (by - ay)
+            if px < x_int { inside = !inside }
+        }
+    }
+    inside
+}
+
+priv fn point_in_ring_non_zero(p: ui.canvas.Pt, ring: Vec<ui.canvas.Pt>) -> bool {
+    let n = ring.len()
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+    let wn: i64 = 0
+    for i in 0u64..n {
+        let a = ring[i]
+        let b = ring[(i + 1u64) % n]
+        let ay = a.y.to_f64()
+        let by = b.y.to_f64()
+        if ay <= py {
+            if by > py && orient2d_f64(a, b, p) > 0.0 { wn += 1 }
+        } else if by <= py && orient2d_f64(a, b, p) < 0.0 {
+            wn -= 1
+        }
+    }
+    wn != 0
+}
+
+priv fn point_in_ring(p: ui.canvas.Pt, ring: Vec<ui.canvas.Pt>, rule: FillRule) -> bool {
+    if point_on_ring_boundary(p, ring) { return true }
+    match rule {
+        .EvenOdd => point_in_ring_even_odd(p, ring)
+        .NonZero => point_in_ring_non_zero(p, ring)
+    }
+}
+
+pub fn validate_polygon(poly: PolygonShape) -> ui.Rect fails { PickError } {
+    if poly.holes.len() > MAX_POLY_HOLES { fail PickError.BudgetExceeded }
+    let total_verts = poly.outer.len()
+    for h in poly.holes { total_verts += h.len() }
+    if total_verts > MAX_POLY_VERTICES * 2u64 { fail PickError.BudgetExceeded }
+    let outer_bounds = validate_ring(poly.outer)?
+    for i in 0u64..poly.holes.len() {
+        let h = poly.holes[i]
+        let _ = validate_ring(h)?
+        if rings_intersect_f64(poly.outer, h) { fail PickError.SelfIntersecting }
+        if !point_in_ring_even_odd(h[0], poly.outer) { fail PickError.InvalidHole }
+        for j in 0u64..i {
+            let prev_h = poly.holes[j]
+            if rings_intersect_f64(prev_h, h) { fail PickError.InvalidHole }
+            if point_in_ring_even_odd(h[0], prev_h) || point_in_ring_even_odd(prev_h[0], h) {
+                fail PickError.InvalidHole
+            }
+        }
+    }
+    outer_bounds
+}
+
+priv fn point_in_validated_polygon(p: ui.canvas.Pt, poly: PolygonShape) -> bool {
+    if !pick_pt_ok(p) { return false }
+    if !point_in_ring(p, poly.outer, poly.rule) { return false }
+    for h in poly.holes {
+        if point_in_ring(p, h, .EvenOdd) { return false }
+    }
+    true
+}
+
+pub fn point_in_polygon(p: ui.canvas.Pt, poly: PolygonShape) -> bool fails { PickError } {
+    let _ = validate_polygon(poly)?
+    point_in_validated_polygon(p, poly)
+}
+
+@derive(Copy, Eq)
+pub enum CapStyle { Round, Butt }
+
+priv fn validate_stroke_ink(ink: SpatialInk) fails { PickError } {
+    try { validate_color(.Some(ink.color))? } catch { _ => fail PickError.InvalidGeometry }
+    if !std.f32.is_finite(ink.width) || ink.width <= 0.0 || ink.width > MAX_STROKE_PICK_WIDTH {
+        fail PickError.InvalidGeometry
+    }
+}
+
+pub fn validate_stroke(st: SpatialStroke) -> ui.Rect fails { PickError } {
+    match st {
+        .Line { a, b, ink } => {
+            if !pick_pt_ok(a) || !pick_pt_ok(b) { fail PickError.InvalidGeometry }
+            validate_stroke_ink(ink)?
+            if a.x == b.x && a.y == b.y { fail PickError.InvalidGeometry }
+            let hw = ink.width.to_f64() * 0.5
+            let x0 = std.num.min<f64>(a.x.to_f64(), b.x.to_f64()) - hw
+            let y0 = std.num.min<f64>(a.y.to_f64(), b.y.to_f64()) - hw
+            let x1 = std.num.max<f64>(a.x.to_f64(), b.x.to_f64()) + hw
+            let y1 = std.num.max<f64>(a.y.to_f64(), b.y.to_f64()) + hw
+            ui.Rect.new(x0.to_f32(), y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32())
+        }
+        .Quadratic { a, control, b, ink } => {
+            if !pick_pt_ok(a) || !pick_pt_ok(control) || !pick_pt_ok(b) { fail PickError.InvalidGeometry }
+            validate_stroke_ink(ink)?
+            if a == b && a == control { fail PickError.InvalidGeometry }
+            let hw = ink.width.to_f64() * 0.5
+            let x0 = std.num.min<f64>(a.x.to_f64(), std.num.min<f64>(control.x.to_f64(), b.x.to_f64())) - hw
+            let y0 = std.num.min<f64>(a.y.to_f64(), std.num.min<f64>(control.y.to_f64(), b.y.to_f64())) - hw
+            let x1 = std.num.max<f64>(a.x.to_f64(), std.num.max<f64>(control.x.to_f64(), b.x.to_f64())) + hw
+            let y1 = std.num.max<f64>(a.y.to_f64(), std.num.max<f64>(control.y.to_f64(), b.y.to_f64())) + hw
+            ui.Rect.new(x0.to_f32(), y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32())
+        }
+        .Cubic { a, control1, control2, b, ink } => {
+            if !pick_pt_ok(a) || !pick_pt_ok(control1) || !pick_pt_ok(control2) || !pick_pt_ok(b) {
+                fail PickError.InvalidGeometry
+            }
+            validate_stroke_ink(ink)?
+            if a == b && a == control1 && a == control2 { fail PickError.InvalidGeometry }
+            let ex = b.x.to_f64() - 3.0 * control2.x.to_f64() + 3.0 * control1.x.to_f64() - a.x.to_f64()
+            let ey = b.y.to_f64() - 3.0 * control2.y.to_f64() + 3.0 * control1.y.to_f64() - a.y.to_f64()
+            let err = std.f64.hypot(ex, ey)
+            if !std.f64.is_finite(err) || err > 6912.0 { fail PickError.CurveToleranceExceeded }
+            let hw = ink.width.to_f64() * 0.5
+            let x0 = std.num.min<f64>(std.num.min<f64>(a.x.to_f64(), b.x.to_f64()), std.num.min<f64>(control1.x.to_f64(), control2.x.to_f64())) - hw
+            let y0 = std.num.min<f64>(std.num.min<f64>(a.y.to_f64(), b.y.to_f64()), std.num.min<f64>(control1.y.to_f64(), control2.y.to_f64())) - hw
+            let x1 = std.num.max<f64>(std.num.max<f64>(a.x.to_f64(), b.x.to_f64()), std.num.max<f64>(control1.x.to_f64(), control2.x.to_f64())) + hw
+            let y1 = std.num.max<f64>(std.num.max<f64>(a.y.to_f64(), b.y.to_f64()), std.num.max<f64>(control1.y.to_f64(), control2.y.to_f64())) + hw
+            ui.Rect.new(x0.to_f32(), y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32())
+        }
+        .Arc { center, radius, start, end, ink } => {
+            if !pick_pt_ok(center) || !std.f32.is_finite(radius) || radius <= 0.0 || radius > MAX_PICK_COORD {
+                fail PickError.InvalidGeometry
+            }
+            validate_stroke_ink(ink)?
+            if !std.f32.is_finite(start) || !std.f32.is_finite(end) ||
+                start.abs() > 6.283186 || end.abs() > 6.283186 ||
+                (end - start).abs() <= 0.0 || (end - start).abs() > 6.283186 {
+                fail PickError.InvalidGeometry
+            }
+            let r = radius.to_f64() + ink.width.to_f64() * 0.5
+            ui.Rect.new((center.x.to_f64() - r).to_f32(), (center.y.to_f64() - r).to_f32(), (2.0 * r).to_f32(), (2.0 * r).to_f32())
+        }
+    }
+}
+
+priv fn seg_distance_f64(p: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt, caps: CapStyle) -> Option<f64> {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    let bx = b.x.to_f64()
+    let by = b.y.to_f64()
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+    let vx = bx - ax
+    let vy = by - ay
+    let len2 = vx * vx + vy * vy
+    if len2 <= 0.0 {
+        return if caps == .Round { .Some(std.f64.hypot(px - ax, py - ay)) } else { .None }
+    }
+    let raw_t = ((px - ax) * vx + (py - ay) * vy) / len2
+    if caps == .Butt && (raw_t < 0.0 || raw_t > 1.0) { return .None }
+    let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
+    let dx = px - (ax + t * vx)
+    let dy = py - (ay + t * vy)
+    .Some(std.f64.hypot(dx, dy))
+}
+
+priv fn quad_dist2_at(px: f64, py: f64, ax: f64, ay: f64, cx: f64, cy: f64, bx: f64, by: f64, t: f64) -> f64 {
+    let u = 1.0 - t
+    let qx = u * u * ax + 2.0 * u * t * cx + t * t * bx - px
+    let qy = u * u * ay + 2.0 * u * t * cy + t * t * by - py
+    qx * qx + qy * qy
+}
+
+priv fn quad_distance_f64(p: ui.canvas.Pt, a: ui.canvas.Pt, ctrl: ui.canvas.Pt, b: ui.canvas.Pt, clip_start: bool, clip_end: bool) -> Option<f64> {
+    let ax = a.x.to_f64()
+    let ay = a.y.to_f64()
+    let cx = ctrl.x.to_f64()
+    let cy = ctrl.y.to_f64()
+    let bx = b.x.to_f64()
+    let by = b.y.to_f64()
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+
+    let c0x = ax - px
+    let c0y = ay - py
+    let c1x = 2.0 * (cx - ax)
+    let c1y = 2.0 * (cy - ay)
+    let c2x = ax - 2.0 * cx + bx
+    let c2y = ay - 2.0 * cy + by
+
+    let k3 = 2.0 * (c2x * c2x + c2y * c2y)
+    let k2 = 3.0 * (c1x * c2x + c1y * c2y)
+    let k1 = (c1x * c1x + c1y * c1y) + 2.0 * (c0x * c2x + c0y * c2y)
+    let k0 = c0x * c1x + c0y * c1y
+
+    let candidates: [f64; 5] = [0.0, 1.0, -1.0, -1.0, -1.0]
+    let scale_c1 = c1x * c1x + c1y * c1y + 1.0
+    if k3 <= 1.0e-12 * scale_c1 {
+        if std.f64.abs(k2) > 1.0e-12 * scale_c1 {
+            let disc = k1 * k1 - 4.0 * k2 * k0
+            if disc >= 0.0 {
+                let s = std.f64.sqrt(disc)
+                candidates[2] = (-k1 + s) / (2.0 * k2)
+                candidates[3] = (-k1 - s) / (2.0 * k2)
+            }
+        } else if std.f64.abs(k1) > 1.0e-12 {
+            candidates[2] = -k0 / k1
+        }
+    } else {
+        let b2 = k2 / k3
+        let b1 = k1 / k3
+        let b0 = k0 / k3
+        let q = b1 - b2 * b2 / 3.0
+        let r = (2.0 * b2 * b2 * b2 - 9.0 * b2 * b1 + 27.0 * b0) / 27.0
+        let disc = 0.25 * r * r + (q * q * q) / 27.0
+        if disc >= 0.0 {
+            let s = std.f64.sqrt(disc)
+            let u = std.f64.cbrt(-0.5 * r + s) + std.f64.cbrt(-0.5 * r - s)
+            candidates[2] = u - b2 / 3.0
+        } else {
+            let m = 2.0 * std.f64.sqrt(-q / 3.0)
+            let arg_raw = (3.0 * r) / (q * m)
+            let arg = if arg_raw < -1.0 { -1.0 } else if arg_raw > 1.0 { 1.0 } else { arg_raw }
+            let theta = std.f64.atan2(std.f64.sqrt(std.num.max<f64>(0.0, 1.0 - arg * arg)), arg) / 3.0
+            let two_pi_3 = 2.0943951023931953
+            candidates[2] = m * std.f64.cos(theta) - b2 / 3.0
+            candidates[3] = m * std.f64.cos(theta - two_pi_3) - b2 / 3.0
+            candidates[4] = m * std.f64.cos(theta - 2.0 * two_pi_3) - b2 / 3.0
+        }
+    }
+
+    let best_t = 0.0
+    let best_d2 = quad_dist2_at(px, py, ax, ay, cx, cy, bx, by, 0.0)
+    for idx in 1u64..5u64 {
+        let t = candidates[idx]
+        if t < 0.0 || t > 1.0 || !std.f64.is_finite(t) { continue }
+        // Polish interior roots with 3 Newton steps
+        if t > 0.0 && t < 1.0 {
+            for _ in 0u64..3u64 {
+                let f = ((k3 * t + k2) * t + k1) * t + k0
+                let df = (3.0 * k3 * t + 2.0 * k2) * t + k1
+                if std.f64.abs(df) > 1.0e-12 {
+                    let nt = t - f / df
+                    if nt >= 0.0 && nt <= 1.0 { t = nt }
+                }
+            }
+        }
+        let d2 = quad_dist2_at(px, py, ax, ay, cx, cy, bx, by, t)
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_t = t
+        }
+    }
+
+    if clip_start && best_t <= 1.0e-7 {
+        let tgx = cx - ax
+        let tgy = cy - ay
+        if tgx * tgx + tgy * tgy < 1.0e-8 {
+            tgx = bx - ax
+            tgy = by - ay
+        }
+        if (px - ax) * tgx + (py - ay) * tgy < 0.0 { return .None }
+    }
+    if clip_end && best_t >= 1.0 - 1.0e-7 {
+        let tgx = bx - cx
+        let tgy = by - cy
+        if tgx * tgx + tgy * tgy < 1.0e-8 {
+            tgx = bx - ax
+            tgy = by - ay
+        }
+        if (px - bx) * tgx + (py - by) * tgy > 0.0 { return .None }
+    }
+    .Some(std.f64.sqrt(best_d2))
+}
+
+priv fn cubic_distance_f64(p: ui.canvas.Pt, p0: ui.canvas.Pt, c1: ui.canvas.Pt, c2: ui.canvas.Pt, p1: ui.canvas.Pt, caps: CapStyle) -> Option<f64> {
+    let ex = p1.x.to_f64() - 3.0 * c2.x.to_f64() + 3.0 * c1.x.to_f64() - p0.x.to_f64()
+    let ey = p1.y.to_f64() - 3.0 * c2.y.to_f64() + 3.0 * c1.y.to_f64() - p0.y.to_f64()
+    let err = std.f64.hypot(ex, ey)
+    let butt = caps == .Butt
+    if err <= 5.0 {
+        let ctrl = ui.canvas.Pt {
+            x: ((3.0 * (c1.x.to_f64() + c2.x.to_f64()) - (p0.x.to_f64() + p1.x.to_f64())) * 0.25).to_f32()
+            y: ((3.0 * (c1.y.to_f64() + c2.y.to_f64()) - (p0.y.to_f64() + p1.y.to_f64())) * 0.25).to_f32()
+        }
+        return quad_distance_f64(p, p0, ctrl, p1, butt, butt)
+    }
+    let pairs: u64 = if err <= 13.5 { 1u64 }
+        else if err <= 108.0 { 2u64 }
+        else if err <= 864.0 { 4u64 }
+        else { 8u64 }
+    let zero = ui.canvas.Pt.new(0.0, 0.0)
+    let cp0: [ui.canvas.Pt; 8] = [zero; 8]
+    let cc1: [ui.canvas.Pt; 8] = [zero; 8]
+    let cc2: [ui.canvas.Pt; 8] = [zero; 8]
+    let cp1: [ui.canvas.Pt; 8] = [zero; 8]
+    cp0[0] = p0; cc1[0] = c1; cc2[0] = c2; cp1[0] = p1
+    let cur: u64 = 1u64
+    while cur < pairs {
+        let i: u64 = cur
+        while i > 0u64 {
+            i -= 1u64
+            let a = cp0[i]; let b = cc1[i]; let d = cc2[i]; let e = cp1[i]
+            let ab = ui.canvas.Pt.mid(a, b)
+            let bc = ui.canvas.Pt.mid(b, d)
+            let cd = ui.canvas.Pt.mid(d, e)
+            let abc = ui.canvas.Pt.mid(ab, bc)
+            let bcd = ui.canvas.Pt.mid(bc, cd)
+            let mid = ui.canvas.Pt.mid(abc, bcd)
+            let dst = i * 2u64
+            cp0[dst] = a; cc1[dst] = ab; cc2[dst] = abc; cp1[dst] = mid
+            cp0[dst + 1u64] = mid; cc1[dst + 1u64] = bcd; cc2[dst + 1u64] = cd; cp1[dst + 1u64] = e
+        }
+        cur *= 2u64
+    }
+    let count = pairs * 2u64
+    let best: Option<f64> = .None
+    for i in 0u64..pairs {
+        let a = cp0[i]; let b = cc1[i]; let d = cc2[i]; let e = cp1[i]
+        let ql = ui.canvas.Pt { x: (a.x + 3.0 * b.x) * 0.25, y: (a.y + 3.0 * b.y) * 0.25 }
+        let qr = ui.canvas.Pt { x: (3.0 * d.x + e.x) * 0.25, y: (3.0 * d.y + e.y) * 0.25 }
+        let mid = ui.canvas.Pt.mid(ql, qr)
+        let k = i * 2u64
+        if quad_distance_f64(p, a, ql, mid, butt && k == 0u64, false) is .Some(dl) {
+            if best is .None || (best is .Some(bv) && dl < bv) { best = .Some(dl) }
+        }
+        if quad_distance_f64(p, mid, qr, e, false, butt && (k + 1u64 == count - 1u64)) is .Some(dr) {
+            if best is .None || (best is .Some(bv) && dr < bv) { best = .Some(dr) }
+        }
+    }
+    best
+}
+
+priv fn arc_distance_f64(p: ui.canvas.Pt, center: ui.canvas.Pt, radius: f32, start: f32, end: f32, caps: CapStyle) -> Option<f64> {
+    let cx = center.x.to_f64()
+    let cy = center.y.to_f64()
+    let r = radius.to_f64()
+    let vx = p.x.to_f64() - cx
+    let vy = p.y.to_f64() - cy
+    let a0 = start.to_f64()
+    let a1 = end.to_f64()
+    let sweep = a1 - a0
+    let tau = 6.283185307179586
+    let ang = if vx * vx + vy * vy < 1.0e-12 { a0 } else { std.f64.atan2(vy, vx) }
+    let rel = std.f64.rem_euclid(ang - a0, tau)
+    let ang_tol = std.num.min<f64>(1.0e-3, std.num.max<f64>(1.0e-5, 1.0e-6 * (std.f64.abs(cx) + std.f64.abs(cy) + r) / std.num.max<f64>(r, 1.0e-3)))
+    if sweep >= 0.0 {
+        if rel > tau - ang_tol { rel -= tau }
+    } else if rel > ang_tol {
+        rel -= tau
+    }
+    let t = rel / sweep
+    let d_arc = std.f64.abs(std.f64.hypot(vx, vy) - r)
+    if caps == .Butt {
+        let ok = if sweep >= 0.0 {
+            rel >= -ang_tol && rel <= sweep + ang_tol
+        } else {
+            rel <= ang_tol && rel >= sweep - ang_tol
+        }
+        return if ok { .Some(d_arc) } else { .None }
+    }
+    let e0x = cx + r * std.f64.cos(a0)
+    let e0y = cy + r * std.f64.sin(a0)
+    let e1x = cx + r * std.f64.cos(a1)
+    let e1y = cy + r * std.f64.sin(a1)
+    let d0 = std.f64.hypot(p.x.to_f64() - e0x, p.y.to_f64() - e0y)
+    let d1 = std.f64.hypot(p.x.to_f64() - e1x, p.y.to_f64() - e1y)
+    let d_cap = std.num.min<f64>(d0, d1)
+    if t >= 0.0 && t <= 1.0 { .Some(std.num.min<f64>(d_arc, d_cap)) } else { .Some(d_cap) }
+}
+
+priv fn validated_stroke_distance(p: ui.canvas.Pt, st: SpatialStroke, caps: CapStyle) -> Option<f32> {
+    if !pick_pt_ok(p) { return .None }
+    let d_opt = match st {
+        .Line { a, b, .. } => seg_distance_f64(p, a, b, caps)
+        .Quadratic { a, control, b, .. } => quad_distance_f64(p, a, control, b, caps == .Butt, caps == .Butt)
+        .Cubic { a, control1, control2, b, .. } => cubic_distance_f64(p, a, control1, control2, b, caps)
+        .Arc { center, radius, start, end, .. } => arc_distance_f64(p, center, radius, start, end, caps)
+    }
+    match d_opt {
+        .Some(d) => if std.f64.is_finite(d) { .Some(d.to_f32()) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn stroke_half_width(st: SpatialStroke) -> f32 {
+    let w = match st {
+        .Line { ink, .. } => ink.width
+        .Quadratic { ink, .. } => ink.width
+        .Cubic { ink, .. } => ink.width
+        .Arc { ink, .. } => ink.width
+    }
+    w * 0.5
+}
+
+pub fn stroke_distance(p: ui.canvas.Pt, st: SpatialStroke, caps: CapStyle) -> Option<f32> fails { PickError } {
+    let _ = validate_stroke(st)?
+    validated_stroke_distance(p, st, caps)
+}
+
+pub fn stroke_hit(p: ui.canvas.Pt, st: SpatialStroke, caps: CapStyle, tol: PickTolerance, dpr: f32) -> bool fails { PickError } {
+    let _ = validate_stroke(st)?
+    let slop = tol.effective_logical(dpr)?
+    let .Some(d) = validated_stroke_distance(p, st, caps) else { return false }
+    d.to_f64() <= stroke_half_width(st).to_f64() + slop.to_f64()
+}
+
+pub fn stroke_hit_backing(p_backing: ui.canvas.Pt, st: SpatialStroke, caps: CapStyle, tol: PickTolerance, dpr: f32) -> bool fails { PickError } {
+    if !valid_dpr(dpr) { fail PickError.InvalidTransform }
+    if !std.f32.is_finite(p_backing.x) || !std.f32.is_finite(p_backing.y) { fail PickError.InvalidGeometry }
+    let lp = ui.canvas.Pt.new((p_backing.x.to_f64() / dpr.to_f64()).to_f32(), (p_backing.y.to_f64() / dpr.to_f64()).to_f32())
+    stroke_hit(lp, st, caps, tol, dpr)?
+}
+
+pub enum PickGeometry {
+    Polygon(PolygonShape)
+    Stroke { stroke: SpatialStroke, caps: CapStyle = .Round, width_is_world: bool = false }
+    ViewportClampedStroke { stroke: SpatialStroke, caps: CapStyle = .Round }
+}
+
+pub struct PickShapeSpec {
+    key: u64
+    owner_id: ui.Id
+    z_order: i32 = 0
+    geometry: PickGeometry
+}
+
+@derive(Copy, Eq)
+pub struct ShapePickHit {
+    key: u64
+    owner_id: ui.Id
+    pick: ui.authority.Pick
+    stamp: ui.authority.Stamp
+    distance: f32
+    z_order: i32
+    candidate_visits: u64
+}
+
+priv struct ValidatedShape {
+    key: u64
+    owner_id: ui.Id
+    z_order: i32
+    world_bounds: ui.Rect
+    geometry: PickGeometry
+}
+
+priv struct DisplayedFrameBinding {
+    window: u64
+    stamp: ui.authority.Stamp
+    transform: Transform2D
+    dpr: f32
+    clip_rect: ui.Rect
+    clip_radii: [f32; 4]
+    behind_control_ids: Vec<ui.Id>
+}
+
+pub linear struct ShapePicker {
+    priv shapes: Vec<ValidatedShape>
+    priv origin_x: f32
+    priv origin_y: f32
+    priv tile_size: f32
+    priv tiles_x: u64
+    priv tiles_y: u64
+    priv max_per_tile: u64
+    priv tiles: Vec<Vec<u64>>
+    priv visited_gen: Vec<u64>
+    priv query_gen: u64 = 0u64
+    priv staged: Option<DisplayedFrameBinding> = .None
+    priv displayed: Option<DisplayedFrameBinding> = .None
+}
+
+priv fn validate_shape_spec(move spec: PickShapeSpec) -> ValidatedShape fails { PickError } {
+    if spec.key == 0u64 || spec.owner_id.is_none() || spec.owner_id == ui.Id.root() {
+        fail PickError.InvalidGeometry
+    }
+    let wb = match spec.geometry {
+        .Polygon(poly) => validate_polygon(poly)?
+        .Stroke { stroke, width_is_world, .. } => {
+            let b = validate_stroke(stroke)?
+            if width_is_world { b } else {
+                // Pad world bounds conservatively so logical-width strokes remain covered even at min zoom 0.25
+                let extra = stroke_half_width(stroke).to_f64() / VIEWPORT_MIN_ZOOM.to_f64() + 2.0
+                ui.Rect.new((b.x.to_f64() - extra).to_f32(), (b.y.to_f64() - extra).to_f32(),
+                    (b.w.to_f64() + 2.0 * extra).to_f32(), (b.h.to_f64() + 2.0 * extra).to_f32())
+            }
+        }
+        .ViewportClampedStroke { stroke, .. } => {
+            let b = validate_stroke(stroke)?
+            let extra = 2.0 / VIEWPORT_MIN_ZOOM.to_f64() + 2.0
+            ui.Rect.new((b.x.to_f64() - extra).to_f32(), (b.y.to_f64() - extra).to_f32(),
+                (b.w.to_f64() + 2.0 * extra).to_f32(), (b.h.to_f64() + 2.0 * extra).to_f32())
+        }
+    }
+    ValidatedShape {
+        key: spec.key,
+        owner_id: spec.owner_id,
+        z_order: spec.z_order,
+        world_bounds: wb,
+        geometry: move spec.geometry
+    }
+}
+
+pub fn ShapePicker.open(move specs: Vec<PickShapeSpec>, tile_size: f32, max_per_tile: u64) -> ShapePicker fails { PickError } {
+    if specs.len() > MAX_PICK_SHAPES || !std.f32.is_finite(tile_size) || tile_size < 16.0 || tile_size > 16384.0 || max_per_tile == 0u64 {
+        if specs.len() > MAX_PICK_SHAPES { fail PickError.BudgetExceeded }
+        fail PickError.InvalidGeometry
+    }
+    let shapes: Vec<ValidatedShape> = []
+    let min_x: f64 = 0.0
+    let min_y: f64 = 0.0
+    let max_x: f64 = tile_size.to_f64()
+    let max_y: f64 = tile_size.to_f64()
+    for i in 0u64..specs.len() {
+        let vs = validate_shape_spec(specs[i].clone())?
+        let rx0 = vs.world_bounds.x.to_f64()
+        let ry0 = vs.world_bounds.y.to_f64()
+        let rx1 = rx0 + vs.world_bounds.w.to_f64()
+        let ry1 = ry0 + vs.world_bounds.h.to_f64()
+        if i == 0u64 {
+            min_x = rx0; min_y = ry0; max_x = rx1; max_y = ry1
+        } else {
+            if rx0 < min_x { min_x = rx0 }
+            if ry0 < min_y { min_y = ry0 }
+            if rx1 > max_x { max_x = rx1 }
+            if ry1 > max_y { max_y = ry1 }
+        }
+        shapes.push(move vs)
+    }
+    let ts = tile_size.to_f64()
+    let origin_x = std.f64.floor(min_x / ts) * ts
+    let origin_y = std.f64.floor(min_y / ts) * ts
+    let span_x = std.num.max<f64>(ts, max_x - origin_x)
+    let span_y = std.num.max<f64>(ts, max_y - origin_y)
+    let tiles_x = std.num.max<u64>(1u64, std.f64.floor(span_x / ts).to_u64() + 1u64)
+    let tiles_y = std.num.max<u64>(1u64, std.f64.floor(span_y / ts).to_u64() + 1u64)
+    if tiles_x > 4096u64 || tiles_y > 4096u64 || tiles_x * tiles_y > 65536u64 {
+        fail PickError.BudgetExceeded
+    }
+    let total_tiles = tiles_x * tiles_y
+    let tiles: Vec<Vec<u64>> = []
+    for _ in 0u64..total_tiles { tiles.push([]) }
+    let visited_gen: Vec<u64> = []
+    for i in 0u64..shapes.len() {
+        visited_gen.push(0u64)
+        let b = shapes[i].world_bounds
+        let x0 = b.x.to_f64()
+        let y0 = b.y.to_f64()
+        let x1 = x0 + b.w.to_f64()
+        let y1 = y0 + b.h.to_f64()
+        let tx0 = std.num.min<u64>(tiles_x - 1u64, std.f64.floor((x0 - origin_x) / ts).to_u64())
+        let tx1 = std.num.min<u64>(tiles_x - 1u64, std.f64.floor((x1 - origin_x) / ts).to_u64())
+        let ty0 = std.num.min<u64>(tiles_y - 1u64, std.f64.floor((y0 - origin_y) / ts).to_u64())
+        let ty1 = std.num.min<u64>(tiles_y - 1u64, std.f64.floor((y1 - origin_y) / ts).to_u64())
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                tiles[ty * tiles_x + tx].push(i)
+            }
+        }
+    }
+    ShapePicker {
+        shapes: move shapes,
+        origin_x: origin_x.to_f32(),
+        origin_y: origin_y.to_f32(),
+        tile_size,
+        tiles_x,
+        tiles_y,
+        max_per_tile,
+        tiles: move tiles,
+        visited_gen: move visited_gen
+    }
+}
+
+pub fn ShapePicker.from_spatial_viewport(vp: SpatialViewport, max_per_tile: u64) -> ShapePicker fails { PickError } {
+    let specs: Vec<PickShapeSpec> = []
+    let n = vp.index.record_count()
+    let route_ink = SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 0.9), width: 2.0 }
+    for i in 0u64..n {
+        let rec = vp.index.get_record(i)
+        let owner_id = spatial_marker_id(rec.key)
+        if rec.has_tri {
+            let tri: Vec<ui.canvas.Pt> = [
+                ui.canvas.Pt.new(rec.x - 14.0, rec.y - 12.0),
+                ui.canvas.Pt.new(rec.x + 14.0, rec.y - 12.0),
+                ui.canvas.Pt.new(rec.x, rec.y + 14.0)
+            ]
+            specs.push(PickShapeSpec {
+                key: rec.key,
+                owner_id,
+                z_order: 0,
+                geometry: .Polygon(PolygonShape { outer: tri })
+            })
+        }
+        if rec.has_route && (rec.x != rec.route_to_x || rec.y != rec.route_to_y) {
+            let st = if rec.route_cubic {
+                let w0 = ui.canvas.Pt.new(rec.x, rec.y)
+                let wc1 = ui.canvas.Pt.new(rec.x + (rec.route_to_x - rec.x) * 0.33, rec.y - 16.0)
+                let wc2 = ui.canvas.Pt.new(rec.x + (rec.route_to_x - rec.x) * 0.67, rec.route_to_y + 16.0)
+                let w1 = ui.canvas.Pt.new(rec.route_to_x, rec.route_to_y)
+                SpatialStroke.Cubic { a: w0, control1: wc1, control2: wc2, b: w1, ink: route_ink }
+            } else {
+                let w0 = ui.canvas.Pt.new(rec.x, rec.y)
+                let w1 = ui.canvas.Pt.new(rec.route_to_x, rec.route_to_y)
+                let ctrl = ui.canvas.Pt.new((rec.x + rec.route_to_x) * 0.5, (rec.y + rec.route_to_y) * 0.5 - 12.0)
+                SpatialStroke.Quadratic { a: w0, control: ctrl, b: w1, ink: route_ink }
+            }
+            specs.push(PickShapeSpec {
+                key: rec.key,
+                owner_id,
+                z_order: 1,
+                geometry: .ViewportClampedStroke { stroke: st, caps: .Round }
+            })
+        }
+    }
+    ShapePicker.open(move specs, 320.0, max_per_tile)?
+}
+
+pub fn ShapePicker.close(move p: ShapePicker) {
+    let ShapePicker { .. } = move p
+}
+
+pub fn ShapePicker.stage_frame(mut p: ShapePicker, t: Tree, viewport_id: ui.Id, cam: Camera2D, dpr: f32) fails { PickError } {
+    if !valid_dpr(dpr) || !cam.valid() { fail PickError.InvalidTransform }
+    let .Some(stamp) = t.prepared_stamp() else { fail PickError.UnconfirmedFrame }
+    if stamp.window != t.window { fail PickError.InvalidTransform }
+    let .Some(ix_u32) = t.scene.slab.v.decl.find(viewport_id) else { fail PickError.InvalidGeometry }
+    let ix = ix_u32.to_u64()
+    if ix >= t.scene.slab.shown.presented.len() || ix >= t.scene.slab.shown.clip.len() || ix >= t.scene.slab.shown.style.len() {
+        fail PickError.UnconfirmedFrame
+    }
+    let presented = t.scene.slab.shown.presented[ix]
+    if !ui.engine.finite_rect(presented) || presented.w <= 0.0 || presented.h <= 0.0 {
+        fail PickError.InvalidGeometry
+    }
+    let .Some(xf) = Transform2D.from_camera(cam, presented.x, presented.y) else { fail PickError.InvalidTransform }
+    p.stage_frame_transform(t, viewport_id, xf, dpr)?
+}
+
+pub fn ShapePicker.stage_frame_transform(mut p: ShapePicker, t: Tree, viewport_id: ui.Id, xf: Transform2D, dpr: f32) fails { PickError } {
+    if !valid_dpr(dpr) || !xf.valid() { fail PickError.InvalidTransform }
+    let .Some(stamp) = t.prepared_stamp() else { fail PickError.UnconfirmedFrame }
+    if stamp.window != t.window { fail PickError.InvalidTransform }
+    let .Some(ix_u32) = t.scene.slab.v.decl.find(viewport_id) else { fail PickError.InvalidGeometry }
+    let ix = ix_u32.to_u64()
+    if ix >= t.scene.slab.shown.presented.len() || ix >= t.scene.slab.shown.clip.len() || ix >= t.scene.slab.shown.style.len() {
+        fail PickError.UnconfirmedFrame
+    }
+    let presented = t.scene.slab.shown.presented[ix]
+    if !ui.engine.finite_rect(presented) || presented.w <= 0.0 || presented.h <= 0.0 {
+        fail PickError.InvalidGeometry
+    }
+    let parent_clip = t.scene.slab.shown.clip[ix]
+    let parent_radii: [f32; 4] = if ix < t.scene.slab.shown.clip_radii.len() { t.scene.slab.shown.clip_radii[ix] } else { [0.0f32, 0.0, 0.0, 0.0] }
+    let st = t.scene.slab.shown.style[ix]
+    let own_radii: [f32; 4] = if st.clip_children { [st.radius, st.radius, st.radius, st.radius] } else { [0.0f32, 0.0, 0.0, 0.0] }
+    let (eff_clip, eff_radii) = ui.engine.clip_rounded_to(parent_clip, parent_radii, presented, own_radii)
+    let behind: Vec<ui.Id> = []
+    for j in 0u64..ix {
+        if j < t.scene.slab.v.decl.len() && !t.scene.slab.v.decl.is_overlay(j) {
+            let k = t.scene.slab.v.decl.kind[j]
+            if k is .Button | .Scroll {
+                behind.push(t.scene.slab.v.decl.id[j])
+            }
+        }
+    }
+    p.staged = .Some(DisplayedFrameBinding {
+        window: t.window,
+        stamp,
+        transform: xf,
+        dpr,
+        clip_rect: eff_clip,
+        clip_radii: eff_radii,
+        behind_control_ids: move behind
+    })
+}
+
+pub fn ShapePicker.stage_viewport(mut p: ShapePicker, vp: SpatialViewport, t: Tree, dpr: f32) fails { PickError } {
+    p.stage_frame(t, spatial_viewport_id(), vp.cam, dpr)?
+}
+
+pub fn ShapePicker.sync_confirmed(mut p: ShapePicker, t: Tree) {
+    let confirmed = t.scene.latch.routes().stamp
+    if confirmed.rev == 0u64 { return }
+    if p.staged is .Some(sb) {
+        if sb.stamp == confirmed && sb.window == t.window {
+            p.displayed = .Some(sb.clone())
+            p.staged = .None
+            return
+        }
+        if sb.window == confirmed.window && sb.stamp.rev < confirmed.rev {
+            p.staged = .None
+        }
+    }
+}
+
+priv fn point_in_rounded_rect(r: ui.Rect, radii: [f32; 4], x: f32, y: f32) -> bool {
+    if !ui.engine.finite_rect(r) || r.w <= 0.0 || r.h <= 0.0 { return false }
+    if !(x >= r.x && x.to_f64() < r.x.to_f64() + r.w.to_f64() && y >= r.y && y.to_f64() < r.y.to_f64() + r.h.to_f64()) {
+        return false
+    }
+    let tl = if std.f32.is_finite(radii[0]) && radii[0] > 0.01 && radii[0] < 1.0e9 { radii[0] } else { 0.0 }
+    let tr = if std.f32.is_finite(radii[1]) && radii[1] > 0.01 && radii[1] < 1.0e9 { radii[1] } else { 0.0 }
+    let br = if std.f32.is_finite(radii[2]) && radii[2] > 0.01 && radii[2] < 1.0e9 { radii[2] } else { 0.0 }
+    let bl = if std.f32.is_finite(radii[3]) && radii[3] > 0.01 && radii[3] < 1.0e9 { radii[3] } else { 0.0 }
+    if tl == 0.0 && tr == 0.0 && br == 0.0 && bl == 0.0 { return true }
+    let x0 = r.x; let y0 = r.y; let x1 = r.x + r.w; let y1 = r.y + r.h
+    if tl > 0.0 && x < x0 + tl && y < y0 + tl {
+        let dx = x - (x0 + tl); let dy = y - (y0 + tl)
+        if dx * dx + dy * dy > tl * tl { return false }
+    }
+    if tr > 0.0 && x > x1 - tr && y < y0 + tr {
+        let dx = x - (x1 - tr); let dy = y - (y0 + tr)
+        if dx * dx + dy * dy > tr * tr { return false }
+    }
+    if br > 0.0 && x > x1 - br && y > y1 - br {
+        let dx = x - (x1 - br); let dy = y - (y1 - br)
+        if dx * dx + dy * dy > br * br { return false }
+    }
+    if bl > 0.0 && x < x0 + bl && y > y1 - bl {
+        let dx = x - (x0 + bl); let dy = y - (y1 - bl)
+        if dx * dx + dy * dy > bl * bl { return false }
+    }
+    true
+}
+
+priv fn region_holds_pt(r: ui.authority.Region, x: f32, y: f32) -> bool {
+    if !std.f32.is_finite(r.x) || !std.f32.is_finite(r.y) || !std.f32.is_finite(r.w) || !std.f32.is_finite(r.h) || r.w <= 0.0 || r.h <= 0.0 {
+        return false
+    }
+    if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { return false }
+    let has_radii = (r.r_tl > 0.01) || (r.r_tr > 0.01) || (r.r_br > 0.01) || (r.r_bl > 0.01)
+    if !has_radii { return true }
+    let use_clip = std.f32.is_finite(r.clip_x) && std.f32.is_finite(r.clip_y) &&
+        std.f32.is_finite(r.clip_w) && std.f32.is_finite(r.clip_h) &&
+        r.clip_w > 0.0 && r.clip_h > 0.0 && r.clip_w < 1.0e9 && r.clip_h < 1.0e9
+    let box = if use_clip { ui.Rect.new(r.clip_x, r.clip_y, r.clip_w, r.clip_h) } else { ui.Rect.new(r.x, r.y, r.w, r.h) }
+    point_in_rounded_rect(box, [r.r_tl, r.r_tr, r.r_br, r.r_bl], x, y)
+}
+
+priv fn id_in_list(list: Vec<ui.Id>, id: ui.Id) -> bool {
+    for item in list {
+        if item == id { return true }
+    }
+    false
+}
+
+priv fn transform_scale_uniform(xf: Transform2D) -> Option<f32> {
+    let sx = std.f64.hypot(xf.a.to_f64(), xf.c.to_f64())
+    let sy = std.f64.hypot(xf.b.to_f64(), xf.d.to_f64())
+    let dot = xf.a.to_f64() * xf.b.to_f64() + xf.c.to_f64() * xf.d.to_f64()
+    if std.f64.abs(sx - sy) > 1.0e-3 * std.num.max<f64>(1.0, sx) || std.f64.abs(dot) > 1.0e-3 * sx * sy {
+        return .None
+    }
+    .Some(sx.to_f32())
+}
+
+priv fn evaluate_shape(vs: ValidatedShape, xf: Transform2D, dpr: f32, lx: f32, ly: f32, wx: f32, wy: f32, eff_slop: f32) -> Option<f32> fails { PickError } {
+    match vs.geometry {
+        .Polygon(poly) => {
+            if point_in_validated_polygon(ui.canvas.Pt.new(wx, wy), poly) { .Some(0.0) } else { .None }
+        }
+        .Stroke { stroke, caps, width_is_world } => {
+            let hw = stroke_half_width(stroke).to_f64()
+            if width_is_world {
+                let .Some(sc) = transform_scale_uniform(xf) else { fail PickError.UnsupportedShape }
+                hw *= sc.to_f64()
+            }
+            let lst = transform_stroke_to_logical(stroke, xf, dpr)?
+            let .Some(d) = validated_stroke_distance(ui.canvas.Pt.new(lx, ly), lst, caps) else { return .None }
+            if d.to_f64() <= hw + eff_slop.to_f64() { .Some(d) } else { .None }
+        }
+        .ViewportClampedStroke { stroke, caps } => {
+            let .Some(sc) = transform_scale_uniform(xf) else { fail PickError.UnsupportedShape }
+            let clamped_w = if 2.0 * sc < 1.5 { 1.5 } else if 2.0 * sc > 4.0 { 4.0 } else { 2.0 * sc }
+            let hw = clamped_w.to_f64() * 0.5
+            let lst = transform_stroke_to_logical(stroke, xf, dpr)?
+            let .Some(d) = validated_stroke_distance(ui.canvas.Pt.new(lx, ly), lst, caps) else { return .None }
+            if d.to_f64() <= hw + eff_slop.to_f64() { .Some(d) } else { .None }
+        }
+    }
+}
+
+priv fn transform_stroke_to_logical(st: SpatialStroke, xf: Transform2D, dpr: f32) -> SpatialStroke fails { PickError } {
+    match st {
+        .Line { a, b, ink } => {
+            let .Some(la) = xf.apply(a) else { fail PickError.InvalidTransform }
+            let .Some(lb) = xf.apply(b) else { fail PickError.InvalidTransform }
+            .Line { a: la, b: lb, ink }
+        }
+        .Quadratic { a, control, b, ink } => {
+            let .Some(la) = xf.apply(a) else { fail PickError.InvalidTransform }
+            let .Some(lc) = xf.apply(control) else { fail PickError.InvalidTransform }
+            let .Some(lb) = xf.apply(b) else { fail PickError.InvalidTransform }
+            .Quadratic { a: la, control: lc, b: lb, ink }
+        }
+        .Cubic { a, control1, control2, b, ink } => {
+            let .Some(la) = xf.apply(a) else { fail PickError.InvalidTransform }
+            let .Some(lc1) = xf.apply(control1) else { fail PickError.InvalidTransform }
+            let .Some(lc2) = xf.apply(control2) else { fail PickError.InvalidTransform }
+            let .Some(lb) = xf.apply(b) else { fail PickError.InvalidTransform }
+            let ex = lb.x.to_f64() - 3.0 * lc2.x.to_f64() + 3.0 * lc1.x.to_f64() - la.x.to_f64()
+            let ey = lb.y.to_f64() - 3.0 * lc2.y.to_f64() + 3.0 * lc1.y.to_f64() - la.y.to_f64()
+            let err = std.f64.hypot(ex, ey)
+            if !std.f64.is_finite(err) || err > 6912.0 { fail PickError.CurveToleranceExceeded }
+            let err_pt = if err <= 5.0 { err / (12.0 * 1.7320508075688772) }
+                else if err <= 13.5 { err / 54.0 }
+                else if err <= 108.0 { err / 432.0 }
+                else if err <= 864.0 { err / 3456.0 }
+                else { err / 27648.0 }
+            if err_pt * dpr.to_f64() > 0.5 { fail PickError.CurveToleranceExceeded }
+            .Cubic { a: la, control1: lc1, control2: lc2, b: lb, ink }
+        }
+        .Arc { center, radius, start, end, ink } => {
+            let .Some(sc) = transform_scale_uniform(xf) else { fail PickError.UnsupportedShape }
+            let .Some(lc) = xf.apply(center) else { fail PickError.InvalidTransform }
+            .Arc { center: lc, radius: radius * sc, start, end, ink }
+        }
+    }
+}
+
+priv fn pick_tile_range(p: ShapePicker, qx0: f64, qy0: f64, qx1: f64, qy1: f64) -> Option<(u64, u64, u64, u64)> {
+    let ox = p.origin_x.to_f64()
+    let oy = p.origin_y.to_f64()
+    let ts = p.tile_size.to_f64()
+    let max_x = ox + p.tiles_x.to_f64() * ts
+    let max_y = oy + p.tiles_y.to_f64() * ts
+    if qx1 <= ox || qx0 >= max_x || qy1 <= oy || qy0 >= max_y { return .None }
+    let cx0 = std.num.max<f64>(ox, qx0)
+    let cy0 = std.num.max<f64>(oy, qy0)
+    let cx1 = std.num.min<f64>(max_x, qx1)
+    let cy1 = std.num.min<f64>(max_y, qy1)
+    let tx0 = std.num.min<u64>(p.tiles_x - 1u64, std.f64.floor((cx0 - ox) / ts).to_u64())
+    let tx1 = std.num.min<u64>(p.tiles_x - 1u64, std.f64.floor((cx1 - ox) / ts).to_u64())
+    let ty0 = std.num.min<u64>(p.tiles_y - 1u64, std.f64.floor((cy0 - oy) / ts).to_u64())
+    let ty1 = std.num.min<u64>(p.tiles_y - 1u64, std.f64.floor((cy1 - oy) / ts).to_u64())
+    .Some((tx0, tx1, ty0, ty1))
+}
+
+priv fn pick_with_binding(
+    mut p: ShapePicker,
+    t: Tree,
+    db: DisplayedFrameBinding,
+    lx: f32,
+    ly: f32,
+    tol: PickTolerance
+) -> Option<ShapePickHit> fails { PickError } {
+    if !t.model.environment.visible { fail PickError.UnconfirmedFrame }
+    if !std.f32.is_finite(lx) || !std.f32.is_finite(ly) { fail PickError.InvalidGeometry }
+    let eff_slop = tol.effective_logical(db.dpr)?
+
+    if t.scene.overlay_outside_pending(lx, ly) {
+        fail PickError.ModalBlocked
+    }
+
+    // Check confirmed RouteTable rows front-to-back for modal blockers and higher-z controls
+    let routes = t.scene.latch.routes()
+    let has_modal = t.scene.routing.displayed.top_modal is .Some(_)
+    let i = routes.rows.len()
+    while i > 0u64 {
+        i -= 1u64
+        let row = routes.rows[i]
+        if !region_holds_pt(row, lx, ly) { continue }
+        let .Some(tgt) = row.target else {
+            if has_modal { fail PickError.ModalBlocked }
+            return .None
+        }
+        if row.lane != .Control { continue }
+        let cand_pick = ui.authority.Pick { stamp: routes.stamp, target: tgt }
+        if ui.authority.admit(t.scene.authority, cand_pick) is .None { continue }
+        let cid = ui.Id { bits: tgt.owner.key }
+        if !id_in_list(db.behind_control_ids, cid) {
+            if has_modal { fail PickError.ModalBlocked }
+            return .None
+        }
+    }
+
+    // Check confirmed viewport / canvas clip rect (including rounded corners)
+    if !point_in_rounded_rect(db.clip_rect, db.clip_radii, lx, ly) {
+        return .None
+    }
+
+    // Convert logical pointer to world coordinates via confirmed Transform2D
+    let .Some(wp) = db.transform.inverse(ui.canvas.Pt.new(lx, ly)) else { fail PickError.InvalidTransform }
+    if p.shapes.len() == 0u64 { return .None }
+    let det = db.transform.a.to_f64() * db.transform.d.to_f64() - db.transform.b.to_f64() * db.transform.c.to_f64()
+    let inv_scale = 1.0 / std.f64.sqrt(std.f64.abs(det))
+    let world_slop = eff_slop.to_f64() * inv_scale + 1.0e-3
+    let .Some((tx0, tx1, ty0, ty1)) = pick_tile_range(p, wp.x.to_f64() - world_slop, wp.y.to_f64() - world_slop,
+        wp.x.to_f64() + world_slop, wp.y.to_f64() + world_slop) else { return .None }
+
+    if p.query_gen == std.u64.MAX {
+        for k in 0u64..p.visited_gen.len() { p.visited_gen[k] = 0u64 }
+        p.query_gen = 1u64
+    } else {
+        p.query_gen += 1u64
+    }
+    let gen = p.query_gen
+    let visits = 0u64
+    let best_ix: Option<u64> = .None
+    let best_dist: f32 = 0.0
+
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let bucket = p.tiles[ty * p.tiles_x + tx]
+            if bucket.len() > p.max_per_tile { fail PickError.BudgetExceeded }
+            for six in bucket {
+                if visits >= MAX_CANDIDATE_VISITS { fail PickError.BudgetExceeded }
+                visits += 1u64
+                if p.visited_gen[six] == gen { continue }
+                p.visited_gen[six] = gen
+                let vs = p.shapes[six]
+                let wb = vs.world_bounds
+                if wp.x.to_f64() + world_slop < wb.x.to_f64() || wp.x.to_f64() - world_slop > wb.x.to_f64() + wb.w.to_f64() ||
+                   wp.y.to_f64() + world_slop < wb.y.to_f64() || wp.y.to_f64() - world_slop > wb.y.to_f64() + wb.h.to_f64() {
+                    continue
+                }
+                if evaluate_shape(vs, db.transform, db.dpr, lx, ly, wp.x, wp.y, eff_slop)? is .Some(d) {
+                    let take = match best_ix {
+                        .None => true
+                        .Some(prev_ix) => {
+                            let prev = p.shapes[prev_ix]
+                            vs.z_order > prev.z_order || (vs.z_order == prev.z_order && six > prev_ix)
+                        }
+                    }
+                    if take {
+                        best_ix = .Some(six)
+                        best_dist = d
+                    }
+                }
+            }
+        }
+    }
+
+    let .Some(win_ix) = best_ix else { return .None }
+    let winner = p.shapes[win_ix]
+    if t.scene.routing.displayed.is_occluded(winner.owner_id) {
+        fail PickError.ModalBlocked
+    }
+    let .Some(live_pick) = t.control(winner.owner_id) else {
+        if has_modal { fail PickError.ModalBlocked }
+        fail PickError.OwnerRevoked
+    }
+    if live_pick.stamp != db.stamp { fail PickError.StaleFrame }
+    .Some(ShapePickHit {
+        key: winner.key,
+        owner_id: winner.owner_id,
+        pick: live_pick,
+        stamp: db.stamp,
+        distance: best_dist,
+        z_order: winner.z_order,
+        candidate_visits: visits
+    })
+}
+
+pub fn ShapePicker.pick_logical(mut p: ShapePicker, t: Tree, lx: f32, ly: f32, tol: PickTolerance) -> Option<ShapePickHit> fails { PickError } {
+    p.sync_confirmed(t)
+    let confirmed = t.scene.latch.routes().stamp
+    if confirmed.rev == 0u64 || !t.model.environment.visible { fail PickError.UnconfirmedFrame }
+    let .Some(db) = p.displayed else { fail PickError.UnconfirmedFrame }
+    if db.window != t.window || db.stamp != confirmed { fail PickError.StaleFrame }
+    pick_with_binding(mut p, t, db.clone(), lx, ly, tol)?
+}
+
+pub fn ShapePicker.pick_at_stamp(
+    mut p: ShapePicker,
+    t: Tree,
+    expected_stamp: ui.authority.Stamp,
+    lx: f32,
+    ly: f32,
+    tol: PickTolerance
+) -> Option<ShapePickHit> fails { PickError } {
+    p.sync_confirmed(t)
+    let confirmed = t.scene.latch.routes().stamp
+    if confirmed.rev == 0u64 { fail PickError.UnconfirmedFrame }
+    if expected_stamp != confirmed {
+        if expected_stamp.window == t.window && expected_stamp.rev > confirmed.rev {
+            fail PickError.UnconfirmedFrame
+        }
+        fail PickError.StaleFrame
+    }
+    let .Some(db) = p.displayed else { fail PickError.UnconfirmedFrame }
+    if db.window != t.window || db.stamp != confirmed { fail PickError.StaleFrame }
+    pick_with_binding(mut p, t, db.clone(), lx, ly, tol)?
+}
+
+pub fn ShapePicker.pick_backing(mut p: ShapePicker, t: Tree, bx: f32, by: f32, tol: PickTolerance) -> Option<ShapePickHit> fails { PickError } {
+    p.sync_confirmed(t)
+    let confirmed = t.scene.latch.routes().stamp
+    if confirmed.rev == 0u64 || !t.model.environment.visible { fail PickError.UnconfirmedFrame }
+    let .Some(db) = p.displayed else { fail PickError.UnconfirmedFrame }
+    if db.window != t.window || db.stamp != confirmed { fail PickError.StaleFrame }
+    if !std.f32.is_finite(bx) || !std.f32.is_finite(by) { fail PickError.InvalidGeometry }
+    let lx = (bx.to_f64() / db.dpr.to_f64()).to_f32()
+    let ly = (by.to_f64() / db.dpr.to_f64()).to_f32()
+    pick_with_binding(mut p, t, db.clone(), lx, ly, tol)?
+}
+
+/// Activate a previously returned ShapePickHit exclusively through Tree's live
+/// confirmed Pick authority. Rejects stale, foreign, unconfirmed, or modal-occluded hits.
+pub fn activate_shape_hit(mut t: Tree, hit: ShapePickHit) -> bool {
+    let confirmed = t.scene.latch.routes().stamp
+    if confirmed.rev == 0u64 || hit.stamp != confirmed || hit.pick.stamp != confirmed {
+        return false
+    }
+    if hit.pick.target.window != t.window || hit.owner_id.bits != hit.pick.target.owner.key {
+        return false
+    }
+    if t.scene.routing.displayed.is_occluded(hit.owner_id) {
+        return false
+    }
+    if t.control(hit.owner_id) != .Some(hit.pick) {
+        return false
+    }
+    t.dispatch(hit.pick)
+    true
+}
+
+
+

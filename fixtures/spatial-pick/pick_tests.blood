@@ -1,0 +1,562 @@
+namespace vein_spatial_pick
+
+test "transform2d maps world logical and backing coordinates with exact inverse and rejects singular or non-finite inputs" {
+    let cam = vein_ui_engine.Camera2D { pan_x: 120.0, pan_y: 80.0, zoom: 2.0 }
+    let .Some(xf) = vein_ui_engine.Transform2D.from_camera(cam, 16.0, 24.0) else { assert false; return }
+    let world_p = ui.canvas.Pt.new(220.0, 130.0)
+    let .Some(lp) = xf.apply(world_p) else { assert false; return }
+    assert (lp.x - 216.0).abs() <= 0.001
+    assert (lp.y - 124.0).abs() <= 0.001
+
+    let .Some(back) = xf.to_backing(1.25, world_p) else { assert false; return }
+    assert (back.x - 270.0).abs() <= 0.001
+    assert (back.y - 155.0).abs() <= 0.001
+
+    let .Some(rt) = xf.from_backing(1.25, back) else { assert false; return }
+    assert std.f32.hypot(rt.x - world_p.x, rt.y - world_p.y) <= 0.001
+
+    let singular = vein_ui_engine.Transform2D { a: 1.0, b: 2.0, c: 2.0, d: 4.0, tx: 0.0, ty: 0.0 }
+    assert !singular.valid()
+    assert singular.inverse(ui.canvas.Pt.new(1.0, 1.0)) is .None
+
+    let nan_xf = vein_ui_engine.Transform2D { a: std.f32.NAN, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
+    assert !nan_xf.valid()
+
+    let tol = vein_ui_engine.PickTolerance { logical_slop: 0.5, backing_slop_px: 1.0 }
+    assert tol.effective_logical(2.0)? == 1.0
+    let bad_tol = vein_ui_engine.PickTolerance { logical_slop: -1.0, backing_slop_px: 0.0 }
+    let rej = try {
+        let _ = bad_tol.effective_logical(1.0)?
+        false
+    } catch { vein_ui_engine.PickError.InvalidGeometry => true, _ => false }
+    assert rej
+}
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+test "concave polygon hits interior arms and misses concave notch and exterior with even-odd and non-zero rules" {
+    // U-shaped concave polygon: notch is [30..70] x [30..100] inside [0..100] x [0..100] AABB
+    let u_outer: Vec<ui.canvas.Pt> = [
+        pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 100.0), pt(70.0, 100.0),
+        pt(70.0, 30.0), pt(30.0, 30.0), pt(30.0, 100.0), pt(0.0, 100.0)
+    ]
+    for rule in [vein_ui_engine.FillRule.EvenOdd, vein_ui_engine.FillRule.NonZero] {
+        let poly = vein_ui_engine.PolygonShape { outer: u_outer.clone(), rule }
+        let bounds = vein_ui_engine.validate_polygon(poly)?
+        assert bounds.x == 0.0 && bounds.y == 0.0 && bounds.w == 100.0 && bounds.h == 100.0
+
+        // Inside AABB but inside concave notch -> MUST MISS
+        assert !vein_ui_engine.point_in_polygon(pt(50.0, 60.0), poly)?
+        assert !vein_ui_engine.point_in_polygon(pt(35.0, 90.0), poly)?
+        // Ray aligned horizontally with inner notch corners y = 30.0
+        assert !vein_ui_engine.point_in_polygon(pt(50.0, 35.0), poly)?
+        assert vein_ui_engine.point_in_polygon(pt(15.0, 30.0), poly)?
+        assert vein_ui_engine.point_in_polygon(pt(85.0, 30.0), poly)?
+        // Interior arms and bridge
+        assert vein_ui_engine.point_in_polygon(pt(15.0, 70.0), poly)?
+        assert vein_ui_engine.point_in_polygon(pt(85.0, 70.0), poly)?
+        assert vein_ui_engine.point_in_polygon(pt(50.0, 15.0), poly)?
+        // Outside AABB
+        assert !vein_ui_engine.point_in_polygon(pt(-1.0, 50.0), poly)?
+        assert !vein_ui_engine.point_in_polygon(pt(101.0, 50.0), poly)?
+    }
+
+    // Concave chevron with horizontal ray grazing apex (50, 40)
+    let chevron = vein_ui_engine.PolygonShape {
+        outer: [pt(0.0, 0.0), pt(100.0, 40.0), pt(0.0, 80.0), pt(40.0, 40.0)],
+        rule: .EvenOdd
+    }
+    assert !vein_ui_engine.point_in_polygon(pt(20.0, 40.0), chevron)?
+    assert vein_ui_engine.point_in_polygon(pt(60.0, 40.0), chevron)?
+    assert !vein_ui_engine.point_in_polygon(pt(105.0, 40.0), chevron)?
+}
+
+test "polygon with explicit holes excludes hole interior and rejects self-intersecting invalid or oversize polygons" {
+    let outer: Vec<ui.canvas.Pt> = [pt(0.0, 0.0), pt(100.0, 0.0), pt(100.0, 100.0), pt(0.0, 100.0)]
+    let hole_a: Vec<ui.canvas.Pt> = [pt(30.0, 30.0), pt(70.0, 30.0), pt(70.0, 70.0), pt(30.0, 70.0)]
+    let hole_b: Vec<ui.canvas.Pt> = [pt(30.0, 30.0), pt(30.0, 70.0), pt(70.0, 70.0), pt(70.0, 30.0)]
+    // Test both CCW and CW hole vertex ordering
+    for hole in [hole_a, hole_b] {
+        for rule in [vein_ui_engine.FillRule.EvenOdd, vein_ui_engine.FillRule.NonZero] {
+            let holes: Vec<Vec<ui.canvas.Pt>> = [hole.clone()]
+            let holed = vein_ui_engine.PolygonShape { outer: outer.clone(), holes, rule }
+            assert !vein_ui_engine.point_in_polygon(pt(50.0, 50.0), holed)?
+            assert vein_ui_engine.point_in_polygon(pt(15.0, 50.0), holed)?
+            assert vein_ui_engine.point_in_polygon(pt(85.0, 50.0), holed)?
+        }
+    }
+
+    // Bowtie self-intersection -> SelfIntersecting
+    let bowtie = vein_ui_engine.PolygonShape { outer: [pt(0.0, 0.0), pt(100.0, 100.0), pt(100.0, 0.0), pt(0.0, 100.0)] }
+    assert (try { let _ = vein_ui_engine.validate_polygon(bowtie)?; false } catch { vein_ui_engine.PickError.SelfIntersecting => true, _ => false })
+
+    // Hole outside outer -> InvalidHole
+    let bad_hole = vein_ui_engine.PolygonShape {
+        outer: outer.clone(),
+        holes: [[pt(120.0, 10.0), pt(150.0, 10.0), pt(150.0, 40.0), pt(120.0, 40.0)]]
+    }
+    assert (try { let _ = vein_ui_engine.validate_polygon(bad_hole)?; false } catch { vein_ui_engine.PickError.InvalidHole => true, _ => false })
+
+    // Hole crossing outer -> SelfIntersecting or InvalidHole
+    let cross_hole = vein_ui_engine.PolygonShape {
+        outer: outer.clone(),
+        holes: [[pt(50.0, 20.0), pt(120.0, 20.0), pt(120.0, 80.0), pt(50.0, 80.0)]]
+    }
+    assert (try { let _ = vein_ui_engine.validate_polygon(cross_hole)?; false } catch { vein_ui_engine.PickError.SelfIntersecting => true, vein_ui_engine.PickError.InvalidHole => true, _ => false })
+
+    // Collinear zero-area or < 3 vertices or NaN -> InvalidGeometry
+    assert (try { let _ = vein_ui_engine.validate_polygon(vein_ui_engine.PolygonShape { outer: [pt(0.0, 0.0), pt(10.0, 0.0)] })?; false } catch { vein_ui_engine.PickError.InvalidGeometry => true, _ => false })
+    assert (try { let _ = vein_ui_engine.validate_polygon(vein_ui_engine.PolygonShape { outer: [pt(0.0, 0.0), pt(10.0, 0.0), pt(20.0, 0.0)] })?; false } catch { vein_ui_engine.PickError.InvalidGeometry => true, _ => false })
+    assert (try { let _ = vein_ui_engine.validate_polygon(vein_ui_engine.PolygonShape { outer: [pt(0.0, 0.0), pt(std.f32.NAN, 0.0), pt(0.0, 10.0)] })?; false } catch { vein_ui_engine.PickError.InvalidGeometry => true, _ => false })
+
+    // Oversize (> 64 vertices) -> BudgetExceeded
+    let many: Vec<ui.canvas.Pt> = []
+    for i in 0u64..65u64 {
+        let ang = (i.to_f64() * 6.283185307179586) / 65.0
+        many.push(pt((50.0 + 40.0 * std.f64.cos(ang)).to_f32(), (50.0 + 40.0 * std.f64.sin(ang)).to_f32()))
+    }
+    assert (try { let _ = vein_ui_engine.validate_polygon(vein_ui_engine.PolygonShape { outer: many })?; false } catch { vein_ui_engine.PickError.BudgetExceeded => true, _ => false })
+}
+
+test "stroke distance predicates handle diagonal line round and butt caps plus backing dpr tolerance" {
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 6.0 }
+    let diag = vein_ui_engine.SpatialStroke.Line { a: pt(10.0, 10.0), b: pt(110.0, 110.0), ink }
+    let zero_tol = vein_ui_engine.PickTolerance {}
+
+    // Inside AABB [7..113]x[7..113] but far off diagonal -> MUST MISS
+    assert !vein_ui_engine.stroke_hit(pt(90.0, 20.0), diag, .Round, zero_tol, 1.0)?
+    // On centerline & within half-width 3.0 -> MUST HIT
+    assert vein_ui_engine.stroke_hit(pt(60.0, 60.0), diag, .Round, zero_tol, 1.0)?
+    assert vein_ui_engine.stroke_hit(pt(62.0, 58.0), diag, .Round, zero_tol, 1.0)?
+    // Just outside half-width 3.0 (dist = 2.5*sqrt(2) = 3.535) -> MUST MISS with zero tol
+    assert !vein_ui_engine.stroke_hit(pt(62.5, 57.5), diag, .Round, zero_tol, 1.0)?
+
+    // Backing-pixel tolerance: at dpr=1.0, +1 backing px makes 3.535 <= 3.0 + 1.0 HIT;
+    // at dpr=2.0, +1 backing px is only +0.5 logical (3.5 < 3.535) -> MISS!
+    let px_tol = vein_ui_engine.PickTolerance { logical_slop: 0.0, backing_slop_px: 1.0 }
+    assert vein_ui_engine.stroke_hit_backing(pt(62.5, 57.5), diag, .Round, px_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit_backing(pt(125.0, 115.0), diag, .Round, px_tol, 2.0)?
+
+    // Round cap vs Butt cap past endpoint (110, 110) at (112, 112), dist = 2*sqrt(2) = 2.828 <= 3.0
+    assert vein_ui_engine.stroke_hit(pt(112.0, 112.0), diag, .Round, zero_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit(pt(112.0, 112.0), diag, .Butt, zero_tol, 1.0)?
+}
+
+test "stroke distance predicates handle quadratic lowered cubic and arc strokes and reject invalid curves" {
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 4.0 }
+    let zero_tol = vein_ui_engine.PickTolerance {}
+
+    // Quadratic (0,0) -> ctrl (50,80) -> (100,0): apex at t=0.5 is (50, 40)
+    let quad = vein_ui_engine.SpatialStroke.Quadratic { a: pt(0.0, 0.0), control: pt(50.0, 80.0), b: pt(100.0, 0.0), ink }
+    assert !vein_ui_engine.stroke_hit(pt(50.0, 0.0), quad, .Round, zero_tol, 1.0)?
+    assert vein_ui_engine.stroke_hit(pt(50.0, 41.5), quad, .Round, zero_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit(pt(50.0, 43.0), quad, .Round, zero_tol, 1.0)?
+
+    // Cubic (0,0) -> (33,-40) -> (67,40) -> (100,0): S-curve crossing (50,0), B(0.25) ~= (25.0625, -11.25)
+    let cubic = vein_ui_engine.SpatialStroke.Cubic {
+        a: pt(0.0, 0.0), control1: pt(33.0, -40.0), control2: pt(67.0, 40.0), b: pt(100.0, 0.0), ink
+    }
+    assert vein_ui_engine.stroke_hit(pt(50.0, 0.0), cubic, .Round, zero_tol, 1.0)?
+    assert vein_ui_engine.stroke_hit(pt(25.06, -11.25), cubic, .Round, zero_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit(pt(25.06, 0.0), cubic, .Round, zero_tol, 1.0)?
+
+    // Excessive third-derivative cubic -> CurveToleranceExceeded
+    let bad_cubic = vein_ui_engine.SpatialStroke.Cubic {
+        a: pt(0.0, 0.0), control1: pt(0.0, 4000.0), control2: pt(0.0, -4000.0), b: pt(0.0, 0.0), ink
+    }
+    assert (try { let _ = vein_ui_engine.stroke_hit(pt(0.0, 0.0), bad_cubic, .Round, zero_tol, 1.0)?; false } catch { vein_ui_engine.PickError.CurveToleranceExceeded => true, _ => false })
+
+    // Arc center (50,50) r=30, [0, pi/2]
+    let arc = vein_ui_engine.SpatialStroke.Arc { center: pt(50.0, 50.0), radius: 30.0, start: 0.0, end: 1.5707963, ink }
+    assert !vein_ui_engine.stroke_hit(pt(50.0, 50.0), arc, .Round, zero_tol, 1.0)?
+    assert vein_ui_engine.stroke_hit(pt(71.213, 71.213), arc, .Round, zero_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit(pt(28.787, 28.787), arc, .Round, zero_tol, 1.0)?
+    // (48.5, 80.0) is 1.5 pt past the pi/2 vertical cap: inside Round cap (<= 2.0), outside Butt cap
+    assert vein_ui_engine.stroke_hit(pt(48.5, 80.0), arc, .Round, zero_tol, 1.0)?
+    assert !vein_ui_engine.stroke_hit(pt(48.5, 80.0), arc, .Butt, zero_tol, 1.0)?
+
+    // Invalid stroke width/sweep -> InvalidGeometry
+    let bad_w = vein_ui_engine.SpatialStroke.Line {
+        a: pt(0.0, 0.0), b: pt(10.0, 0.0),
+        ink: vein_ui_engine.SpatialInk { color: ink.color, width: 0.0 }
+    }
+    assert (try { let _ = vein_ui_engine.validate_stroke(bad_w)?; false } catch { vein_ui_engine.PickError.InvalidGeometry => true, _ => false })
+}
+
+struct PickWitness {
+    frames: u64 = 0u64
+}
+impl ui.engine.Backend for PickWitness {
+    fn present(mut sh: PickWitness, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        sh.frames += 1u64
+    }
+    fn access(mut sh: PickWitness, a: ui.engine.Access) {}
+    fn fullscreen(mut sh: PickWitness) {}
+    fn projects_paint() -> bool { true }
+}
+
+fn confirm_pick_tree(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec) && t.confirm_present(rec, .Displayed)
+    stamp
+}
+
+fn map_with_overlay_nodes(
+    cam: vein_ui_engine.Camera2D,
+    zone_enabled: bool,
+    show_cover_btn: bool,
+    show_modal: bool,
+    rounded_clip: bool
+) -> Vec<vein_ui_engine.Node> {
+    let .Some(z_tl) = cam.world_to_logical(pt(20.0, 20.0)) else { return [] }
+    let .Some(r_a) = cam.world_to_logical(pt(160.0, 20.0)) else { return [] }
+    let .Some(r_b) = cam.world_to_logical(pt(260.0, 120.0)) else { return [] }
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 6.0 * cam.zoom }
+    let c = ui.Color.from_rgb(0x1d4ed8u32, 0.8)
+    let tris: Vec<vein_ui_engine.SpatialTriangle> = [
+        vein_ui_engine.SpatialTriangle { a: z_tl, b: pt(z_tl.x + 100.0 * cam.zoom, z_tl.y), c: pt(z_tl.x + 30.0 * cam.zoom, z_tl.y + 30.0 * cam.zoom), ink_a: c, ink_b: c, ink_c: c }
+    ]
+    let strokes: Vec<vein_ui_engine.SpatialStroke> = [
+        .Line { a: r_a, b: r_b, ink }
+    ]
+    let stack_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "canvas",
+            kind: .Canvas { drawing: vein_ui_engine.SpatialPaint { strokes, triangles: tris } },
+            layout: ui.Box.fixed(400.0, 300.0)
+        },
+        vein_ui_engine.Node {
+            key: "zone_btn",
+            kind: .Button { label: "Zone 1", action: 101u64, enabled: zone_enabled },
+            layout: ui.Box.fixed(20.0, 20.0),
+            semantics: .Some(ui.CompositeSem { role: .Option, selected: false })
+        },
+        vein_ui_engine.Node {
+            key: "route_btn",
+            kind: .Button { label: "Route 2", action: 102u64 },
+            layout: ui.Box.fixed(20.0, 20.0),
+            semantics: .Some(ui.CompositeSem { role: .Option, selected: false })
+        }
+    ]
+    if show_cover_btn {
+        stack_children.push(vein_ui_engine.Node {
+            key: "cover",
+            kind: .Column,
+            layout: ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 25.0, top: 25.0, right: 0.0, bottom: 0.0, specified: true } },
+            children: [vein_ui_engine.Node {
+                key: "cover_btn",
+                kind: .Button { label: "Panel", action: 999u64 },
+                layout: ui.Box.fixed(30.0, 30.0)
+            }]
+        })
+    }
+    let out: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "viewport",
+            kind: .Stack,
+            layout: ui.Box.fixed(400.0, 300.0),
+            paint: vein_ui_engine.NodePaint {
+                clip_children: true,
+                radius: if rounded_clip { 40.0 } else { 0.0 },
+                fill_role: .Some(.Background)
+            },
+            children: move stack_children
+        }
+    ]
+    if show_modal {
+        out.push(vein_ui_engine.Node {
+            key: "modal",
+            kind: .Portal {
+                spec: vein_ui_engine.OverlaySpec {
+                    anchor: vein_ui_engine.group_id("viewport").child("zone_btn"),
+                    modal: true,
+                    dismiss_action: 900u64
+                }
+            },
+            layout: ui.Box.fixed(120.0, 60.0),
+            children: [vein_ui_engine.Node {
+                key: "close",
+                kind: .Button { label: "Close modal", action: 900u64 },
+                layout: ui.Box.fixed(100.0, 30.0)
+            }]
+        })
+    }
+    out
+}
+
+fn demo_shapes() -> Vec<vein_ui_engine.PickShapeSpec> {
+    let u_outer: Vec<ui.canvas.Pt> = [
+        pt(20.0, 20.0), pt(120.0, 20.0), pt(120.0, 120.0), pt(90.0, 120.0),
+        pt(90.0, 50.0), pt(50.0, 50.0), pt(50.0, 120.0), pt(20.0, 120.0)
+    ]
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 6.0 }
+    [
+        vein_ui_engine.PickShapeSpec {
+            key: 101u64,
+            owner_id: vein_ui_engine.group_id("viewport").child("zone_btn"),
+            z_order: 1,
+            geometry: .Polygon(vein_ui_engine.PolygonShape { outer: u_outer })
+        },
+        vein_ui_engine.PickShapeSpec {
+            key: 102u64,
+            owner_id: vein_ui_engine.group_id("viewport").child("route_btn"),
+            z_order: 2,
+            geometry: .Stroke { stroke: .Line { a: pt(160.0, 20.0), b: pt(260.0, 120.0), ink }, caps: .Round, width_is_world: true }
+        }
+    ]
+}
+
+test "shape picker binds strictly to confirmed displayed frame and rejects unconfirmed stale dropped and foreign frames" {
+    let picker = vein_ui_engine.ShapePicker.open(demo_shapes(), 320.0, 64u64)?
+    defer vein_ui_engine.ShapePicker.close(move picker)
+    let t = vein_ui_engine.Tree.open(128u64, 400.0, 300.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let foreign = vein_ui_engine.Tree.open(64u64, 400.0, 300.0)
+    defer vein_ui_engine.Tree.close(move foreign)
+    let sh = PickWitness {}
+    let cam1 = vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+    let zero_tol = vein_ui_engine.PickTolerance {}
+
+    t.commit_nodes(0u64, map_with_overlay_nodes(cam1, true, false, false, false), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam1, 1.0)?
+    // Before confirm_present: must refuse UnconfirmedFrame
+    assert (try {
+        let _ = picker.pick_logical(t, 35.0, 80.0, zero_tol)?
+        false
+    } catch { vein_ui_engine.PickError.UnconfirmedFrame => true, _ => false })
+
+    let s1 = confirm_pick_tree(mut t, 1u64)
+    // Hit concave U-arm at (35, 80), miss concave notch at (70, 90)
+    let .Some(hit_zone) = picker.pick_logical(t, 35.0, 80.0, zero_tol)? else { assert false; return }
+    assert hit_zone.key == 101u64 && hit_zone.stamp == s1
+    assert picker.pick_logical(t, 70.0, 90.0, zero_tol)? is .None
+    // Hit diagonal route at (210, 70), miss off-diagonal inside route AABB at (240, 30)
+    let .Some(hit_route) = picker.pick_logical(t, 210.0, 70.0, zero_tol)? else { assert false; return }
+    assert hit_route.key == 102u64
+    assert picker.pick_logical(t, 240.0, 30.0, zero_tol)? is .None
+
+    // Stage panned frame S2 WITHOUT confirming
+    let cam2 = vein_ui_engine.Camera2D { pan_x: 50.0, pan_y: 0.0, zoom: 1.0 }
+    t.commit_nodes(1u64, map_with_overlay_nodes(cam2, true, false, false, false), mut sh, ui.OutlineText {})?
+    let .Some(s2) = t.prepared_stamp() else { assert false; return }
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam2, 1.0)?
+    assert (try { let _ = picker.pick_at_stamp(t, s2, 35.0, 80.0, zero_tol)?; false } catch { vein_ui_engine.PickError.UnconfirmedFrame => true, _ => false })
+    // Confirmed S1 remains active while S2 is unconfirmed
+    let .Some(still_s1) = picker.pick_logical(t, 35.0, 80.0, zero_tol)? else { assert false; return }
+    assert still_s1.stamp == s1
+
+    // Drop S2 -> S2 never promotes, S1 remains displayed
+    let sub2 = ui.authority.Submission { stamp: s2, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(sub2) && t.confirm_present(sub2, .Dropped)
+    let .Some(after_drop) = picker.pick_logical(t, 35.0, 80.0, zero_tol)? else { assert false; return }
+    assert after_drop.stamp == s1
+
+    // Commit and confirm S3 with panned camera cam2
+    t.commit_nodes(2u64, map_with_overlay_nodes(cam2, true, false, false, false), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam2, 1.0)?
+    let s3 = confirm_pick_tree(mut t, 3u64)
+    assert (try { let _ = picker.pick_at_stamp(t, s1, 35.0, 80.0, zero_tol)?; false } catch { vein_ui_engine.PickError.StaleFrame => true, _ => false })
+    assert !vein_ui_engine.activate_shape_hit(mut t, hit_zone)
+    // Now world x=35 maps to logical 35 - 50 = -15 (outside clip), while world x=85 maps to 35 (inside left arm [20..50] at world x=85? No, world [20..50] maps to [-30..0] clipped; world [90..120] maps to [40..70]!)
+    assert picker.pick_logical(t, 10.0, 80.0, zero_tol)? is .None
+    let .Some(hit_s3) = picker.pick_logical(t, 55.0, 80.0, zero_tol)? else { assert false; return }
+    assert hit_s3.key == 101u64 && hit_s3.stamp == s3
+    assert vein_ui_engine.activate_shape_hit(mut t, hit_s3)
+    assert t.take_action() == .Some(101u64)
+
+    // Foreign tree Pick cannot be activated
+    foreign.commit_nodes(0u64, map_with_overlay_nodes(cam2, true, false, false, false), mut sh, ui.OutlineText {})?
+    let _ = confirm_pick_tree(mut foreign, 1u64)
+    assert !vein_ui_engine.activate_shape_hit(mut foreign, hit_s3)
+}
+
+test "shape picker enforces clip boundary rounded clip z-order occlusion modal blocker and removed owner" {
+    let picker = vein_ui_engine.ShapePicker.open(demo_shapes(), 320.0, 64u64)?
+    defer vein_ui_engine.ShapePicker.close(move picker)
+    let t = vein_ui_engine.Tree.open(128u64, 400.0, 300.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = PickWitness {}
+    let zero_tol = vein_ui_engine.PickTolerance {}
+
+    // 1. Rounded clip (radius 40.0) clips top-left corner of [20..120]x[20..120]:
+    // At (21, 21), distance from rounded corner center (40, 40) is sqrt(19^2 + 19^2) = 26.87? Wait: 40-21 = 19, 19*sqrt(2)=26.87 <= 40!
+    // At (5, 5): distance from (40, 40) is 35*sqrt(2) = 49.5 > 40 -> clipped!
+    // If polygon extends to (2, 2), e.g., pan_x = 18 -> world (20,20) is at logical (2,2)!
+    let cam_clip = vein_ui_engine.Camera2D { pan_x: 18.0, pan_y: 18.0, zoom: 1.0 }
+    t.commit_nodes(0u64, map_with_overlay_nodes(cam_clip, true, false, false, true), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam_clip, 1.0)?
+    let _ = confirm_pick_tree(mut t, 1u64)
+    // Logical (5, 5) corresponds to world (23, 23) which is INSIDE U-polygon, but OUTSIDE viewport's radius-40 rounded clip!
+    assert picker.pick_logical(t, 5.0, 5.0, zero_tol)? is .None
+    // Logical (25, 25) is inside both U-polygon and rounded clip -> HIT
+    let .Some(in_clip) = picker.pick_logical(t, 25.0, 25.0, zero_tol)? else { assert false; return }
+    assert in_clip.key == 101u64
+
+    // 2. Higher-z sibling button at [25..55] x [25..55] occludes polygon under it, while exposed part hits
+    let cam1 = vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+    t.commit_nodes(1u64, map_with_overlay_nodes(cam1, true, true, false, false), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam1, 1.0)?
+    let _ = confirm_pick_tree(mut t, 2u64)
+    assert picker.pick_logical(t, 35.0, 35.0, zero_tol)? is .None
+    let .Some(exposed) = picker.pick_logical(t, 35.0, 80.0, zero_tol)? else { assert false; return }
+    assert exposed.key == 101u64
+
+    // 3. Modal Portal open -> picking base shape fails ModalBlocked and old hit activation fails
+    t.commit_nodes(2u64, map_with_overlay_nodes(cam1, true, false, true, false), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam1, 1.0)?
+    let _ = confirm_pick_tree(mut t, 3u64)
+    assert (try { let _ = picker.pick_logical(t, 35.0, 80.0, zero_tol)?; false } catch { vein_ui_engine.PickError.ModalBlocked => true, _ => false })
+    assert !vein_ui_engine.activate_shape_hit(mut t, exposed)
+
+    // 4. Modal closed + zone owner disabled -> OwnerRevoked
+    t.commit_nodes(3u64, map_with_overlay_nodes(cam1, false, false, false, false), mut sh, ui.OutlineText {})?
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam1, 1.0)?
+    let _ = confirm_pick_tree(mut t, 4u64)
+    assert (try { let _ = picker.pick_logical(t, 35.0, 80.0, zero_tol)?; false } catch { vein_ui_engine.PickError.OwnerRevoked => true, _ => false })
+}
+
+test "shape picker evaluates 10k tactical map routes and zones with bounded visits and keyboard a11y equivalence" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    let vp = vein_ui_engine.SpatialViewport.open(records.clone(), 640.0, 400.0, 32.0, 64u64)?
+    defer vein_ui_engine.SpatialViewport.close(move vp)
+    let picker = vein_ui_engine.ShapePicker.from_spatial_viewport(vp, 64u64)?
+    defer vein_ui_engine.ShapePicker.close(move picker)
+    let t = vein_ui_engine.Tree.open(512u64, 880.0, 400.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = PickWitness {}
+
+    // Record key=1 (row=0, col=0) has_route == true (cubic) and has_tri == true!
+    // Record key=4 (row=0, col=3): (0+3)%3 == 0 -> has_route == true (quadratic, (0+3)%6 != 0)!
+    let rec1 = vp.record_by_key(1u64)
+    let rec4 = vp.record_by_key(4u64)
+    assert rec1.has_route && rec1.route_cubic && rec1.has_tri
+    assert rec4.has_route && !rec4.route_cubic
+
+    // Midpoint on quadratic route 4 (at t=0.5, control is at mid - 12 in y -> B(0.5) = mid - 6 in y!)
+    let q4_mid = pt((rec4.x + rec4.route_to_x) * 0.5, (rec4.y + rec4.route_to_y) * 0.5 - 6.0)
+    // Off-curve point at straight chord midpoint (rec4.x + route_to_x)/2, (rec4.y + route_to_y)/2 is 6 world units away from curve!
+    let q4_chord = pt((rec4.x + rec4.route_to_x) * 0.5, (rec4.y + rec4.route_to_y) * 0.5)
+
+    let fence = 1u64
+    for zoom in [0.5f32, 1.0f32, 2.0f32] {
+        for dpr in [1.0f32, 1.25f32, 2.0f32] {
+            assert t.set_environment(vein_ui_engine.Environment { backing_scale: dpr })
+            let cam = vein_ui_engine.Camera2D { pan_x: 400.0, pan_y: 0.0, zoom }
+            assert vp.set_camera(cam, dpr, .Instant)
+            vp.commit(mut t, dpr, mut sh, ui.OutlineText {})?
+            picker.stage_viewport(vp, t, dpr)?
+            let _ = confirm_pick_tree(mut t, fence)
+            fence += 1u64
+
+            let .Some(lp_hit) = cam.world_to_logical(q4_mid) else { assert false; return }
+            let .Some(lp_miss) = cam.world_to_logical(q4_chord) else { assert false; return }
+            let tol = vein_ui_engine.PickTolerance { logical_slop: 0.25, backing_slop_px: 0.5 }
+            let .Some(hit) = picker.pick_logical(t, lp_hit.x, lp_hit.y, tol)? else { assert false; return }
+            assert hit.key == 4u64 && hit.candidate_visits <= 512u64
+            // Backing pixel pick agrees identically across DPR 1.0 / 1.25 / 2.0
+            let .Some(hit_b) = picker.pick_backing(t, lp_hit.x * dpr, lp_hit.y * dpr, tol)? else { assert false; return }
+            assert hit_b.key == 4u64
+            // Straight chord midpoint inside route AABB misses curved stroke
+            assert picker.pick_logical(t, lp_miss.x, lp_miss.y, vein_ui_engine.PickTolerance {})? is .None
+        }
+    }
+
+    // Activate route 4 via pointer shape hit -> updates SpatialViewport & semantic selection
+    let cam1 = vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+    assert t.set_environment(vein_ui_engine.Environment { backing_scale: 1.0 })
+    assert vp.set_camera(cam1, 1.0, .Instant)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    picker.stage_viewport(vp, t, 1.0)?
+    let _ = confirm_pick_tree(mut t, fence)
+    let .Some(hit4) = picker.pick_logical(t, q4_mid.x, q4_mid.y, vein_ui_engine.PickTolerance {})? else { assert false; return }
+    assert vein_ui_engine.activate_shape_hit(mut t, hit4)
+    assert vp.handle_action(mut t) == .Some(4u64)
+    assert vp.selected() == .Some(4u64)
+
+    // Keyboard & screen-reader equivalent selection on the same underlying route/region items
+    let m1 = vein_ui_engine.spatial_marker_id(1u64)
+    let .Some(p1) = t.control(m1) else { assert false; return }
+    assert t.semantic_request(p1, .Activate)
+    assert vp.handle_action(mut t) == .Some(1u64)
+    assert vp.selected() == .Some(1u64)
+
+    // Keyboard Focus + Enter equivalence back to route 4
+    let m4 = vein_ui_engine.spatial_marker_id(4u64)
+    t.input(.Focus { id: m4 })
+    assert t.focused() == m4
+    t.input(.Key { key: .Enter })
+    assert vp.handle_action(mut t) == .Some(4u64)
+    assert vp.selected() == .Some(4u64)
+
+    // KeyedList inspector equivalence selects offscreen key=5050 without fabricating a shape hit
+    assert vp.request_inspector(5050u64, .Activate)
+    vp.commit(mut t, 1.0, mut sh, ui.OutlineText {})?
+    picker.stage_viewport(vp, t, 1.0)?
+    let _ = confirm_pick_tree(mut t, fence + 1u64)
+    assert vp.complete_inspector(mut t)
+    assert vp.handle_action(mut t) == .Some(5050u64)
+    assert vp.selected() == .Some(5050u64)
+}
+
+test "shape picker resolves overlapping z-order and rejects non-uniform arc transform" {
+    let t = vein_ui_engine.Tree.open(128u64, 400.0, 300.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let sh = PickWitness {}
+    let cam = vein_ui_engine.Camera2D {}
+    t.commit_nodes(0u64, map_with_overlay_nodes(cam, true, false, false, false), mut sh, ui.OutlineText {})?
+
+    let poly_back: Vec<ui.canvas.Pt> = [pt(10.0, 10.0), pt(120.0, 10.0), pt(120.0, 120.0), pt(10.0, 120.0)]
+    let poly_front: Vec<ui.canvas.Pt> = [pt(40.0, 40.0), pt(100.0, 40.0), pt(100.0, 100.0), pt(40.0, 100.0)]
+    let picker = vein_ui_engine.ShapePicker.open([
+        vein_ui_engine.PickShapeSpec {
+            key: 101u64,
+            owner_id: vein_ui_engine.group_id("viewport").child("zone_btn"),
+            z_order: 1,
+            geometry: .Polygon(vein_ui_engine.PolygonShape { outer: poly_back })
+        },
+        vein_ui_engine.PickShapeSpec {
+            key: 102u64,
+            owner_id: vein_ui_engine.group_id("viewport").child("route_btn"),
+            z_order: 5,
+            geometry: .Polygon(vein_ui_engine.PolygonShape { outer: poly_front })
+        }
+    ], 320.0, 64u64)?
+    defer vein_ui_engine.ShapePicker.close(move picker)
+
+    picker.stage_frame(t, vein_ui_engine.group_id("viewport"), cam, 1.0)?
+    let _ = confirm_pick_tree(mut t, 1u64)
+    let tol = vein_ui_engine.PickTolerance {}
+    // Overlapping point (60, 60) picks higher z_order (102); outer margin (20, 20) picks lower z_order (101)
+    let .Some(h_front) = picker.pick_logical(t, 60.0, 60.0, tol)? else { assert false; return }
+    assert h_front.key == 102u64 && h_front.z_order == 5
+    let .Some(h_back) = picker.pick_logical(t, 20.0, 20.0, tol)? else { assert false; return }
+    assert h_back.key == 101u64 && h_back.z_order == 1
+
+    // Non-uniform Transform2D on Arc rejects with UnsupportedShape
+    let ink = vein_ui_engine.SpatialInk { color: ui.Color.from_rgb(0x38bdf8u32, 1.0), width: 4.0 }
+    let arc_picker = vein_ui_engine.ShapePicker.open([
+        vein_ui_engine.PickShapeSpec {
+            key: 102u64,
+            owner_id: vein_ui_engine.group_id("viewport").child("route_btn"),
+            z_order: 1,
+            geometry: .Stroke { stroke: .Arc { center: pt(50.0, 50.0), radius: 20.0, start: 0.0, end: 3.14, ink }, caps: .Round }
+        }
+    ], 320.0, 64u64)?
+    defer vein_ui_engine.ShapePicker.close(move arc_picker)
+    let non_uniform = vein_ui_engine.Transform2D { a: 2.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
+    assert non_uniform.valid()
+    // Validate that world->logical Arc scaling fails UnsupportedShape under non-uniform Transform2D
+    t.commit_nodes(1u64, map_with_overlay_nodes(cam, true, false, false, false), mut sh, ui.OutlineText {})?
+    arc_picker.stage_frame_transform(t, vein_ui_engine.group_id("viewport"), non_uniform, 1.0)?
+    let _ = confirm_pick_tree(mut t, 2u64)
+    let rej_arc = try {
+        let _ = arc_picker.pick_logical(t, 140.0, 50.0, tol)?
+        false
+    } catch { vein_ui_engine.PickError.UnsupportedShape => true, _ => false }
+    assert rej_arc
+}
+
+
+
+
