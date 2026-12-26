@@ -1034,6 +1034,28 @@ pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> boo
     }
     true
 }
+/// An onscreen host has submitted a frame but cannot yet identify what is displayed.
+/// Hold displayed input routes until the matching existing submission is confirmed.
+pub fn Tree.hold_presentation_authority(mut t: Tree, stamp: ui.authority.Stamp) {
+    t.env_pending = true
+    t.env_stamp = .Some(stamp)
+}
+
+/// The host cannot identify the displayed frame. Drop transient input authority,
+/// retain logical state, and request a fresh frame without hiding the surface.
+pub fn Tree.revoke_presentation_authority(mut t: Tree) {
+    t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+    if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
+    t.capture = .None
+    t.revoked_capture = .None
+    t.outside_consumed = false
+    t.model.delivered = .None
+    t.model.semantic = .None
+    t.env_pending = true
+    t.env_stamp = .None
+    t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>())
+}
+
 pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool {
     let before = t.scene.control(t.scene.focused())
     let ok = t.scene.confirm_present(receipt, result)

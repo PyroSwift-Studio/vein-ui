@@ -227,6 +227,7 @@ priv fn WinSession.step_and_present_dwrite_with(
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    if !offscreen { s.tree.hold_presentation_authority(stamp) }
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
         device_gen: s.device_gen
@@ -234,6 +235,7 @@ priv fn WinSession.step_and_present_dwrite_with(
         window_id: stamp.window
         stamp
         submit_serial: serial
+        onscreen: !offscreen
     })
     s.stats.armed += 1u64
     let empty: [u8; 0] = []
@@ -363,7 +365,7 @@ pub fn WinSession.clipboard_write(s: WinSession, text: str) -> bool needs { ui.W
 
 /// Copies the active selection in `id` to the Win32 `CF_UNICODETEXT` clipboard.
 pub fn WinSession.copy_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(sel) = s.tree.selected_text(id) else { return false }
     if !s.window.clipboard_write(sel) { return false }
     s.tree.set_clipboard_text(sel)
@@ -372,7 +374,7 @@ pub fn WinSession.copy_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> b
 
 /// Cuts the active selection in `id` ONLY if writing to the Win32 clipboard succeeds.
 pub fn WinSession.cut_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(sel) = s.tree.selected_text(id) else { return false }
     if !s.window.clipboard_write(sel) { return false }
     s.tree.set_clipboard_text(sel)
@@ -382,7 +384,7 @@ pub fn WinSession.cut_selection_to_clipboard(mut s: WinSession, id: ui.Id) -> bo
 /// Pastes non-empty single-line text from the Win32 clipboard into the focused field.
 /// Never falls back to stale cache or erases selection on empty/failed clipboard read.
 pub fn WinSession.paste_from_clipboard(mut s: WinSession) -> bool needs { ui.WindowHost } {
-    if s.closed || !s.window.is_open() { return false }
+    if s.closed || !s.window.is_open() || !s.tree.display_current() { return false }
     let .Some(text) = s.window.clipboard_read() else { return false }
     s.tree.set_clipboard_text(text)
     s.tree.paste_text(s.tree.presented_stamp(), text)
@@ -461,7 +463,7 @@ pub fn WinSession.route_ime_host_event(
             }
             let foc = s.tree.focused()
             if !foc.is_none() && (ch == 99u32 || ch == 120u32 || ch == 118u32) {
-                if !s.tree.has_presented() {
+                if !s.tree.display_current() {
                     return .Some(.Rejected { reason: .Unconfirmed })
                 }
                 let ok = if ch == 99u32 {

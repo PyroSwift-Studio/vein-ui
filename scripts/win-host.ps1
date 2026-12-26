@@ -80,7 +80,7 @@ function Apply-VerifiedPatch {
 }
 
 # Portable patches + Windows host patch (isolated from Mac/Linux patches)
-foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", "wheel-residual", "win-host")) {
+foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", "wheel-residual", "win-host", "win-present-witness")) {
     Apply-VerifiedPatch -PatchName $p
 }
 if (Test-Path (Join-Path $Repo "patches\blood-v0.0.22-win-uia-ime.patch")) {

@@ -81,7 +81,7 @@ function Apply-VerifiedPatch {
 }
 
 # Portable patches + Windows host + Windows UIA/IME patches (isolated from Mac/Linux patches)
-foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", "wheel-residual", "win-host", "win-uia-ime")) {
+foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", "wheel-residual", "win-host", "win-present-witness", "win-uia-ime")) {
     Apply-VerifiedPatch -PatchName $p
 }
 

@@ -8,6 +8,7 @@ pub struct PendingWinReceipt {
     window_id: u64
     stamp: ui.authority.Stamp
     submit_serial: u64
+    onscreen: bool
 }
 
 @derive(Copy, Eq, Show)
@@ -81,7 +82,7 @@ priv fn query_adapter(handle: u64) -> Option<WinAdapterDesc> needs { ui.WinRecei
 
 /// Host-owned native Windows D3D12/DirectComposition window + Vein retained tree session (`#3`).
 /// Consumers cannot invoke `Tree.confirm_present` directly; snapshot promotion occurs
-/// strictly when `WinReceiptHost` delivers a DXGI swapchain + D3D12 fence receipt with matching
+/// strictly when `WinReceiptHost` delivers an exact DXGI statistics witness and retired GPU fence with matching
 /// `(host_handle, device_gen, layer_gen, window_id, stamp_rev, submit_serial)` and
 /// strictly positive `presented_ns`.
 pub linear struct WinSession {
@@ -310,12 +311,14 @@ fn WinSession.sync_identity(mut s: WinSession) needs { ui.WinReceiptHost } {
         s.device_gen = 0u64
         s.layer_gen = 0u64
         s.retire_pending_as_dropped()
+        s.tree.revoke_presentation_authority()
         return
     }
     if ident.device_gen != s.device_gen || ident.layer_gen != s.layer_gen {
         s.device_gen = ident.device_gen
         s.layer_gen = ident.layer_gen
         s.retire_pending_as_dropped()
+        s.tree.revoke_presentation_authority()
     }
 }
 
@@ -361,6 +364,7 @@ priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> 
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    if !offscreen { s.tree.hold_presentation_authority(stamp) }
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
         device_gen: s.device_gen
@@ -368,6 +372,7 @@ priv fn WinSession.step_and_present_with(mut s: WinSession, offscreen: bool) -> 
         window_id: stamp.window
         stamp
         submit_serial: serial
+        onscreen: !offscreen
     })
     s.stats.armed += 1u64
     let empty: [u8; 0] = []
@@ -460,6 +465,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         s.device_gen = ident.device_gen
         s.layer_gen = ident.layer_gen
         s.retire_pending_as_dropped()
+        s.tree.revoke_presentation_authority()
     }
     if rec.device_gen != ident.device_gen || rec.layer_gen != ident.layer_gen {
         s.stats.rejected_stale += 1u64
@@ -490,6 +496,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
     let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
     if rec.status == ui.WIN_RECEIPT_UNKNOWN {
         let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.onscreen { s.tree.revoke_presentation_authority() }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -504,6 +511,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
     }
     if rec.status == ui.WIN_RECEIPT_DROPPED {
         let _ = s.tree.confirm_present(sub, .Dropped)
+        if p.onscreen { s.tree.revoke_presentation_authority() }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
             device_gen: rec.device_gen
@@ -517,8 +525,9 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     if rec.status == ui.WIN_RECEIPT_DISPLAYED {
-        if rec.presented_ns == 0u64 {
+        if rec.presented_ns == 0u64 || (rec.flags & ui.WIN_RECEIPT_FLAG_PRESENTED_TIME) == 0u32 || !p.onscreen {
             let _ = s.tree.confirm_present(sub, .Dropped)
+            if p.onscreen { s.tree.revoke_presentation_authority() }
             s.stats.rejected_zero_time += 1u64
             s.last_outcome = .RejectedZeroTime
             return s.last_outcome
@@ -537,13 +546,25 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
             s.last_outcome = .Promoted { receipt: fr }
             return s.last_outcome
         }
+        // The exact terminal host receipt consumed its GPU flight even when
+        // the logical submission can no longer be promoted.
+        let _ = s.tree.confirm_present(sub, .Dropped)
+        s.tree.revoke_presentation_authority()
         s.stats.rejected_stale += 1u64
-        s.last_outcome = .RejectedStale
+        s.last_outcome = .Dropped { receipt: vein_ui_engine.FrameReceipt { status: .Dropped, ..fr } }
         return s.last_outcome
     }
     let _ = s.tree.confirm_present(sub, .Dropped)
+    if p.onscreen { s.tree.revoke_presentation_authority() }
     s.stats.unknown += 1u64
-    s.last_outcome = .RejectedStale
+    s.last_outcome = .Unknown { receipt: vein_ui_engine.FrameReceipt {
+        host_handle: rec.host_handle
+        device_gen: rec.device_gen
+        layer_gen: rec.layer_gen
+        stamp: p.stamp
+        submit_serial: rec.submit_serial
+        status: .Unknown
+    } }
     s.last_outcome
 }
 
