@@ -517,8 +517,11 @@ No build or release script activates this request.
   bounded reservation remains. This prototype deliberately does not
   claim autonomous eventual close or a production multi-owner async ACK.
 - The private fixture has one outstanding exact close ticket per owner
-  lane and reports Rejected/Deferred/Retired. Only the finalizer's actual
-  completion acknowledges close. Ordinary host close ABI stays unchanged.
+  lane and reports Rejected/Deferred/Retired. GPU-backed close is acknowledged
+  only when the previously admitted exact close key is absent from the table
+  after destructor return and slot finish; a reentrant observation during
+  COM teardown still sees RELEASING. No-GPU close acknowledges only after
+  the tail returns. Ordinary host close ABI stays unchanged.
   Strict resize refuses DComp sync when native resize fails, and the
   diagnostic route refuses logical armed receipts, synthetic device-loss
   and input authority promotion; no real application interaction is
@@ -544,7 +547,11 @@ copied tracker, duplicate restore, no capacity release on failed finalizer,
 and exact retry/destructor acknowledgment (log SHA-256
 `f52c7167cdb1429ebb6bcd86829e0e2ab20b75a483a6e3b138ee727c9d1ff3da`).
 All five witness and six input-authority manifest entries re-verified on
-the exact pinned stage.
+the exact pinned stage. The ACK-order correction additionally verifies
+RELEASING remains unacknowledged, rejects an independently initialized
+replacement tracker with the same key, and accepts exact absence only
+after finish. All six groups pass (log SHA-256
+`9ee4fc02a1818030d02e6e381908d9382c102b3dc00af31855ac1bea36b43919`).
 
 Remaining production blockers: durable owner-thread close ACK that
 survives normal app-loop/STA shutdown, event-driven pending reaping

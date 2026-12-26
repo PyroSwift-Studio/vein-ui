@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
-index 1bb79dd..cec426b 100644
+index 1bb79dd..5579519 100644
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
 @@ -92,15 +92,33 @@ static uint64_t now_us(void) {
@@ -399,7 +399,7 @@ index 1bb79dd..cec426b 100644
      release_gpu_objects(g, false);
      if (g->shared) {
          shared_release(g->shared, g->surf.prefer_warp);
-@@ -1150,8 +1407,158 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -1150,8 +1407,164 @@ void ui_gpu_destroy(UiGpu *g) {
      free(g);
  }
  
@@ -471,6 +471,12 @@ index 1bb79dd..cec426b 100644
 +}
 +
 +#ifdef UI_WIN_RETIREMENT_SHELL_TEST
++bool ui_gpu_test_shell_close_finished(UiWinRetireKey key) {
++    AcquireSRWLockShared(&strict_close_lock);
++    bool finished=ui_win_close_key_absent(strict_close_slots,STRICT_CLOSE_CAP,key);
++    ReleaseSRWLockShared(&strict_close_lock);
++    return finished;
++}
 +uint32_t ui_gpu_test_shell_custody_snapshot(UiWinRetireKey key) {
 +    uint32_t bits=0u;
 +    AcquireSRWLockShared(&strict_close_lock);
@@ -559,7 +565,7 @@ index 1bb79dd..cec426b 100644
      g->width_pt = width_pt > 0u ? width_pt : 1u;
      g->height_pt = height_pt > 0u ? height_pt : 1u;
      if (isfinite(scale) && scale >= 0.5f) {
-@@ -1184,6 +1591,9 @@ static void win_receipt_retire_inflight_dropped(UiGpu *g);
+@@ -1184,6 +1597,9 @@ static void win_receipt_retire_inflight_dropped(UiGpu *g);
  
  bool ui_gpu_recover_device_removed(UiGpu *g) {
      if (!g) return false;
@@ -569,7 +575,7 @@ index 1bb79dd..cec426b 100644
      g->device_removed_count++;
      g->healthy_presents = 0u;
      UiWinShared *old_shared = g->shared;
-@@ -1485,7 +1895,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
+@@ -1485,7 +1901,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
      ReleaseSRWLockExclusive(&g->receipt_lock);
  }
  
@@ -578,7 +584,7 @@ index 1bb79dd..cec426b 100644
      if (!g || !armed.active || armed.submit_serial == 0uLL || d3d_fence == 0uLL) return false;
      bool ok = false;
      AcquireSRWLockExclusive(&g->receipt_lock);
-@@ -1507,6 +1917,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
+@@ -1507,6 +1923,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
                      .window_id = armed.window_id,
                      .stamp_rev = armed.stamp_rev,
                      .d3d_fence = d3d_fence,
@@ -586,7 +592,7 @@ index 1bb79dd..cec426b 100644
                  };
                  ok = true;
                  break;
-@@ -1578,6 +1989,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
+@@ -1578,6 +1995,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
          ReleaseSRWLockExclusive(&g->receipt_lock);
          return 0uLL;
      }
@@ -601,7 +607,7 @@ index 1bb79dd..cec426b 100644
      uint64_t serial = ++g->receipt_next_serial;
      if (serial == 0uLL) serial = ++g->receipt_next_serial;
      g->armed_receipt = (UiWinArmedReceipt){
-@@ -1621,10 +2040,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1621,10 +2046,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .flags = 0u,
              });
              e->used = false;
@@ -624,7 +630,7 @@ index 1bb79dd..cec426b 100644
              win_receipt_push_locked(g, (UiWinReceipt){
                  .host_handle = e->host_handle,
                  .device_gen = e->device_gen,
-@@ -1632,9 +2059,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1632,9 +2065,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .window_id = e->window_id,
                  .stamp_rev = e->stamp_rev,
                  .submit_serial = e->submit_serial,
@@ -637,7 +643,7 @@ index 1bb79dd..cec426b 100644
              });
              e->used = false;
          }
-@@ -1741,7 +2168,7 @@ uint64_t ui_gpu_render(
+@@ -1741,7 +2174,7 @@ uint64_t ui_gpu_render(
      float sidebar_w_pt,
      uint64_t flags
  ) {
@@ -646,7 +652,7 @@ index 1bb79dd..cec426b 100644
      AcquireSRWLockExclusive(&g->receipt_lock);
      UiWinArmedReceipt armed = g->armed_receipt;
      g->armed_receipt.active = false;
-@@ -1749,11 +2176,19 @@ uint64_t ui_gpu_render(
+@@ -1749,11 +2182,19 @@ uint64_t ui_gpu_render(
      uint32_t ic_prefix = g->icon_run_prefix;
      g->icon_run_prefix = 0u;
      if (ic_prefix > run_count) ic_prefix = run_count;
@@ -667,7 +673,7 @@ index 1bb79dd..cec426b 100644
      if (use_offscreen && armed.active) {
          finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_UNKNOWN, UI_WIN_RECEIPT_FLAG_NON_ATOMIC);
      }
-@@ -1902,7 +2337,12 @@ uint64_t ui_gpu_render(
+@@ -1902,7 +2343,12 @@ uint64_t ui_gpu_render(
      uint64_t t0 = now_us();
      uint32_t ri = g->ring_ix;
      g->ring_ix = (g->ring_ix + 1u) % RING_COUNT;
@@ -681,7 +687,7 @@ index 1bb79dd..cec426b 100644
  
      // Copy frame data directly into the persistently mapped UPLOAD ring slot.
      uint8_t *slot_cpu = g->ring_ptr + (size_t)ri * (size_t)g->ring_slot_bytes;
-@@ -1961,7 +2401,7 @@ uint64_t ui_gpu_render(
+@@ -1961,7 +2407,7 @@ uint64_t ui_gpu_render(
          rt_res = g->target_tex;
          rtv = rtv_cpu(g, RTV_SLOT_HEADLESS);
          barrier_transition(g->cmd, rt_res, g->target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -690,7 +696,7 @@ index 1bb79dd..cec426b 100644
      } else {
          if (!g->swapchain) {
              (void)ID3D12GraphicsCommandList_Close(g->cmd);
-@@ -1983,7 +2423,14 @@ uint64_t ui_gpu_render(
+@@ -1983,7 +2429,14 @@ uint64_t ui_gpu_render(
      uint32_t dy0 = 0u, dy1 = 0u;
      bool atlas_dirty = ui_text_take_dirty(g->text, &dy0, &dy1);
      if (atlas_dirty && dy1 > dy0) {
@@ -706,7 +712,7 @@ index 1bb79dd..cec426b 100644
          uint32_t rows = dy1 - dy0;
          memcpy(g->atlas_upload_ptr + (size_t)dy0 * UI_ATLAS_DIM, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)rows * UI_ATLAS_DIM);
          barrier_transition(g->cmd, g->atlas_tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-@@ -2061,24 +2508,47 @@ uint64_t ui_gpu_render(
+@@ -2061,24 +2514,47 @@ uint64_t ui_gpu_render(
          return 0uLL;
      }
      ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
@@ -764,7 +770,7 @@ index 1bb79dd..cec426b 100644
      if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET || FAILED(shr)) {
          if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET) {
              g->device_lost = true;
-@@ -2090,7 +2560,7 @@ uint64_t ui_gpu_render(
+@@ -2090,7 +2566,7 @@ uint64_t ui_gpu_render(
      g->ring_fence[ri] = sig;
      if (atlas_dirty) g->atlas_fence = sig;
      if (armed.active && !use_offscreen && g->swapchain) {
@@ -773,7 +779,7 @@ index 1bb79dd..cec426b 100644
              finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
          } else {
              armed.active = false;
-@@ -2099,7 +2569,11 @@ uint64_t ui_gpu_render(
+@@ -2099,7 +2575,11 @@ uint64_t ui_gpu_render(
  
  
      uint64_t t1 = now_us();
@@ -786,7 +792,7 @@ index 1bb79dd..cec426b 100644
      if (g->recover_backoff_us != 0uLL) {
          g->healthy_presents++;
          if (g->healthy_presents >= RECOVER_HEALTHY_PRESENTS) {
-@@ -2115,11 +2589,12 @@ uint64_t ui_gpu_render(
+@@ -2115,11 +2595,12 @@ uint64_t ui_gpu_render(
  // Faces, Uploaded Images & External Textures
  // -----------------------------------------------------------------------------
  bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
@@ -801,7 +807,7 @@ index 1bb79dd..cec426b 100644
      uint64_t need = (uint64_t)w * (uint64_t)h * 4uLL;
      if (len < need) return 0u;
      uint32_t slot = 0u;
-@@ -2134,28 +2609,72 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+@@ -2134,28 +2615,72 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
          return 0u;
      }
  
@@ -877,7 +883,7 @@ index 1bb79dd..cec426b 100644
          return false;
      }
      uint32_t rb = row_bytes >= w * 4u ? row_bytes : w * 4u;
-@@ -2171,8 +2690,10 @@ bool ui_gpu_upload_external_pixels(
+@@ -2171,8 +2696,10 @@ bool ui_gpu_upload_external_pixels(
  }
  
  bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
@@ -890,7 +896,7 @@ index 1bb79dd..cec426b 100644
      COM_RELEASE(g->externals[slot - 1u].tex);
      memset(&g->externals[slot - 1u], 0, sizeof(g->externals[slot - 1u]));
      return true;
-@@ -2182,7 +2703,7 @@ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
+@@ -2182,7 +2709,7 @@ bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
  // Odd-width BGRA Readback (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT = 256) & PNG
  // -----------------------------------------------------------------------------
  uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
@@ -899,7 +905,7 @@ index 1bb79dd..cec426b 100644
      if (dst == NULL || dst_cap == 0uLL) {
          return ((uint64_t)g->px_w << 32) | (uint64_t)g->px_h;
      }
-@@ -2197,6 +2718,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2197,6 +2724,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
      uint64_t stage_total = (uint64_t)aligned_bpr * (uint64_t)g->px_h;
      if (stage_total > (uint64_t)SIZE_MAX) return 0uLL;
  
@@ -907,7 +913,7 @@ index 1bb79dd..cec426b 100644
      if (!g->readback_buf || g->readback_cap < stage_total) {
          COM_RELEASE(g->readback_buf);
          g->readback_cap = 0uLL;
-@@ -2205,13 +2727,13 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2205,13 +2733,13 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
          g->readback_cap = stage_total;
      }
  
@@ -923,7 +929,7 @@ index 1bb79dd..cec426b 100644
  
      D3D12_TEXTURE_COPY_LOCATION src_loc = {
          .pResource = g->target_tex,
-@@ -2234,12 +2756,17 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2234,12 +2762,17 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
      };
      ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dst_loc, 0u, 0u, 0u, &src_loc, NULL);
      barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -943,7 +949,7 @@ index 1bb79dd..cec426b 100644
  
      const uint8_t *mapped = NULL;
      D3D12_RANGE read_r = { 0u, (SIZE_T)stage_total };
-@@ -2491,7 +3018,9 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+@@ -2491,7 +3024,9 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
      return ok;
  }
  
@@ -1011,10 +1017,10 @@ index 0000000..48e8906
 +#endif
 diff --git a/pkg/ui/win/retirement_owner.h b/pkg/ui/win/retirement_owner.h
 new file mode 100644
-index 0000000..bcc4311
+index 0000000..2632901
 --- /dev/null
 +++ b/pkg/ui/win/retirement_owner.h
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,199 @@
 +#ifndef BLOOD_UI_WIN_RETIREMENT_OWNER_H
 +#define BLOOD_UI_WIN_RETIREMENT_OWNER_H
 +#include <stdbool.h>
@@ -1147,6 +1153,7 @@ index 0000000..bcc4311
 +    UiWinRetireKey key;
 +    UiWinRetirement *tracker;
 +    uintptr_t owner_address; /* identity only; never dereferenced after destruction */
++    uintptr_t tracker_address; /* exact original identity through RELEASING */
 +    void *payload;
 +} UiWinCloseSlot;
 +static inline UiWinCloseSlot *ui_win_close_reserve(UiWinCloseSlot *slots, size_t count,
@@ -1161,7 +1168,7 @@ index 0000000..bcc4311
 +        if (ui_win_retire_key_eq(slot->key,key) || slot->tracker==tracker || slot->owner_address==(uintptr_t)owner) return NULL;
 +    }
 +    if (!free_slot) return NULL;
-+    *free_slot=(UiWinCloseSlot){.self=free_slot,.phase=UI_WIN_CLOSE_RESERVED,.key=key,.tracker=tracker,.owner_address=(uintptr_t)owner};
++    *free_slot=(UiWinCloseSlot){.self=free_slot,.phase=UI_WIN_CLOSE_RESERVED,.key=key,.tracker=tracker,.owner_address=(uintptr_t)owner,.tracker_address=(uintptr_t)tracker};
 +    tracker->close_reserved=true;
 +    return free_slot;
 +}
@@ -1191,11 +1198,19 @@ index 0000000..bcc4311
 +        UiWinRetirement *tracker, void *owner) {
 +    if (!slot || slot->self!=slot || slot->phase!=UI_WIN_CLOSE_RELEASING ||
 +        !ui_win_retire_key_eq(slot->key,key) || slot->tracker || slot->payload ||
-+        slot->owner_address!=(uintptr_t)owner || !owner ||
++        slot->owner_address!=(uintptr_t)owner || !owner || slot->tracker_address!=(uintptr_t)tracker ||
 +        !ui_win_retire_matches(tracker,key) || !tracker->closing) return false;
 +    UiWinRetireStatus status=ui_win_retire_status(tracker);
 +    if (status!=UI_WIN_RETIRE_RETIRED && status!=UI_WIN_RETIRE_REMOVED) return false;
 +    slot->tracker=tracker;slot->payload=owner;slot->phase=UI_WIN_CLOSE_OWNED;
++    return true;
++}
++/* Only for a previously admitted exact close key. RELEASING remains
++ * present throughout the whole destructor, even though payload is detached. */
++static inline bool ui_win_close_key_absent(const UiWinCloseSlot *slots,size_t count,UiWinRetireKey key) {
++    if (!slots || !count || !key.device || !key.owner) return false;
++    for (size_t i=0;i<count;i++)
++        if (slots[i].phase!=UI_WIN_CLOSE_FREE && ui_win_retire_key_eq(slots[i].key,key)) return false;
 +    return true;
 +}
 +/* Acknowledge only AFTER the exact released owner destructor returned. */
@@ -1234,10 +1249,10 @@ index 0000000..7df7b80
 +#endif
 diff --git a/pkg/ui/win/retirement_shell.h b/pkg/ui/win/retirement_shell.h
 new file mode 100644
-index 0000000..6a24a14
+index 0000000..214ac62
 --- /dev/null
 +++ b/pkg/ui/win/retirement_shell.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +#ifndef BLOOD_UI_WIN_RETIREMENT_SHELL_H
 +#define BLOOD_UI_WIN_RETIREMENT_SHELL_H
 +#include "ui_win.h"
@@ -1274,6 +1289,7 @@ index 0000000..6a24a14
 + * 8=actual marked HWND, 16=actual DComp refs, 32=actual WARP. */
 +uint32_t ui_win_test_retirement_shell_close_snapshot(void);
 +uint32_t ui_gpu_test_shell_custody_snapshot(UiWinRetireKey key);
++bool ui_gpu_test_shell_close_finished(UiWinRetireKey key);
 +#ifdef UI_WIN_RETIREMENT_FAULT_TEST
 +bool ui_gpu_test_release_shell_hold(UiWinRetireKey key);
 +UiWinShellCloseStatus ui_win_test_retirement_shell_release_hold(void);
