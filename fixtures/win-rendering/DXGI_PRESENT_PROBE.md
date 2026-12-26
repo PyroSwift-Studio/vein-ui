@@ -72,3 +72,29 @@ Microsoft references:
 - [GetFrameStatistics](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-getframestatistics)
 - [DXGI_FRAME_STATISTICS (scheduler/QPC timing)](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics)
 - [DComp commit completion is not a display witness](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-waitforcommitcompletion)
+
+## Actual-chain comparison
+
+The default no-argument experiment is unchanged (two buffers, sequential, plain,
+opaque). For one bounded four-case matrix use the following flags, always with
+three buffers, premultiplied alpha and the same attached DComp visual:
+
+- `discard plain`
+- `discard waitable`
+- `sequential plain`
+- `sequential waitable`
+
+The optional third argument `flush` adds one diagnostic DwmFlush after each
+completed GPU fence, before statistics observation. Use it for one additional
+discard/waitable case or where the zero-statistics path is observed. It does not
+prove a displayed frame. Link `dwmapi.lib` in addition to the original SDK libs.
+
+Each matrix case logs requested creation status, resolved GetDesc1 settings,
+waitable handle validity and successful visual SetContent/SetRoot/Commit plus
+WaitForCommitCompletion to stderr. Creation failure or mismatched resolved
+configuration is Unsupported, with no hidden fallback. Frame records remain the
+same strict verifier format on stdout; run the existing verifier separately for
+each successful complete transcript. The external owned watchdog must bound
+each case (15 seconds) even if a DXGI or DComp call blocks.
+
+The chain-only probe cannot qualify actual production host UI or physical scanout.
