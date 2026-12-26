@@ -24,13 +24,14 @@ if($StageOnly){Write-Host "CPU_SHELL_STAGE_OK";return}
 $vc="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 New-Item -ItemType Directory -Path "$Ws\fixtures" | Out-Null
 Copy-Item -Recurse -LiteralPath "$Repo\fixtures\win-cpu-shell" -Destination "$Ws\fixtures\win-cpu-shell"
+$rt=Join-Path ((& "C:\Program Files\LLVM\bin\clang.exe" --print-resource-dir).Trim()) "lib\windows\clang_rt.builtins-x86_64.lib"; if(!(Test-Path -LiteralPath $rt)){throw "installed compiler-rt builtins unavailable"};
 $Exe=Join-Path $Out "cpu-shell.exe";$Cmd=Join-Path $Out "build.cmd"
 @"
 @echo off
 call "$vc" >nul 2>&1
 set "PATH=C:\Program Files\LLVM\bin;%PATH%"
 cd /d "$Ws"
-clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc fixtures/win-cpu-shell/native_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 -o "$Exe"
+clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc fixtures/win-cpu-shell/native_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$Exe"
 "@ | Set-Content -LiteralPath $Cmd -Encoding ascii
 cmd.exe /c $Cmd 2>&1 | Tee-Object -FilePath (Join-Path $Out "build.txt")
 if($LASTEXITCODE){throw "strict compile"}
