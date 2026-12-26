@@ -1,6 +1,6 @@
 # Network-free Windows D3D12 host, pointer/scroll parity, and resource recovery gate (#3, #12 Win, #17 Win)
 param(
-    [string]$Pin = "C:\Users\tiany\vein-pin",
+    [string]$Pin = (Join-Path $env:USERPROFILE "vein-pin"),
     [string]$Work = ""
 )
 
@@ -34,7 +34,7 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } elseif (Test-Path "C:\Users\tiany\vein-work-e1") { "C:\Users\tiany\vein-work-e1\build" } else { Join-Path $Repo "build" }
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path $Repo "build" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $Out = Join-Path $WorkRoot "win-host-$Stamp"

@@ -1,7 +1,7 @@
 ﻿# Network-free Windows Resource & Latency Gate (#20 Win Lane — Win32/DComp/D3D12)
 param(
-    [string]$Pin = "C:\Users\tiany\vein-pin",
-    [string]$Work = "C:\Users\tiany\vein-work-e2",
+    [string]$Pin = (Join-Path $env:USERPROFILE "vein-pin"),
+    [string]$Work = "",
     [int]$SoakSeconds = 15,
     [int]$IdleSeconds = 4,
     [int]$LiveSeconds = 3,
@@ -38,7 +38,7 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = Join-Path $Work "build"
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path $Repo "build" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $Out = Join-Path $WorkRoot "win-gate-$Stamp"

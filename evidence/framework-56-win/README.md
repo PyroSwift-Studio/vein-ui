@@ -28,9 +28,9 @@
 ## 3. Reproducibility & Pinned Provenance
 
 - **Toolchain Pin**: Blood `v0.0.22` (`0d07ddcf89721ce27cff19f8a346029fc0f28937`, `pkg/ui` tree `7111e3714d6d4dee768ee731dde412490493e1c9`), `clang.exe` + VS 2022 `vcvars64.bat`, `NVDA` (`C:\Program Files\NVDA\nvda.exe`).
-- **Staged Patches (8)**: `flow`, `anchors`, `planned-grid`, `composite`, `environment`, `wheel-residual`, `win-host`, `win-uia-ime` (staged strictly into disposable `C:\Users\tiany\vein-work-e4\build\`).
+- **Staged Patches (8)**: `flow`, `anchors`, `planned-grid`, `composite`, `environment`, `wheel-residual`, `win-host`, `win-uia-ime` (staged strictly into disposable `<work>\build\`).
 - **Command**:
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\framework-exam-win.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e4
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\framework-exam-win.ps1 -Pin <pin> -Work <work>
   ```
 - **Guard**: `fixtures/framework-exam/dashboard.blood`, `fixtures/framework-exam/exam_tests.blood`, `engine/*.blood`, `host_win/*.blood`, and Mac/Linux exam files remain untouched. Cross-OS Linux (`#15`) and unrun 2-hour continuous wall-clock soak (`#20`) remain tracked separately.

@@ -13,7 +13,7 @@ Milestone **F2** wires Vein's portable UI engine (`vein_ui_engine`) to Linux nat
   - Note: F1's standalone `scripts/linux-host.sh` stages only up to `stage-linux-host.sh` (predating F2's `ui.LinuxHost` additions used by `host_linux/{ime_clipboard,a11y_bridge}.blood`); F1's `fixtures/linux-host/{host_tests.blood,linux_probe.py}` pass `5/5` + all 3 backend probes when `stage-linux-ime-atspi.sh` is chained after `stage-linux-host.sh`.
 - **WSLg Hang Avoidance & Isolated Compositors**: Never connects to WSLg `wayland-0` or `:0` while Windows Session 1 is `Disc`. All live probes run inside isolated `dbus-run-session` + private `HOME`/`XDG_*` runtime directories under headless `weston 13.0.0` (`--backend=headless-backend.so`) and `Xvfb`, with bounded timeouts and strict `trap` child cleanup.
 - **Hardware GPU vs `llvmpipe` Honesty (`#20` Linux)**:
-  - **Software Vulkan (`NON_HW_LLVMPYPE_PARTIAL`)**: Verified on `formd-wsl` (`Ubuntu 24.04` WSL2) against Mesa `25.2.8` `llvmpipe` (`WGPUAdapterType_CPU = 3`, `vendorID = 0x10005`). Default run executes 100 full window open/close cycles + 2s idle-CPU check + 15s soak (`--soak-seconds 7200` flag supported for full 2h wall-clock soak -> `PENDING_2H_SOAK`).
+  - **Software Vulkan (`NON_HW_LLVMPYPE_PARTIAL`)**: Verified on `Ubuntu 24.04` WSL2 against Mesa `25.2.8` `llvmpipe` (`WGPUAdapterType_CPU = 3`, `vendorID = 0x10005`). Default run executes 100 full window open/close cycles + 2s idle-CPU check + 15s soak (`--soak-seconds 7200` flag supported for full 2h wall-clock soak -> `PENDING_2H_SOAK`).
   - **Bare-metal Physical Linux Vulkan GPU**: `BLOCKED` (no physical Linux Vulkan GPU attached in this WSL2 host).
 
 ---
@@ -39,7 +39,7 @@ Milestone **F2** wires Vein's portable UI engine (`vein_ui_engine`) to Linux nat
 
 ---
 
-## 3. Verified Execution Evidence (`formd-wsl`, Ubuntu 24.04)
+## 3. Verified Execution Evidence (Ubuntu 24.04 WSL2)
 
 Pinned toolchain & patch SHA-256:
 - `patches/blood-v0.0.22-linux-ime-atspi.patch`: `4a86ee0e0a87c85c20b9694078e7753196629e97bfdff7c54137e96da04c140a`

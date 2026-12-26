@@ -1,7 +1,7 @@
 # Network-free Windows rendering capability gate (#40 Win, #41 Win WARP parity, #43 Win D3D12 assets)
 param(
-    [string]$Pin = "C:\Users\tiany\vein-pin",
-    [string]$Work = "C:\Users\tiany\vein-work-e3"
+    [string]$Pin = (Join-Path $env:USERPROFILE "vein-pin"),
+    [string]$Work = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,7 +35,7 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = Join-Path $Work "build"
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path $Repo "build" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $Out = Join-Path $WorkRoot "win-rendering-$Stamp"

@@ -89,8 +89,8 @@ cp -R engine host_mac "$out/ws/"
 ```
 
 ### C. Windows `x64` & Linux `x64` Staging
-- **Windows (`formd-win`)**: Each `scripts\win-*.ps1` verifies `HEAD == 0d07ddcf...`, `pkg/ui == 7111e371...`, extracts `pkg/ui pkg/abi pkg/verify` via `git archive` into a disposable `$Work\build\win-*-<timestamp>\ws`, applies `flow`, `anchors`, `planned-grid`, `composite`, `environment`, `wheel-residual`, `win-host`, `win-uia-ime` with `.before.sha256`/`.after.sha256` verification, and copies `engine` + `host_win`.
-- **Linux (`formd-wsl`)**: Each `scripts/linux-*.sh` verifies `blood-0.0.22-linux-x86_64.tar.gz` (`f2189452...`), `tc/blood`, `sysroot.k2`, `HEAD`, and `pkg/ui`, extracts into `build/linux-*.XXXXXX/ws`, applies the 6 portable base patches + `stage-linux-host.sh` + `stage-linux-ime-atspi.sh`, and copies `engine` + `host_linux`.
+- **Windows (`x64`)**: Each `scripts\win-*.ps1` verifies `HEAD == 0d07ddcf...`, `pkg/ui == 7111e371...`, extracts `pkg/ui pkg/abi pkg/verify` via `git archive` into a disposable `$Work\build\win-*-<timestamp>\ws`, applies `flow`, `anchors`, `planned-grid`, `composite`, `environment`, `wheel-residual`, `win-host`, `win-uia-ime` with `.before.sha256`/`.after.sha256` verification, and copies `engine` + `host_win`.
+- **Linux (`x64` WSL2)**: Each `scripts/linux-*.sh` verifies `blood-0.0.22-linux-x86_64.tar.gz` (`f2189452...`), `tc/blood`, `sysroot.k2`, `HEAD`, and `pkg/ui`, extracts into `build/linux-*.XXXXXX/ws`, applies the 6 portable base patches + `stage-linux-host.sh` + `stage-linux-ime-atspi.sh`, and copies `engine` + `host_linux`.
 
 External consumers must set `BLOOD_NO_VERDICT_CACHE=1` during qualification builds so cached verdicts never mask compiler or patch changes.
 
@@ -124,18 +124,18 @@ bash scripts/desktop-gate.sh "<PIN>"
 bash scripts/desktop-gate.sh "<PIN>" --soak-seconds 7200
 ```
 
-### B. Windows `x64` D3D12 Gates (`formd-win`, interactive Session 1 for GUI/NVDA)
+### B. Windows `x64` D3D12 Gates (Windows 11 `x64`, interactive Session 1 for GUI/NVDA)
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-host.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-ime-uia.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e2
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-gate.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e2
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-host.ps1 -Pin <pin> -Work <work>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-ime-uia.ps1 -Pin <pin> -Work <work>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-gate.ps1 -Pin <pin> -Work <work>
 # Full 2-hour Windows wall-clock soak:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-gate.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e2 -SoakSeconds 7200
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-rendering.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e3
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\framework-exam-win.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e4
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-gate.ps1 -Pin <pin> -Work <work> -SoakSeconds 7200
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-rendering.ps1 -Pin <pin> -Work <work>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\framework-exam-win.ps1 -Pin <pin> -Work <work>
 ```
 
-### C. Linux `x64` (`formd-wsl`, isolated `weston` / `Xvfb` + `llvmpipe`)
+### C. Linux `x64` (Ubuntu 24.04 WSL2, isolated `weston` / `Xvfb` + `llvmpipe`)
 ```bash
 BLOOD_CC=/usr/local/bin/clang-23 BLOOD_TEST_TIMEOUT_MS=240000 bash scripts/linux-host.sh ~/vein-pin
 BLOOD_CC=/usr/local/bin/clang-23 BLOOD_TEST_TIMEOUT_MS=240000 bash scripts/linux-ime-atspi.sh ~/vein-pin
@@ -157,7 +157,7 @@ rm -rf build/
 
 ### A. Rollback Staged Toolchain / Patch Workspace
 Because `Blood-v0.0.22/source` is never modified in place, staged patch rollback is immediate and deterministic:
-1. Discard the disposable staged workspace and caches (`build/` on Mac/Linux, `C:\Users\tiany\vein-work-e*\build` on Windows):
+1. Discard the disposable staged workspace and caches (`build/` on Mac/Linux, `<work>\build` on Windows):
    ```bash
    rm -rf build/
    ```

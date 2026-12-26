@@ -9,7 +9,7 @@ Milestone **F1** wires Vein's portable UI engine (`vein_ui_engine`) to Blood's n
 - **Portable Engine Unchanged**: `engine/*.blood` remains 100% platform-neutral (`ui.Window`, `ui.WindowHost`, `ui.LinuxHost`, `vein_host_linux`, Wayland/X11/Vulkan symbols are completely absent from `engine/`).
 - **Additive Patch (`patches/blood-v0.0.22-linux-host.patch`)**: Applied on top of the 5 portable base patches (`flow`, `anchors`, `planned-grid`, `composite`, `environment`) and `wheel-residual` via `scripts/stage-linux-host.sh` into a disposable staged build directory without mutating `~/vein-pin/source` or mixing Mac/Windows patches.
 - **Explicit Software Vulkan vs Physical GPU Boundary**:
-  - **Software Vulkan (`LinuxVulkanClassification.SoftwareLavapipe`) — QUALIFIED**: Verified on `formd-wsl` (`Ubuntu 24.04` WSL2) against Mesa `25.2.8` `llvmpipe` (`WGPUAdapterType_CPU = 3`, Vulkan `PHYSICAL_DEVICE_TYPE_CPU`, `vendorID = 0x10005`) across all three Linux surface lanes:
+  - **Software Vulkan (`LinuxVulkanClassification.SoftwareLavapipe`) — QUALIFIED**: Verified on `Ubuntu 24.04` WSL2 against Mesa `25.2.8` `llvmpipe` (`WGPUAdapterType_CPU = 3`, Vulkan `PHYSICAL_DEVICE_TYPE_CPU`, `vendorID = 0x10005`) across all three Linux surface lanes:
     1. **Headless offscreen** (`SurfaceMode.Headless {}`, unset `WAYLAND_DISPLAY`/`DISPLAY`, isolated `XDG_RUNTIME_DIR`).
     2. **Isolated Wayland** (`weston --backend=headless-backend.so` `13.0.0`, isolated `WAYLAND_DISPLAY`, unset `DISPLAY`).
     3. **Isolated X11** (`Xvfb`, unset `WAYLAND_DISPLAY`, isolated `DISPLAY=127.0.0.1:<N>` TCP fallback when `/tmp/.X11-unix` is a WSLg mount without `1777`).
@@ -50,7 +50,7 @@ Milestone **F1** wires Vein's portable UI engine (`vein_ui_engine`) to Blood's n
 
 ## 3. Verification (`scripts/linux-host.sh`)
 
-Run on `formd-wsl` (`Ubuntu 24.04` WSL2, `clang-23` / `Ubuntu clang 20.1.2`, `Blood v0.0.22` `#22a8a91f`, `wgpu-native v29.0.1.1`, `weston 13.0.0`, `Mesa 25.2.8 llvmpipe`) via:
+Run on `Ubuntu 24.04` WSL2 (`clang-23` / `Ubuntu clang 20.1.2`, `Blood v0.0.22` `#22a8a91f`, `wgpu-native v29.0.1.1`, `weston 13.0.0`, `Mesa 25.2.8 llvmpipe`) via:
 
 ```bash
 BLOOD_CC=/usr/local/bin/clang-23 bash scripts/linux-host.sh ~/vein-pin

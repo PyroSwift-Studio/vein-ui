@@ -1,7 +1,7 @@
 # Network-free Windows native D3D12 + DirectWrite + IMM32 + COM UIA + NVDA qualification gate for #56.
 param(
-    [string]$Pin = "C:\Users\tiany\vein-pin",
-    [string]$Work = "C:\Users\tiany\vein-work-e4"
+    [string]$Pin = (Join-Path $env:USERPROFILE "vein-pin"),
+    [string]$Work = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +36,7 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = Join-Path $Work "build"
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path $Repo "build" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $Out = Join-Path $WorkRoot "framework-exam-win-$Stamp"

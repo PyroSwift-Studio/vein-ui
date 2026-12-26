@@ -9,19 +9,19 @@ fail() {
   exit 1
 }
 
-echo "[1/6] Checking engine/*.blood portability (zero host references)..."
+echo "[1/7] Checking engine/*.blood portability (zero host references)..."
 if grep -rnE 'ui\.Window|ui\.WindowHost|MacReceiptHost|vein_host_mac|blood_mac_|host_win|host_linux' engine/*.blood; then
   fail "Host-specific reference found in engine/*.blood"
 fi
 echo "OK: engine/*.blood has zero host references"
 
-echo "[2/6] Checking native_composite_supported() contract..."
+echo "[2/7] Checking native_composite_supported() contract..."
 if ! grep -qE '^pub fn native_composite_supported\(\) -> bool \{ false \}$' engine/identity.blood; then
   fail "engine/identity.blood must keep native_composite_supported() returning false"
 fi
 echo "OK: native_composite_supported() == false"
 
-echo "[3/6] Verifying evidence/rc-21-matrix/manifest.sha256..."
+echo "[3/7] Verifying evidence/rc-21-matrix/manifest.sha256..."
 if [[ -f evidence/rc-21-matrix/manifest.sha256 ]]; then
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c evidence/rc-21-matrix/manifest.sha256 >/dev/null
@@ -33,7 +33,7 @@ else
   fail "evidence/rc-21-matrix/manifest.sha256 missing"
 fi
 
-echo "[4/6] Checking evidence/**/*.sha256 hygiene (no AppleDouble ._* entries, LF line endings)..."
+echo "[4/7] Checking evidence/**/*.sha256 hygiene (no AppleDouble ._* entries, LF line endings)..."
 if grep -rnE '( |\/)\._' evidence/ --include='*.sha256'; then
   fail "AppleDouble (._*) entry found in evidence/**/*.sha256"
 fi
@@ -50,16 +50,27 @@ if crlf:
 print("OK: all evidence/**/*.sha256 manifests use LF and contain zero ._* entries")
 PY
 
-echo "[5/6] Checking shell script syntax (bash -n)..."
+echo "[5/7] Checking for hardcoded personal user-home paths..."
+if git grep -nI -E '(/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[/\\]Users[/\\][A-Za-z0-9._-]+[/\\]|/home/[A-Za-z0-9._-]+/)' -- . ':!scripts/check-invariants.sh'; then
+  fail "Hardcoded local user-home path found in tracked files"
+fi
+echo "OK: zero hardcoded local user-home paths"
+
+echo "[6/7] Checking shell script syntax (bash -n)..."
 for script in scripts/*.sh; do
   bash -n "$script"
 done
 echo "OK: all scripts/*.sh passed bash -n"
 
-echo "[6/6] Checking Python helper syntax..."
+echo "[7/7] Checking Python helper syntax (ast.parse)..."
 if command -v python3 >/dev/null 2>&1; then
-  PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile scripts/*.py
-  echo "OK: all scripts/*.py compiled cleanly"
+  python3 - <<'PY'
+import ast, glob
+for path in sorted(glob.glob("scripts/*.py")):
+    with open(path, "r", encoding="utf-8") as f:
+        ast.parse(f.read(), filename=path)
+print("OK: all scripts/*.py parsed cleanly")
+PY
 fi
 
 echo "ALL_INVARIANTS_OK"

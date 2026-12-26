@@ -14,13 +14,13 @@ Linux Milestone F3 qualifies FreeType/HarfBuzz grayscale text quality (`#40`), M
 
 Mesa `llvmpipe` (`adapterType = 3` / `PHYSICAL_DEVICE_TYPE_CPU`, `vendorID = 0x10005`, `65541`) is explicitly classified as `VulkanLavapipe` (`SoftwareLavapipe`) through `engine/render_mode.blood` (`active_renderer`), never as `VulkanHardware`.
 
-## Pinned Host Environment & Checksums (`formd-wsl`, Ubuntu 24.04)
+## Pinned Host Environment & Checksums (Ubuntu 24.04 WSL2)
 
-- Evidence run: `/home/tian/vein-work-f3/repo/build/linux-rendering.x8Xf6R`
+- Evidence run: `<work>/repo/build/linux-rendering.x8Xf6R`
 - Pinned Blood Linux release archive: `blood-0.0.22-linux-x86_64.tar.gz` (`f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b`)
   - `source = 0d07ddcf89721ce27cff19f8a346029fc0f28937`
   - `ui_tree = 7111e3714d6d4dee768ee731dde412490493e1c9`
-- Compiler & stdlib: `/home/tian/vein-pin/tc/blood` (`00ef5d447d5caaf6ee633e00cf645aeb4904c7fd9f0e381145721d99067bfc88`, `blood 0.0.22 (#22a8a91f, store vintage #97d9c993)`), `sysroot.k2` (`60311d420d7c5e1d833e429e320a613d3bebb85a00a87cb1d710b74d419211af`)
+- Compiler & stdlib: `<pin>/tc/blood` (`00ef5d447d5caaf6ee633e00cf645aeb4904c7fd9f0e381145721d99067bfc88`, `blood 0.0.22 (#22a8a91f, store vintage #97d9c993)`), `sysroot.k2` (`60311d420d7c5e1d833e429e320a613d3bebb85a00a87cb1d710b74d419211af`)
 - C compiler & native runtime: `Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)` (`/usr/local/bin/clang-23`), `wgpu-native v29.0.1.1`, `weston 13.0.0`, Mesa `25.2.8` `llvmpipe (LLVM 20.1.2, 256 bits)`
 - System fonts:
   - `DejaVuSans.ttf`: `ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280`
