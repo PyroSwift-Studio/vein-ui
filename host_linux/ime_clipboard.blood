@@ -197,6 +197,7 @@ priv fn LinuxSession.step_and_present_freetype_with(
     if s.device_lost { return false }
     let ft = LinuxFreeTypeTextSystem.capture(s.window, s.tree)
     let kind = s.tree.step_frame(mut s.window, ft)
+    if s.strict_receipts { clear_staged_window_a11y(mut s.window) }
     if kind is .Idle && !s.window.has_pending_submit() { return false }
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }

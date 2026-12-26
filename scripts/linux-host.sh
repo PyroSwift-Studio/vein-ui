@@ -99,7 +99,7 @@ python3 "$repo/fixtures/linux-host/linux_probe.py" "$out/ws" "$out/linux_host_na
     cd "$repo"
     sha256_list \
         engine/package.blood engine/identity.blood engine/presented.blood engine/geometry.blood engine/input.blood engine/resources.blood \
-        host_linux/package.blood host_linux/session.blood host_linux/input_bridge.blood host_linux/resource_bridge.blood host_linux/strict_receipt.blood host_linux/ime_clipboard.blood \
+        host_linux/package.blood host_linux/session.blood host_linux/input_bridge.blood host_linux/resource_bridge.blood host_linux/strict_receipt.blood host_linux/ime_clipboard.blood host_linux/a11y_bridge.blood \
         fixtures/linux-host/package.blood fixtures/linux-host/host_tests.blood fixtures/linux-host/native_main.blood.txt fixtures/linux-host/linux_probe.py \
         patches/blood-v0.0.22-linux-host.patch
 ) | tee "$out/sources.sha256"

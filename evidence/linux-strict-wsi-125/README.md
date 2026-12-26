@@ -56,3 +56,21 @@ FreeType offscreen also never promotes. The legacy FreeType window retains
 unqualified compatibility behavior. The Wayland receipt above is from the
 previous source commit before this shared-helper refactor; no native Wayland
 or X11 rerun in this follow-up. No new native C patch.
+
+
+### Accessibility alternate path correction
+
+All three native host rendering entry points now share the same receipt arm
+helper; grep of `host_linux` has only the strict and legacy service calls in
+that helper. Strict ordinary OutlineText and FreeType discard staged A11y
+state immediately after encoding before the native Window flush, while
+the existing A11y variants always defer projection. Blood's Window flush
+would otherwise automatically send staged accessibility updates.
+
+The scoped native headless test exercises six paths: two ordinary render
+paths and four accessibility variants (OutlineText and FreeType each
+onscreen/offscreen). Each receives Submitted/Unknown, no display or
+semantic snapshot, and no explicit confirmed A11y projection. It confirms
+idle settles and a legacy FreeType accessibility session is unchanged.
+This is headless process evidence, not a real AT-SPI bus or physical
+screen-reader qualification. No compositor rerun in this follow-up.

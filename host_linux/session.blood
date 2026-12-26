@@ -459,6 +459,7 @@ priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool)
     s.sync_identity()
     if s.device_lost { return false }
     let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if s.strict_receipts { clear_staged_window_a11y(mut s.window) }
     if kind is .Idle && !s.window.has_pending_submit() { return false }
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }

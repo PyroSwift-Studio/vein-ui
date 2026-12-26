@@ -546,3 +546,40 @@ test "strict FreeType same arm and resource flight path, legacy and offscreen co
         assert legacy.has_presented() && legacy.stats().submitted == 0u64
     }
 }
+
+test "strict accessibility render variants share arm and never project unconfirmed semantics" {
+    if std.os.target_os() != 0u8 { return }
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let .Some(s) = vein_host_linux.LinuxSession.open_strict(
+            360.0,260.0,"Strict a11y",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move s)
+        let b = vein_host_linux.LinuxA11yBridge.new(s.window_id())
+        for i in 0u64..6u64 {
+            s.commit_nodes(s.revision(),slice2_nodes("Strict a11y $i"))?
+            let ok = if i==0u64 { s.step_and_present() }
+                else if i==1u64 { s.step_and_present_freetype() }
+                else if i==2u64 { s.step_and_present_a11y() }
+                else if i==3u64 { s.step_and_present_a11y_offscreen() }
+                else if i==4u64 { s.step_and_present_freetype_a11y() }
+                else { s.step_and_present_freetype_a11y_offscreen() }
+            assert ok
+            assert s.poll_receipts() is .Submitted { receipt } && receipt.status is .Unknown
+            assert !s.has_presented() && s.last_confirmed_receipt() is .None && s.pending_receipt() is .None
+            assert s.semantic_snapshot() is .Err(_)
+            assert !s.sync_confirmed_a11y(mut b)
+            assert b.sync_count()==0u64 && b.last_snapshot() is .None
+        }
+        for i in 0u64..3u64 { if s.step_and_present_a11y() { assert s.poll_receipts() is .Submitted { .. } } }
+        assert !s.step_and_present_a11y() && s.stats().promoted==0u64
+
+        let .Some(legacy) = vein_host_linux.LinuxSession.open(
+            320.0,220.0,"Legacy a11y",ui.tokens.Theme.Dark,ui.SurfaceMode.Headless {},64u64,
+        ) else { assert false; return }
+        defer vein_host_linux.LinuxSession.close(move legacy)
+        legacy.commit_nodes(0u64,slice2_nodes("Legacy a11y"))?
+        assert legacy.step_and_present_freetype_a11y()
+        assert legacy.poll_receipts() is .Promoted { .. }
+        assert legacy.has_presented() && legacy.stats().submitted == 0u64
+    }
+}
