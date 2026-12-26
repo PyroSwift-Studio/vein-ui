@@ -4,7 +4,7 @@
 
 ## 1. Isolated Linux Lanes vs Blocked Physical Hardware Lane
 
-Executed on `formd-wsl` (`Ubuntu 24.04` WSL2 `6.18.58.1-microsoft-standard-WSL2 x86_64`) against pinned **Blood `v0.0.22`** (`0d07ddcf`) with 7 staged patches (`flow`, `anchors`, `planned-grid`, `composite`, `environment` + `wheel-residual`, `linux-host`, `linux-ime-atspi`), `wgpu-native v29.0.1.1`, Mesa `25.2.8` `llvmpipe` (`LLVM 20.1.2, 256 bits`, `WGPUAdapterType_CPU = 3`, `vendorID = 0x10005 = 65541`), `FreeType`/`HarfBuzz` (`LinuxFreeTypeTextSystem`), `fcitx5 5.1.7`, `IBus 1.5.29-rc2`, `at-spi2-core`, and `orca 46.1`.
+Executed on `Ubuntu 24.04` WSL2 (`6.18.58.1-microsoft-standard-WSL2 x86_64`) against pinned **Blood `v0.0.22`** (`0d07ddcf`) with 7 staged patches (`flow`, `anchors`, `planned-grid`, `composite`, `environment` + `wheel-residual`, `linux-host`, `linux-ime-atspi`), `wgpu-native v29.0.1.1`, Mesa `25.2.8` `llvmpipe` (`LLVM 20.1.2, 256 bits`, `WGPUAdapterType_CPU = 3`, `vendorID = 0x10005 = 65541`), `FreeType`/`HarfBuzz` (`LinuxFreeTypeTextSystem`), `fcitx5 5.1.7`, `IBus 1.5.29-rc2`, `at-spi2-core`, and `orca 46.1`.
 
 To avoid WSLg `wayland-0` / `:0` hangs when Windows Session 1 is `Disc`, all display probes ran inside isolated `dbus-daemon` + headless `weston 13.0.0` (`--backend=headless-backend.so`, `DISPLAY=` unset) and `Xvfb` (`WAYLAND_DISPLAY=` unset) with bounded timeouts and child process cleanup.
 

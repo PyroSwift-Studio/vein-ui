@@ -54,17 +54,17 @@ The pinned upstream Blood `v0.0.22` test `pkg/ui/win_shell_tests.blood` fails in
 
 ## Verified Adapter Metadata (`IDXGIAdapter1::GetDesc1`)
 
-Observed on `formd-win` via `scripts/win-host.ps1`:
+Observed on Windows 11 `x64` via `scripts/win-host.ps1`:
 
 - **Physical Hardware GPU**: `Description = AMD Radeon RX 6900 XT`, `VendorId = 0x1002` (`4098`), `DeviceId = 0x73bf` (`29631`), `Flags = 0`, `is_warp = false`.
 - **WARP Software Adapter (`BLOOD_UI_FORCE_WARP=1`)**: `Description = Microsoft Basic Render Driver`, `VendorId = 0x1414` (`5140`), `DeviceId = 0x008c` (`140`), `Flags = 2` (`DXGI_ADAPTER_FLAG_SOFTWARE`), `is_warp = true`.
 
 ## Verification
 
-Run on Windows (`formd-win`) with `vcvars64.bat`, `clang.exe`, and Blood `v0.0.22` toolchain:
+Run on Windows 11 `x64` with `vcvars64.bat`, `clang.exe`, and Blood `v0.0.22` toolchain:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-host.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-host.ps1 -Pin <pin> -Work <work>
 ```
 
-`win-host.ps1` stages a clean disposable build directory (leaving `C:\Users\tiany\vein-pin\source` unmodified), compiles `smoke_win.exe`, `smoke_shell_win.exe`, `smoke_uia_win.exe`, runs `blood.exe test fixtures/win-host/host_tests.blood` under both HW and WARP, builds `vein_win_host_native.exe`, verifies headless D3D12 execution on both HW and WARP, and (when running from Session 0) dispatches Session 1 interactive Win32/DirectComposition probes (`smoke_shell_win.exe` + `vein_win_host_native.exe` on HW and WARP + PNG screenshot checks) via temporary `schtasks /IT` with guaranteed deletion in `finally`.
+`win-host.ps1` stages a clean disposable build directory (leaving `<pin>\source` unmodified), compiles `smoke_win.exe`, `smoke_shell_win.exe`, `smoke_uia_win.exe`, runs `blood.exe test fixtures/win-host/host_tests.blood` under both HW and WARP, builds `vein_win_host_native.exe`, verifies headless D3D12 execution on both HW and WARP, and (when running from Session 0) dispatches Session 1 interactive Win32/DirectComposition probes (`smoke_shell_win.exe` + `vein_win_host_native.exe` on HW and WARP + PNG screenshot checks) via temporary `schtasks /IT` with guaranteed deletion in `finally`.

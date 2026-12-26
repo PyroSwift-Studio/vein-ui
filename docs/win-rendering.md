@@ -1,16 +1,16 @@
 # Windows Rendering Qualification (`#40`, `#41`, `#43`)
 
-Verification gate for Milestone E3 (`#40` Win text / conditional ClearType policy, `#41` Win `D3D12Hardware` vs `D3D12Warp` parity, and `#43` Win D3D12 asset qualification on physical hardware) against pinned Blood `0d07ddcf89721ce27cff19f8a346029fc0f28937` (`pkg/ui` tree `7111e3714d6d4dee768ee731dde412490493e1c9`) and `formd-win` (`AMD Radeon RX 6900 XT` + `Microsoft Basic Render Driver`).
+Verification gate for Milestone E3 (`#40` Win text / conditional ClearType policy, `#41` Win `D3D12Hardware` vs `D3D12Warp` parity, and `#43` Win D3D12 asset qualification on physical hardware) against pinned Blood `0d07ddcf89721ce27cff19f8a346029fc0f28937` (`pkg/ui` tree `7111e3714d6d4dee768ee731dde412490493e1c9`) on Windows 11 `x64` (`AMD Radeon RX 6900 XT` + `Microsoft Basic Render Driver`).
 
 ## Gate Command
 
-Run on `formd-win` with isolated staging under `-Work`:
+Run on Windows 11 `x64` with isolated staging under `-Work`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-rendering.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e3
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win-rendering.ps1 -Pin <pin> -Work <work>
 ```
 
-Zero modifications are made to `engine/*.blood`, `host_mac/`, `web/`, `host_linux/`, `host_win/*.blood`, `patches/blood-v0.0.22-win-*`, or `C:\Users\tiany\vein-pin\source`.
+Zero modifications are made to `engine/*.blood`, `host_mac/`, `web/`, `host_linux/`, `host_win/*.blood`, `patches/blood-v0.0.22-win-*`, or `<pin>\source`.
 
 ## `#40` Windows Text & Conditional ClearType
 

@@ -6,7 +6,7 @@ Milestone **E2** (`implement/engine-10-14-win-ime-uia`) delivers `#10` (Windows 
 
 ## 1. Strict Isolation & Patched C Runtime (`pkg/ui/win`)
 
-- **Owned patch:** `patches/blood-v0.0.22-win-uia-ime.patch` (guarded by `.before.sha256` and `.after.sha256`) applied via `scripts/stage-win-uia-ime.sh` strictly **after** `scripts/stage-win-host.sh` into a disposable staging workspace (`build/`). `C:\Users\tiany\vein-pin\source` is never mutated in place, and Windows staging never mixes with `stage-mac-*` or `stage-linux-*`.
+- **Owned patch:** `patches/blood-v0.0.22-win-uia-ime.patch` (guarded by `.before.sha256` and `.after.sha256`) applied via `scripts/stage-win-uia-ime.sh` strictly **after** `scripts/stage-win-host.sh` into a disposable staging workspace (`build/`). `<pin>\source` is never mutated in place, and Windows staging never mixes with `stage-mac-*` or `stage-linux-*`.
 - **`pkg/ui/win/ui_win.h`:**
   - Encodes composite control kinds (`UI_WIN_A11Y_COMP_NONE..TEXT_ENTRY`, 0..10 in `UiA11yNode.reserved` bits `0..3`) and tri-state checkbox flags (`UI_WIN_A11Y_CHECK_UNSET..MIXED`, bits `4..5`).
   - Adds `UI_WIN_A11Y_ACT_INCREMENT` (`4u`) and `UI_WIN_A11Y_ACT_DECREMENT` (`5u`).
@@ -56,7 +56,7 @@ Runs the frozen **`#20` Workload v1** (`10,240` records, `INSPECTOR_SEED = 0x5EE
 
 ### External `amdxc64.dll` UMD Thread Attribution Note
 
-On `formd-win` (AMD Software Adrenalin `25.10.45.35` / `amdxc64.dll` `32.0.21045.35002`), per-thread profiling (`GetThreadTimes` + `NtQueryInformationThread(ThreadQuerySetWin32StartAddress)`) and standalone C D3D12 control binaries established:
+On Windows 11 `x64` (AMD Software Adrenalin `25.10.45.35` / `amdxc64.dll` `32.0.21045.35002`), per-thread profiling (`GetThreadTimes` + `NtQueryInformationThread(ThreadQuerySetWin32StartAddress)`) and standalone C D3D12 control binaries established:
 1. A minimal 50-line textbook C D3D12 `ClearRenderTargetView + Present` loop (`dx_min.exe`) consumes `1.21%` CPU.
 2. A minimal 60-line textbook C D3D12 `DrawInstanced(3,1,0,0) + Present` loop (`dx_min2.exe`, zero Blood or `vein-ui` code) activates an `amdxc64.dll` UMD worker thread after frame 3 consuming `58.06%` CPU (`user=0.719s kernel=1.531s`).
 3. `win_cycle_soak.py` reports **both** `app_single_core_pct` (`<= 5.0%` ceiling) and raw `process_total_pct` (`GetProcessTimes`) honestly without hiding the external driver spin.
@@ -67,13 +67,13 @@ On `formd-win` (AMD Software Adrenalin `25.10.45.35` / `amdxc64.dll` `32.0.21045
 
 ```bash
 # Stage portable + win-host + win-uia-ime patches into disposable build/
-bash scripts/stage-win-uia-ime.sh C:/Users/tiany/vein-pin/source build/win-uia-stage
+bash scripts/stage-win-uia-ime.sh <pin>/source build/win-uia-stage
 ```
 
 ```powershell
-# Run #10 & #14 gate + live Session 1 NVDA verification on formd-win
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-ime-uia.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e2
+# Run #10 & #14 gate + live Session 1 NVDA verification on Windows 11 x64
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-ime-uia.ps1 -Pin <pin> -Work <work>
 
 # Run #20 Windows Resource & Latency Gate (add -SoakSeconds 7200 for full 2h soak)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-gate.ps1 -Pin C:\Users\tiany\vein-pin -Work C:\Users\tiany\vein-work-e2
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-gate.ps1 -Pin <pin> -Work <work>
 ```
