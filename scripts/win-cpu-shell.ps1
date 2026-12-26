@@ -24,18 +24,25 @@ if($StageOnly){Write-Host "CPU_SHELL_STAGE_OK";return}
 $vc="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 New-Item -ItemType Directory -Path "$Ws\fixtures" | Out-Null
 Copy-Item -Recurse -LiteralPath "$Repo\fixtures\win-cpu-shell" -Destination "$Ws\fixtures\win-cpu-shell"
+New-Item -ItemType Directory -Path "$Ws\fixtures\cpu-raster-win" | Out-Null
+Copy-Item -LiteralPath "$Repo\fixtures\cpu-raster-win\native_text_smoke.c" -Destination "$Ws\fixtures\cpu-raster-win\native_text_smoke.c"
 $rt=Join-Path ((& "C:\Program Files\LLVM\bin\clang.exe" --print-resource-dir).Trim()) "lib\windows\clang_rt.builtins-x86_64.lib"; if(!(Test-Path -LiteralPath $rt)){throw "installed compiler-rt builtins unavailable"};
-$Exe=Join-Path $Out "cpu-shell.exe";$Cmd=Join-Path $Out "build.cmd"
+$Exe=Join-Path $Out "cpu-shell.exe";$TextExe=Join-Path $Out "cpu-text.exe";$Cmd=Join-Path $Out "build.cmd"
 @"
 @echo off
 call "$vc" >nul 2>&1
 set "PATH=C:\Program Files\LLVM\bin;%PATH%"
 cd /d "$Ws"
-clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc fixtures/win-cpu-shell/native_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$Exe"
+clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc fixtures/win-cpu-shell/native_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$Exe" || exit /b 1
+clang.exe -std=c23 -O1 -Wall -Wextra -Werror -DUI_WIN_CPU_TEST -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS --target=x86_64-pc-windows-msvc -Ipkg/ui/win fixtures/cpu-raster-win/native_text_smoke.c pkg/ui/win/cpu_win.c pkg/ui/win/d3d12_win.c pkg/ui/win/text_win.c pkg/ui/win/shell_win.c pkg/ui/win/uia_win.c -ld3d12 -ldxgi -ldwrite -ldcomp -ldwmapi -limm32 -lole32 -loleaut32 -ldxguid -luser32 -lgdi32 "$rt" -o "$TextExe"
 "@ | Set-Content -LiteralPath $Cmd -Encoding ascii
 cmd.exe /c $Cmd 2>&1 | Tee-Object -FilePath (Join-Path $Out "build.txt")
 if($LASTEXITCODE){throw "strict compile"}
-Get-FileHash $Exe
+Get-FileHash $Exe,$TextExe
+$t=Start-Process -FilePath $TextExe -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Out "text.txt") -RedirectStandardError (Join-Path $Out "text.error.txt")
+if(!$t.WaitForExit(20000)){$t.Kill();$t.WaitForExit();throw "owned text fixture timeout"}
+Get-Content -LiteralPath "$Out\text.txt"
+if($t.ExitCode -ne 0 -or !(Get-Content -LiteralPath "$Out\text.txt" | Where-Object {$_ -eq 'WIN_CPU_STRICT_TEXT_OK'})){Get-Content -LiteralPath "$Out\text.error.txt";throw "strict native text fixture"}
 $args2=if($ConfirmOwnedWindow){@("--confirm-owned-window")}else{@()}
 $params=@{FilePath=$Exe;PassThru=$true;WindowStyle="Hidden";RedirectStandardError=(Join-Path $Out "native.txt");RedirectStandardOutput=(Join-Path $Out "stdout.txt")}
 if($ConfirmOwnedWindow){$params.WindowStyle="Normal";$params.ArgumentList=$args2}
