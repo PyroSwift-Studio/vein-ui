@@ -6,8 +6,10 @@ priv const MAX_PLANE: u64 = 1048576u64
 priv linear struct WebState {
     tree: Tree
     list: KeyedList
+    vp: SpatialViewport
     managed: bool = false
     dashboard: bool = false
+    spatial: bool = false
     list_result: u32 = 0u32
     list_measured: u64 = 0u64
     list_epoch: u64 = 0u64
@@ -36,9 +38,10 @@ priv linear struct WebState {
 }
 
 priv fn WebState.close(move s: WebState) {
-    let WebState { tree, list, .. } = move s
+    let WebState { tree, list, vp, .. } = move s
     tree.close()
     list.close()
+    SpatialViewport.close(move vp)
 }
 
 priv fn demo_nodes(flipped: bool, actions: u64, parity: bool) -> Vec<Node> {
@@ -223,6 +226,9 @@ priv fn WebState.managed_scroll(mut s: WebState, x: f32, y: f32, dy: f32) -> boo
 priv fn WebState.rebuild(mut s: WebState) -> bool {
     let rev = s.tree.revision()
     try {
+        if s.spatial {
+            return spatial_rebuild(mut s.vp, mut s.tree, mut s.projector.shell)
+        }
         if s.managed {
             let before = if s.dashboard { exam_before(false, DASH_ACTION) } else { [] }
             let toolbar = managed_toolbar(s.list, s.list_result, s.list_measured)
@@ -248,11 +254,13 @@ priv fn WebState.rebuild(mut s: WebState) -> bool {
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool, epoch: u64) -> u64 {
     if epoch == 0u64 || !(width > 0.0 && width <= 4096.0 && height > 0.0 && height <= 4096.0) { return 0u64 }
-    let dashboard = height == DASH_HEIGHT
-    let managed = height == WEB_MANAGED_HEIGHT || dashboard
+    let spatial = width >= 640.0 && height == WEB_SPATIAL_HEIGHT
+    let dashboard = !spatial && height == DASH_HEIGHT
+    let managed = !spatial && (height == WEB_MANAGED_HEIGHT || dashboard)
     let list = try { KeyedList.open(managed_records(managed), 280.0, 160.0, 40.0)? } catch { _ => return 0u64 }
-    let cap = if managed { 128u64 } else { 64u64 }
-    let state = WebState { tree: Tree.open(cap, width, height), list: move list, managed, dashboard, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
+    let vp = try { open_spatial_viewport(spatial, reduced)? } catch { _ => { list.close(); return 0u64 } }
+    let cap = if spatial { 512u64 } else if managed { 128u64 } else { 64u64 }
+    let state = WebState { tree: Tree.open(cap, width, height), list: move list, vp: move vp, managed, dashboard, spatial, projector: ui.web.Projector.open(cap), epoch, parity: height >= 240.0 && height < 340.0, routing: !spatial && height >= 340.0 && height < 500.0, editing: height >= 500.0 && height < 600.0, semantics: height >= 600.0 && !managed }
     if managed { state.list.set_semantic_label(node_id("managed-tools","label")) }
     state.asset.reduced = reduced
     if !state.rebuild() { state.close(); return 0u64 }
@@ -294,6 +302,10 @@ pub fn web_set_environment(handle: u64, epoch: u64, scale: f32, font: f32, flags
     if !apply_asset_policy(mut s.asset, now, env.visible, reduced) { s.poisoned = false; return false }
     if env != old {
         if !s.tree.set_environment(env) { return false }
+        if s.spatial {
+            spatial_on_environment(mut s.vp, old, env)
+            s.keyboard_request = false
+        }
         if s.managed {
             s.list.cancel_request()
             s.keyboard_request = false
@@ -327,7 +339,10 @@ pub fn web_receipt(handle: u64, epoch: u64, window: u64, rev: u64, drawn: bool) 
     if drawn { s.composed = .Some(rec.stamp) }
     else {
         s.composed = .None; s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.scene.invalidate(); s.tree.input(.Cancel)
-        if s.keyboard_request { s.list.cancel_request(); s.keyboard_request = false }
+        if s.keyboard_request {
+            if s.spatial { s.vp.cancel_pending() } else { s.list.cancel_request() }
+            s.keyboard_request = false
+        }
     }
     s.poisoned = false
     // Request focus completion on the NEXT tick, after this exact receipt,
@@ -352,9 +367,14 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     s.poisoned = true
     if s.keyboard_request {
         if (kind == 0u32 || kind == ui.engine.EV_TICK) && s.composed is .Some(_) {
-            if !s.list.complete_request(mut s.tree) { s.list.cancel_request() }
-        } else { s.list.cancel_request() }
+            if s.spatial {
+                if !s.vp.complete_inspector(mut s.tree) { s.vp.cancel_pending() }
+            } else if !s.list.complete_request(mut s.tree) { s.list.cancel_request() }
+        } else if s.spatial { s.vp.cancel_pending() } else { s.list.cancel_request() }
         s.keyboard_request = false
+    }
+    if s.spatial && (kind == 0u32 || kind == ui.engine.EV_TICK) && s.vp.is_animating() {
+        if s.vp.step_animation() && !s.rebuild() { return 0u32 }
     }
     // Raw events use the one retained Tree and exact composed receipt.
     let now = std.num.max<u64>(now_ns, std.num.max<u64>(s.tree.scene.now_ns, s.asset.clock.now_ns()))
@@ -377,6 +397,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
     } else if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN ||
         kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_KEY || kind == ui.engine.EV_SCROLL {
         if kind == ui.engine.EV_RESIZE || kind == ui.engine.EV_BLUR {
+            if s.spatial { s.vp.cancel_pending() }
             if s.managed { s.list.cancel_request() }
             s.pointer_x = -1.0; s.pointer_y = -1.0; s.tree.input(.Cancel)
         }
@@ -384,22 +405,38 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             s.pointer_x = a.to_f32() / 16.0
             s.pointer_y = b.to_f32() / 16.0
         }
-        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
-        if ev.input(s.pointer_x, s.pointer_y) is .Some(input) {
-            if s.managed && input is .Wheel { x, y, dy, .. } {
-                if !s.managed_scroll(x,y,dy) { s.tree.input(input) }
-            } else if s.managed && input is .Key { key, mods } && !mods.cmd && !mods.shift && !mods.opt && !mods.ctrl && (key == .Up || key == .Down) {
-                if s.list.focused_key(s.tree) is .Some(from) {
-                    if s.list.request_step(from, key == .Down) {
-                        s.keyboard_request = true
-                        if !s.rebuild() { return 0u32 }
-                    }
+        if s.spatial && kind == ui.engine.EV_SCROLL && s.pointer_x < 640.0 {
+            if spatial_scroll(mut s.vp, a, b, s.tree.environment()) && !s.rebuild() { return 0u32 }
+        } else if s.spatial && kind == ui.engine.EV_KEY {
+            let (handled, changed, kb_req) = spatial_key(mut s.vp, mut s.tree, mods, a, s.tree.environment())
+            if kb_req { s.keyboard_request = true }
+            if handled {
+                if changed && !s.rebuild() { return 0u32 }
+            } else {
+                let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
+                if ev.input(s.pointer_x, s.pointer_y) is .Some(input) { s.tree.input(input) }
+            }
+        } else {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now }
+            if ev.input(s.pointer_x, s.pointer_y) is .Some(input) {
+                if s.managed && input is .Wheel { x, y, dy, .. } {
+                    if !s.managed_scroll(x,y,dy) { s.tree.input(input) }
+                } else if s.managed && input is .Key { key, mods } && !mods.cmd && !mods.shift && !mods.opt && !mods.ctrl && (key == .Up || key == .Down) {
+                    if s.list.focused_key(s.tree) is .Some(from) {
+                        if s.list.request_step(from, key == .Down) {
+                            s.keyboard_request = true
+                            if !s.rebuild() { return 0u32 }
+                        }
+                    } else { s.tree.input(input) }
                 } else { s.tree.input(input) }
-            } else { s.tree.input(input) }
+            }
         }
     }
-    let semantic = s.tree.take_semantic_action()
-    if s.tree.take_action() is .Some(action) {
+    if s.spatial {
+        if spatial_action(mut s.vp, mut s.tree, s.tree.environment()) && !s.rebuild() { s.poisoned = true; return 0u32 }
+    } else {
+        let semantic = s.tree.take_semantic_action()
+        if s.tree.take_action() is .Some(action) {
         if s.managed {
             if !s.managed_action(action, semantic) { return 0u32 }
         } else {
@@ -455,6 +492,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
             if s.editing { s.flipped = false }
         }
     }
+    }
     if s.managed && s.list.needs_commit() && !s.rebuild() { return 0u32 }
     accept_asset(mut s.asset, epoch)
     prepare_asset(mut s.asset, epoch, now)
@@ -480,6 +518,9 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
         }
     }
     header[26u64] = WEB_VERSION
+    if s.spatial && s.vp.is_animating() {
+        header[1u64] = (header[1u64] | 5u32) & (0xFFFFFFFFu32 ^ 8u32)
+    }
     if s.tree.prepared_stamp() is .Some(stamp) {
         if s.serial == std.u64.MAX { s.poisoned = true; return 0u32 }
         s.serial += 1u64
@@ -623,6 +664,7 @@ pub fn web_semantic_word(handle: u64, epoch: u64, id: u64, word: u32) -> u64 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
     defer { std.hot.box_put<WebState>(handle, move s) }
     if s.poisoned || s.epoch != epoch || !s.tree.environment().visible { return 0u64 }
+    if spatial_semantic_word(s, ui.Id { bits: id }, word) is .Some(v) { return v }
     let .Some(node) = s.tree.scene.a11y.node(ui.Id { bits: id }) else { return 0u64 }
     if word == 10u32 { return node.label_at.to_u64() }
     if word == 11u32 { return node.label_len.to_u64() }

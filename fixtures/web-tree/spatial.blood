@@ -1,0 +1,185 @@
+namespace vein_ui_engine
+
+pub const WEB_SPATIAL_WIDTH: f32 = 880.0
+pub const WEB_SPATIAL_HEIGHT: f32 = 400.0
+priv const SPATIAL_MAP_W: f32 = 640.0
+priv const SPATIAL_MAP_H: f32 = 400.0
+priv const SPATIAL_OVERSCAN: f32 = 32.0
+priv const SPATIAL_MAX_PER_TILE: u64 = 64u64
+priv const SPATIAL_AGG_BASE: u64 = 1000000000u64
+
+pub fn open_spatial_viewport(enabled: bool, reduced: bool) -> SpatialViewport fails { ViewportError } {
+    let records: Vec<SpatialRecord> = if enabled {
+        spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    } else {
+        []
+    }
+    let vp = SpatialViewport.open(move records, SPATIAL_MAP_W, SPATIAL_MAP_H, SPATIAL_OVERSCAN, SPATIAL_MAX_PER_TILE)?
+    if enabled {
+        let motion: ui.MotionPref = if reduced { .Reduced } else { .Instant }
+        if !vp.set_camera(Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }, 1.0, motion) || !vp.select(.Some(1u64)) {
+            SpatialViewport.close(move vp)
+            fail ViewportError.InvalidCamera
+        }
+    }
+    move vp
+}
+
+pub fn spatial_rebuild(mut vp: SpatialViewport, mut t: Tree, mut shell: ui.Window) -> bool {
+    let dpr = t.environment().backing_scale
+    try {
+        vp.commit(mut t, dpr, mut shell, ui.OutlineText {})?
+        true
+    } catch { _ => false }
+}
+
+pub fn spatial_on_environment(mut vp: SpatialViewport, old: Environment, env: Environment) {
+    if !env.visible {
+        vp.set_visible(false)
+        return
+    }
+    if !old.visible && env.visible {
+        vp.set_visible(true)
+    }
+    if old.backing_scale != env.backing_scale || old.motion != env.motion {
+        let _ = vp.set_camera(vp.camera(), env.backing_scale, .Instant)
+    }
+}
+
+priv fn spatial_clamp_pan(v: f32) -> f32 {
+    if v < -400.0 { -400.0 } else if v > 16400.0 { 16400.0 } else { v }
+}
+
+priv fn spatial_zoom_step(zoom: f32, zoom_in: bool) -> f32 {
+    if zoom_in {
+        if zoom < 0.75 { 1.0 } else { 2.0 }
+    } else {
+        if zoom > 1.5 { 1.0 } else { 0.5 }
+    }
+}
+
+pub fn spatial_scroll(mut vp: SpatialViewport, a: i32, b: i32, env: Environment) -> bool {
+    let cam = vp.camera()
+    let dx = a.to_f32() / 16.0
+    let dy = b.to_f32() / 16.0
+    let next = Camera2D {
+        pan_x: spatial_clamp_pan(cam.pan_x - dx / cam.zoom)
+        pan_y: spatial_clamp_pan(cam.pan_y - dy / cam.zoom)
+        zoom: cam.zoom
+    }
+    if next == cam { return false }
+    vp.set_camera(next, env.backing_scale, env.motion)
+}
+
+pub fn spatial_key(mut vp: SpatialViewport, mut t: Tree, mods: u32, a: i32, env: Environment) -> (bool, bool, bool) {
+    let cam = vp.camera()
+    let step = 80.0 / cam.zoom
+    if a == 43 || a == 61 {
+        let nz = spatial_zoom_step(cam.zoom, true)
+        if nz == cam.zoom { return (true, false, false) }
+        return (true, vp.set_camera(Camera2D { zoom: nz, ..cam }, env.backing_scale, env.motion), false)
+    }
+    if a == 45 || a == 95 {
+        let nz = spatial_zoom_step(cam.zoom, false)
+        if nz == cam.zoom { return (true, false, false) }
+        return (true, vp.set_camera(Camera2D { zoom: nz, ..cam }, env.backing_scale, env.motion), false)
+    }
+    if a == 48 {
+        let next = Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+        if next == cam { return (true, false, false) }
+        return (true, vp.set_camera(next, env.backing_scale, env.motion), false)
+    }
+    if a == 119 || a == 87 {
+        let next = Camera2D { pan_y: spatial_clamp_pan(cam.pan_y - step), ..cam }
+        return (true, vp.set_camera(next, env.backing_scale, env.motion), false)
+    }
+    if a == 115 || a == 83 {
+        let next = Camera2D { pan_y: spatial_clamp_pan(cam.pan_y + step), ..cam }
+        return (true, vp.set_camera(next, env.backing_scale, env.motion), false)
+    }
+    if a == 97 || a == 65 {
+        let next = Camera2D { pan_x: spatial_clamp_pan(cam.pan_x - step), ..cam }
+        return (true, vp.set_camera(next, env.backing_scale, env.motion), false)
+    }
+    if a == 100 || a == 68 {
+        let next = Camera2D { pan_x: spatial_clamp_pan(cam.pan_x + step), ..cam }
+        return (true, vp.set_camera(next, env.backing_scale, env.motion), false)
+    }
+    if (mods & 15u32) == 0u32 && (a == 63232 || a == 63233) {
+        if vp.inspector_focused_key(t) is .Some(from) {
+            if vp.request_inspector_step(from, a == 63233) {
+                return (true, true, true)
+            }
+        }
+    }
+    (false, false, false)
+}
+
+pub fn spatial_action(mut vp: SpatialViewport, mut t: Tree, env: Environment) -> bool {
+    let .Some(act) = vp.handle_action(mut t) else { return false }
+    if act >= SPATIAL_AGG_BASE {
+        let cam = vp.camera()
+        let nz = spatial_zoom_step(cam.zoom, true)
+        let _ = vp.set_camera(Camera2D { zoom: nz, ..cam }, env.backing_scale, env.motion)
+    }
+    true
+}
+
+priv fn spatial_markers_stage_id() -> ui.Id {
+    spatial_viewport_id().child("align-row").child("markers-stage")
+}
+
+priv fn spatial_inspector_list_id() -> ui.Id {
+    group_id("spatial-root").child("inspector-col").child("keyed-list")
+}
+
+pub fn spatial_semantic_word(s: WebState, id: ui.Id, word: u32) -> Option<u64> {
+    if !s.spatial { return .None }
+    let markers_id = spatial_markers_stage_id()
+    let insp_id = spatial_inspector_list_id()
+    if id == markers_id || id == insp_id {
+        return match word {
+            0u32 => .Some(1u64)
+            10u32 | 11u32 => .Some(0u64)
+            1u32 | 2u32 | 3u32 | 4u32 | 5u32 | 6u32 | 7u32 | 8u32 | 9u32 => .Some(0u64)
+            _ => .None
+        }
+    }
+    if word == 12u32 {
+        if s.tree.scene.a11y.node(id) is .Some(node) && node.composite is .Some(sem) && sem.role == .Option {
+            if s.tree.scene.a11y.node(node.parent) is .Some(pnode) && pnode.parent == markers_id {
+                return .Some(markers_id.bits)
+            }
+        }
+    }
+    .None
+}
+
+// Read-only witness from the same SpatialViewport and retained Tree.
+@export("web_spatial_word")
+pub fn web_spatial_word(handle: u64, epoch: u64, word: u32) -> u64 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if s.poisoned || epoch != s.epoch || !s.spatial { return 0u64 }
+    let stats = s.vp.last_stats()
+    let cam = s.vp.camera()
+    match word {
+        0u32 => stats.candidate_visits
+        1u32 => stats.realized_controls
+        2u32 => stats.strokes
+        3u32 => stats.tris
+        4u32 => stats.quads
+        5u32 => stats.text_runs
+        6u32 => stats.aggregates
+        7u32 => match s.vp.selected() { .Some(k) => k, .None => 0u64 }
+        8u32 => match s.vp.inspector_selection() { .Some(k) => k, .None => 0u64 }
+        9u32 => s.vp.epoch()
+        10u32 => s.tree.revision()
+        11u32 => (cam.pan_x * 16.0).to_i64().to_u64()
+        12u32 => (cam.pan_y * 16.0).to_i64().to_u64()
+        13u32 => (cam.zoom * 1024.0).to_u64()
+        14u32 => if s.vp.is_animating() { 1u64 } else { 0u64 }
+        15u32 => match s.vp.inspector_focused_key(s.tree) { .Some(k) => k, .None => 0u64 }
+        _ => 0u64
+    }
+}
