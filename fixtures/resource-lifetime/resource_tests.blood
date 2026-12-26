@@ -304,16 +304,24 @@ test "MacResourceBridge headless Metal lifecycle handles resize, suspend, recrea
     }
 }
 
+// Portable test-only abort path: the returned still-owned value is not lost.
+fn expect_native_closed(move p: vein_ui_engine.NativeResourcePool) {
+    let outcome=vein_ui_engine.NativeResourcePool.try_close(move p)
+    match move outcome {
+        .Ok(closed) => vein_ui_engine.ClosedNativeResourcePool.dispose(move closed)
+        .Err(still) => { assert false; expect_native_closed(move still) }
+    }
+}
+
 test "strict native owner never retires lease on presentation failure or foreign/early fence" {
-    let pool=vein_ui_engine.ResourcePool.new(3u64,2u64,4u64,10u64,100u64)
-    assert pool.bind_gpu_owner(91u64)
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(3u64,2u64,4u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
     let .Ok(lease)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
     let stamp=ui.authority.Stamp {window:7u64,rev:1u64}
     let .Ok(f)=pool.reserve_gpu_frame(stamp,1u64,[lease]) else {assert false;return}
     assert pool.retire(lease) is .Ok(_)
-    assert pool.settle_receipt(make_receipt(stamp,10u64,100u64,1u64,.Unknown)) is .Err(.InFlightBusy)
-    assert !pool.complete_flight(f.flight,true)
-    assert pool.invalidate_for_recovery(0u64,0u64,true).len()==0u64
+    // No public presentation/legacy completion method exists on this linear owner.
+    assert pool.recover_gpu_owner(92u64,20u64,200u64,true) is .Err(.InFlightBusy)
     assert pool.device_gen()==10u64 && pool.reclaim_one() is .None
     assert !pool.gpu_fence_enqueued(f,92u64,5u64)
     assert pool.gpu_fence_enqueued(f,91u64,5u64)
@@ -326,8 +334,8 @@ test "strict native owner never retires lease on presentation failure or foreign
 }
 
 test "strict native unfenced flight quarantines logical resources until exact removal and new owner" {
-    let pool=vein_ui_engine.ResourcePool.new(4u64,3u64,4u64,10u64,100u64)
-    assert pool.bind_gpu_owner(91u64)
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(4u64,3u64,4u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
     let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
     let .Ok(b)=pool.acquire(2u32,.Image,32u32,32u32) else {assert false;return}
     let s1=ui.authority.Stamp {window:7u64,rev:1u64}
@@ -369,12 +377,15 @@ test "strict native unfenced flight quarantines logical resources until exact re
     assert pool.observe_gpu_retirement(f1,91u64,.DeviceRemoved) is .None
     assert pool.gpu_fence_enqueued(f4,92u64,1u64)
     assert pool.observe_gpu_retirement(f4,92u64,.FenceCompleted {value:1u64})==.Some(.Retired)
+    assert pool.retire(c) is .Ok(_)
+    assert pool.reclaim_one()==.Some(c)
 }
 
 test "strict native pool admits bounded uses and rejects a same-owner foreign pool flight" {
-    let pool=vein_ui_engine.ResourcePool.new(2u64,2u64,1u64,10u64,100u64)
-    let other=vein_ui_engine.ResourcePool.new(2u64,2u64,1u64,10u64,100u64)
-    assert pool.bind_gpu_owner(91u64) && other.bind_gpu_owner(91u64)
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(2u64,2u64,1u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
+    let .Some(other)=vein_ui_engine.NativeResourcePool.open(2u64,2u64,1u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move other)
     let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
     let .Ok(b)=other.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
     let s=ui.authority.Stamp {window:7u64,rev:1u64}
@@ -391,4 +402,29 @@ test "strict native pool admits bounded uses and rejects a same-owner foreign po
     assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:9u64})==.Some(.Retired)
     assert other.observe_gpu_retirement(g,91u64,.FenceCompleted {value:8u64})==.Some(.Pending {value:9u64})
     assert other.observe_gpu_retirement(g,91u64,.FenceCompleted {value:9u64})==.Some(.Retired)
+    assert pool.retire(a) is .Ok(_) && other.retire(b) is .Ok(_)
+    assert pool.reclaim_one()==.Some(a) && other.reclaim_one()==.Some(b)
+}
+
+test "strict native close refuses live unfenced owner and returns it for exact retirement" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(2u64,1u64,2u64,10u64,100u64,91u64) else {assert false;return}
+    let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {expect_native_closed(move pool);assert false;return}
+    let s=ui.authority.Stamp {window:7u64,rev:1u64}
+    let .Ok(f)=pool.reserve_gpu_frame(s,1u64,[a]) else {
+        let _=pool.retire(a)
+        let _=pool.reclaim_one()
+        expect_native_closed(move pool);assert false;return
+    }
+    assert pool.gpu_mark_unfenced(f,91u64)
+    assert pool.retire(a) is .Ok(_)
+    let result=vein_ui_engine.NativeResourcePool.try_close(move pool)
+    let pool=match move result {
+        .Ok(closed) => {vein_ui_engine.ClosedNativeResourcePool.dispose(move closed);assert false;return}
+        .Err(still) => move still
+    }
+    defer expect_native_closed(move pool)
+    assert pool.stats().in_flight_count==1u64 && pool.reclaim_one() is .None
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:9u64})==.Some(.Unfenced)
+    assert pool.observe_gpu_retirement(f,91u64,.DeviceRemoved)==.Some(.Removed)
+    assert pool.reclaim_one()==.Some(a) && pool.reclaim_one() is .None
 }

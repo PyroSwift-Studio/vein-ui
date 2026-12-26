@@ -130,8 +130,10 @@ and decision fixture still apply. A qualifying actual live/physical ledger
 and integrated exceptional GPU ownership are still not established here.
 ## Shared logical ownership prerequisite (opt-in only)
 
-The existing `ResourcePool` now has a strict native-owner mode. A fresh empty
-pool binds one opaque, nonzero, never-reused native queue/fence owner token.
+`NativeResourcePool` is the sole public strict native-owner API. It is a
+linear wrapper around the existing `ResourcePool`, creates its own fresh
+private inner pool, and never exposes or converts an existing clonable pool.
+It binds one opaque, nonzero, never-reused native queue/fence owner token.
 The host reserves a bounded `GpuFlight` (pool, owner, logical fence, complete
 stamp, submission serial, device/layer generations) **before** executing.
 `gpu_fence_enqueued` records only a successful actual queue Signal, including
@@ -143,13 +145,22 @@ accepted value) or proven genuine device removal. Removed counts as canceled,
 not completed; no status here confers presentation/input authority.
 
 Reserved/unfenced work blocks further logical resource admissions and
-reclamation conservatively. Legacy `submit_frame`, `settle_receipt`, and
-`complete_flight` are refused in strict mode; the legacy recovery API returns
-an empty list without mutation (not an authorization to release anything).
+reclamation conservatively. Strict mode exposes no legacy presentation,
+completion or recovery API, and its private inner pool cannot escape.
 Strict callers must use typed `recover_gpu_owner`, which refuses until all
 tracked native flights have terminal evidence and requires a newer device
-and different owner after removal. The existing default receipt-based pool
-behavior is unchanged; no host opts into this mode yet.
+and different owner after removal. `try_close(move owner)` returns the same
+still-owned linear value on `.Err` if any flight or lease remains. Only a
+clean pool returns the separate empty linear `ClosedNativeResourcePool`
+which can be consumed by `dispose`. Neither path performs native teardown;
+process termination is not native retirement evidence. The existing default
+receipt-based pool behavior is unchanged; no host opts into this mode yet.
+
+A per-pool monotonic fence check is not a global queue allocator. A native
+adapter must enforce one pool per exact queue/fence owner, or allocate
+monotonic fence values globally for that actual queue across every pool
+and resource submission. The portable layer has no global registry, and
+same-owner foreign pool tests only establish logical token isolation.
 
 **Not a Windows runtime fix.** The native adapter must establish the truth of
 these typed observations. A token, enum value, earlier fence, Present result,
@@ -166,10 +177,19 @@ design with explicit transfer of unresolved owners is still required. Until
 then, none of the production renderer paths may call this strict API or infer
 qualification for #122/#126/#20 from its portable tests.
 
-Portable checks on the pinned Blood v0.0.22 compiler: three strict selected
+Portable checks on the pinned Blood v0.0.22 compiler: four strict selected
 cases (exact/early/foreign retirement, unfenced/removal/recovery, bounded
-scratch and foreign pool) passed; the two existing host-independent
-ResourcePool and simulated Tree lifecycle cases also passed. The historical
+scratch and foreign pool, refused close and continued exact retirement)
+passed; the two existing host-independent ResourcePool and simulated Tree
+lifecycle cases also passed. The previous clonable strict API was reproduced
+as accepting the same exact proof and reclaiming the same logical lease in
+two clones. Both compile-negative files under
+`fixtures/resource-lifetime/negative/` now refuse `.clone` with `not_copyable`
+(exit 2, exactly one refused and zero executed), on construction and on a
+pending flight. Run by replacing the isolated stage's resource test file with
+one negative file at a time (never the checkout), then checking the exact
+compiler refusal. The linear wrapper is constructed already bound; there is
+no public unbound strict state or legacy-to-strict conversion. The historical
 #138 C decision fixture independently passed its seven groups. The initial
 file-level red selection also picked the existing headless Metal availability
 case, which failed; it is not a strict-resource result or physical evidence.
