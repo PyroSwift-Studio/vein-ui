@@ -1,0 +1,44 @@
+{
+  "environment": "WSL2 Weston 13.0.0 headless Pixman, not physical output",
+  "modes": [
+    {
+      "mode": "presented",
+      "exit": 77,
+      "rows": []
+    },
+    {
+      "mode": "no-feedback",
+      "exit": 0,
+      "rows": [
+        {
+          "mode": "no-feedback",
+          "serial": 1,
+          "surface": 3,
+          "geometry_gen": 2,
+          "feedback_id": 0,
+          "clock_id": 4,
+          "submitted": true,
+          "status": "UNKNOWN",
+          "commit_ns": 24634013875795,
+          "presented_ns": 0,
+          "raw_presented": 0,
+          "raw_discarded": 0,
+          "frame_called": true,
+          "buffer_released": true,
+          "invalidated": false,
+          "flags": 0,
+          "width": 640,
+          "height": 480
+        }
+      ]
+    },
+    {
+      "mode": "destroy",
+      "exit": 77,
+      "rows": []
+    }
+  ],
+  "weston_exit": 0,
+  "socket_removed": true,
+  "owned_process_group_gone": true
+}
