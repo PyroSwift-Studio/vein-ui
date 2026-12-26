@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
-index 1bb79dd..31296d4 100644
+index 1bb79dd..425759c 100644
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
 @@ -92,15 +92,19 @@ static uint64_t now_us(void) {
@@ -37,7 +37,15 @@ index 1bb79dd..31296d4 100644
  } UiWinReceiptInflight;
  
  typedef struct {
-@@ -1485,7 +1490,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
+@@ -537,6 +542,7 @@ struct UiGpu {
+     uint64_t                    receipt_host_handle;
+     uint64_t                    receipt_next_serial;
+     uint64_t                    receipt_last_ns;
++    uint64_t                    receipt_stats_layer_gen;
+     UiWinArmedReceipt           armed_receipt;
+     UiWinReceiptInflight        receipt_inflight[UI_WIN_RECEIPT_INFLIGHT_CAP];
+     UiWinReceipt                receipt_queue[UI_WIN_RECEIPT_MAILBOX_CAP];
+@@ -1485,7 +1491,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
      ReleaseSRWLockExclusive(&g->receipt_lock);
  }
  
@@ -46,7 +54,7 @@ index 1bb79dd..31296d4 100644
      if (!g || !armed.active || armed.submit_serial == 0uLL || d3d_fence == 0uLL) return false;
      bool ok = false;
      AcquireSRWLockExclusive(&g->receipt_lock);
-@@ -1507,6 +1512,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
+@@ -1507,6 +1513,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
                      .window_id = armed.window_id,
                      .stamp_rev = armed.stamp_rev,
                      .d3d_fence = d3d_fence,
@@ -54,7 +62,7 @@ index 1bb79dd..31296d4 100644
                  };
                  ok = true;
                  break;
-@@ -1578,6 +1584,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
+@@ -1578,6 +1585,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
          ReleaseSRWLockExclusive(&g->receipt_lock);
          return 0uLL;
      }
@@ -69,7 +77,7 @@ index 1bb79dd..31296d4 100644
      uint64_t serial = ++g->receipt_next_serial;
      if (serial == 0uLL) serial = ++g->receipt_next_serial;
      g->armed_receipt = (UiWinArmedReceipt){
-@@ -1621,10 +1635,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1621,10 +1636,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .flags = 0u,
              });
              e->used = false;
@@ -92,7 +100,7 @@ index 1bb79dd..31296d4 100644
              win_receipt_push_locked(g, (UiWinReceipt){
                  .host_handle = e->host_handle,
                  .device_gen = e->device_gen,
-@@ -1632,9 +1654,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1632,9 +1655,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .window_id = e->window_id,
                  .stamp_rev = e->stamp_rev,
                  .submit_serial = e->submit_serial,
@@ -105,12 +113,20 @@ index 1bb79dd..31296d4 100644
              });
              e->used = false;
          }
-@@ -2063,18 +2085,24 @@ uint64_t ui_gpu_render(
+@@ -2063,18 +2086,32 @@ uint64_t ui_gpu_render(
      ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
      ID3D12CommandQueue_ExecuteCommandLists(g->shared->queue, 1u, lists);
  
 +    UiWinWitness witness = ui_win_witness_start(false, 0u, 0u, 0uLL);
      if (!use_offscreen && g->swapchain) {
++        // A freshly created/resized composition layer starts a new DXGI
++        // statistics sequence. Discard its first baseline before submitting.
++        // It cannot confirm any frame; only the post-Present exact ID can.
++        if (armed.active && g->receipt_stats_layer_gen != g->layer_gen) {
++            DXGI_FRAME_STATISTICS baseline = { 0 };
++            (void)IDXGISwapChain3_GetFrameStatistics(g->swapchain, &baseline);
++            g->receipt_stats_layer_gen = g->layer_gen;
++        }
 +        UINT before = 0u, after = 0u;
 +        HRESULT before_hr = armed.active ? IDXGISwapChain3_GetLastPresentCount(g->swapchain, &before) : E_FAIL;
 +        uint64_t submitted_ns = armed.active ? now_ns_mono() : 0uLL;
@@ -137,7 +153,7 @@ index 1bb79dd..31296d4 100644
      }
  
      uint64_t sig = ++g->fence_next;
-@@ -2090,7 +2118,7 @@ uint64_t ui_gpu_render(
+@@ -2090,7 +2127,7 @@ uint64_t ui_gpu_render(
      g->ring_fence[ri] = sig;
      if (atlas_dirty) g->atlas_fence = sig;
      if (armed.active && !use_offscreen && g->swapchain) {

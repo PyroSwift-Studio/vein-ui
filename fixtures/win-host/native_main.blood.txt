@@ -156,6 +156,22 @@ fn pump_until_confirmed(
     .None
 }
 
+fn pump_after_layer_change(
+    mut br: vein_host_win.WinResourceBridge,
+    mut s: vein_host_win.WinSession,
+    leases: [vein_ui_engine.ResourceLease],
+    old_stamp: ui.authority.Stamp,
+    mut ev: [ui.engine.HostEvent; 32],
+) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio } {
+    if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) { return .Some(rec) }
+    // A terminal Unknown/Drop on the new layer is not displayed. Retry one
+    // fresh frame only after the old flight settled and old route is refused.
+    if s.pending_receipt() is .Some(_) || !(s.last_outcome() is .Unknown { .. } | .Dropped { .. }) { return .None }
+    if s.route_normalized(old_stamp, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .Unconfirmed }) { return .None }
+    log_line("PRESENT_LAYER_UNKNOWN_RETRY")
+    if !(br.step_and_present_with(mut s, leases) is .Ok(_)) { return .None }
+    pump_until_confirmed(mut br, mut s, mut ev)
+}
 fn warmup_until_promoted(
     mut br: vein_host_win.WinResourceBridge,
     mut s: vein_host_win.WinSession,
@@ -391,7 +407,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Resized", false, false, true)) { code = 34u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 35u8 }
         if code == 0u8 {
-            if pump_until_confirmed(mut br, mut s, mut ev) is .Some(r2) {
+            if pump_after_layer_change(mut br, mut s, [l2], stamp1, mut ev) is .Some(r2) {
                 stamp2 = s.presented_stamp()
                 ser2 = r2.submit_serial
                 t2 = r2.presented_ns() ?? 0u64
@@ -422,7 +438,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         if code == 0u8 && s.window_scale() < 1.20 { code = 41u8 }
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.25x", false, false, true)) { code = 41u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 42u8 }
-        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 42u8 }
+        if code == 0u8 && pump_after_layer_change(mut br, mut s, [l2], stamp2, mut ev) is .None { code = 42u8 }
         if code == 0u8 {
             if s.presented_geometry(h_id) is .Ok(gh_dpi) {
                 if gh_dpi.backing_scale < 1.20 { code = 42u8 }
@@ -437,7 +453,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         let _ = s.sync_backing()
         if code == 0u8 && !commit_ok(mut s, native_nodes(l2.slot, s.value_of(note_id) ?? "", "Stage 2 Scale 1.0x", false, false, true)) { code = 43u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) { code = 43u8 }
-        if code == 0u8 && pump_until_confirmed(mut br, mut s, mut ev) is .None { code = 44u8 }
+        if code == 0u8 && pump_after_layer_change(mut br, mut s, [l2], stamp2, mut ev) is .None { code = 44u8 }
         stamp3 = s.presented_stamp()
 
         if code == 0u8 {

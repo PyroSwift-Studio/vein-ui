@@ -295,6 +295,11 @@ def run_phase_with_probe(
     env = os.environ.copy()
     env.update(extra_env)
 
+    # The native gate must actually map its own test HWND. A hidden
+    # STARTUPINFO can override the application's first ShowWindow call.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 1  # SW_SHOWNORMAL
     proc = subprocess.Popen(
         [str(exe)],
         stdout=subprocess.PIPE,
@@ -302,6 +307,7 @@ def run_phase_with_probe(
         text=True,
         bufsize=1,
         env=env,
+        startupinfo=startup,
     )
     pid = proc.pid
     t_start = time.monotonic()
