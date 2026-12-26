@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+echo "[1/6] Checking engine/*.blood portability (zero host references)..."
+if grep -rnE 'ui\.Window|ui\.WindowHost|MacReceiptHost|vein_host_mac|blood_mac_|host_win|host_linux' engine/*.blood; then
+  fail "Host-specific reference found in engine/*.blood"
+fi
+echo "OK: engine/*.blood has zero host references"
+
+echo "[2/6] Checking native_composite_supported() contract..."
+if ! grep -qE '^pub fn native_composite_supported\(\) -> bool \{ false \}$' engine/identity.blood; then
+  fail "engine/identity.blood must keep native_composite_supported() returning false"
+fi
+echo "OK: native_composite_supported() == false"
+
+echo "[3/6] Verifying evidence/rc-21-matrix/manifest.sha256..."
+if [[ -f evidence/rc-21-matrix/manifest.sha256 ]]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c evidence/rc-21-matrix/manifest.sha256 >/dev/null
+  else
+    shasum -a 256 -c evidence/rc-21-matrix/manifest.sha256 >/dev/null
+  fi
+  echo "OK: evidence/rc-21-matrix/manifest.sha256 verified"
+else
+  fail "evidence/rc-21-matrix/manifest.sha256 missing"
+fi
+
+echo "[4/6] Checking evidence/**/*.sha256 hygiene (no AppleDouble ._* entries, LF line endings)..."
+if grep -rnE '( |\/)\._' evidence/ --include='*.sha256'; then
+  fail "AppleDouble (._*) entry found in evidence/**/*.sha256"
+fi
+python3 - <<'PY'
+import glob, sys
+crlf = []
+for path in sorted(glob.glob("evidence/**/*.sha256", recursive=True)):
+    with open(path, "rb") as f:
+        if b"\r\n" in f.read():
+            crlf.append(path)
+if crlf:
+    print("FAIL: CRLF line endings in sha256 manifests:", crlf, file=sys.stderr)
+    sys.exit(1)
+print("OK: all evidence/**/*.sha256 manifests use LF and contain zero ._* entries")
+PY
+
+echo "[5/6] Checking shell script syntax (bash -n)..."
+for script in scripts/*.sh; do
+  bash -n "$script"
+done
+echo "OK: all scripts/*.sh passed bash -n"
+
+echo "[6/6] Checking Python helper syntax..."
+if command -v python3 >/dev/null 2>&1; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile scripts/*.py
+  echo "OK: all scripts/*.py compiled cleanly"
+fi
+
+echo "ALL_INVARIANTS_OK"
