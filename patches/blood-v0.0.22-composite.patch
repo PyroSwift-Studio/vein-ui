@@ -166,3 +166,54 @@
  }
  
  /// Compact seven-slot color palette for standalone views and defaults.
+diff --git a/pkg/ui/render_plan/plan.blood b/pkg/ui/render_plan/plan.blood
+index cfa5ec6..98d8404 100644
+--- a/pkg/ui/render_plan/plan.blood
++++ b/pkg/ui/render_plan/plan.blood
+@@ -98,21 +98,37 @@ pub fn Leases.retire(mut l: Leases, texture: Texture) -> bool {
+     }
+ }
+ 
+-/// Take one retired, unreferenced generation exactly once, freeing its reservation.
+-pub fn Leases.reclaim(mut l: Leases) -> Option<Texture> {
++/// Find the first retired unreferenced binding (same order as legacy reclaim).
++priv fn reclaimable_ix(l: Leases) -> Option<u64> {
+     for i in 0..l.bindings.len() {
+         let b = l.bindings[i]
+-        if b.retired {
+-            let busy = held_from(l.uses, 0, b.texture)
+-            if !busy {
+-                let _ = try l.bindings.remove(i)
+-                return .Some(b.texture)
+-            }
+-        }
++        if b.retired && !held_from(l.uses, 0, b.texture) { return .Some(i) }
+     }
+     .None
+ }
+ 
++/// Inspect the first retired unreferenced generation without freeing its reservation.
++pub fn Leases.peek_reclaimable(l: Leases) -> Option<Texture> {
++    let .Some(i) = reclaimable_ix(l) else { return .None }
++    .Some(l.bindings[i].texture)
++}
++
++/// Consume only the exact currently reclaimable generation after host release acknowledges.
++pub fn Leases.reclaim_exact(mut l: Leases, texture: Texture) -> bool {
++    let .Some(i) = reclaimable_ix(l) else { return false }
++    if l.bindings[i].texture != texture { return false }
++    let _ = try { l.bindings.remove(i)? } catch { _ => return false }
++    true
++}
++
++/// Legacy path: retain the same single scan, binding order and exact-once consumption.
++pub fn Leases.reclaim(mut l: Leases) -> Option<Texture> {
++    let .Some(i) = reclaimable_ix(l) else { return .None }
++    let texture = l.bindings[i].texture
++    let _ = try { l.bindings.remove(i)? } catch { _ => return .None }
++    .Some(texture)
++}
++
+ /// Consume one exact, outstanding (epoch, device_gen, serial). Stale and duplicate callbacks are inert.
+ pub fn Leases.complete(mut l: Leases, fence: Fence) -> bool {
+     for i in 0..l.flights.len() {

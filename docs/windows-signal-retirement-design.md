@@ -396,3 +396,78 @@ checks WARP identity, no HWND or app/device data. Native execution is a
 separate, owner-approved, bounded operation; this change does **not** run
 it. Any unexpected rescue failure or remaining close slot is a NO-GO,
 not a reason to force cleanup, repeat or promote desktop routing.
+
+## Strict image release ACK (separate desktop prerequisite)
+
+This child slice replaces early logical reclaim with exact release
+acknowledgment; it does not enable the desktop strict renderer.
+
+- The pinned portable lease tracker adds `peek_reclaimable` and
+  `reclaim_exact`, preserving the original single-scan binding order for
+  the legacy `reclaim`. The additive portable patch rides the existing
+  universally staged composite manifest, avoiding divergent platform
+  staging. Peeking does not remove a binding or change allocation stats.
+- Strict `NativeResourcePool.acquire` now requires a trusted native image
+  key (exact owner, device generation, image slot, monotonically increasing
+  slot incarnation). It reserves the logical binding until the matching
+  native release ACK. A retired slot cannot be rebound even when no GPU
+  flight remains. Strict replacement is allocate/claim a new slot, then
+  retire the old one. The unreleased diagnostic wrapper no longer exposes
+  consuming legacy reclaim or same-slot replacement. Recovery to a new
+  owner requires all exact old-owner resource ACKs; actual removal alone
+  is not an acknowledged COM release. All ordinary `ResourcePool` APIs
+  retain the legacy route.
+- The existing native D3D12 image slot gains one immutable incarnation and
+  a claimed bit. The owner issues the ID on successful upload/claim.
+  Claimed texture cannot be replaced or freed by the legacy raw slot path.
+  `ui_gpu_native_image_release` returns typed Unsupported, Pending, Stale,
+  Released or AlreadyReleased; it checks the exact owner/device/slot/token,
+  refuses any unresolved drain, releases the actual COM reference only on
+  proven same-owner queue completion or actual removal, and stores the
+  last released token for idempotent retries while the slot is empty. New
+  upload clears the last release token and assigns a new incarnation,
+  so an old ACK request cannot release the replacement.
+- The additive Windows-only receipt service carries four scalar identity
+  fields and a typed native release status, not raw pointers. The owner
+  thread calls the exact C release. `WinSession.release_native_image`
+  acknowledges the current strict logical ticket only on Released or
+  AlreadyReleased. Pending/Unsupported/Stale and duplicate/foreign logical
+  tickets do not remove the reservation or alter its counters. The new
+  claim/ACK route remains unsupported on normal desktop builds.
+- The native renderer is still headless diagnostic only. The next native
+  shell custody slice must bind the complete owner graph (including
+  partial creation, DComp, HWND, STA lifetime, native images, pending
+  uploads), and frame admission must reserve the logical/native flight
+  before Execute. The strict adapter must pre-reserve logical allocation
+  capacity **before** native image upload and claim a successful upload
+  immediately, in native allocation order, to avoid an orphan claimed
+  slot on logical rejection. This release slice does not pretend that
+  allocation/close/flight handshake is already finished.
+
+Tests: targeted portable strict release refusal/duplicate/foreign identity,
+binding-order and old resource/Tree regressions; linear clone refusal before
+and after pending. New `fixtures/win-host/retirement_native_release_test.c`
+is a white-box strict headless WARP source fixture. It will test a claimed
+slot against legacy bypass, exact pending native release during a real
+rescue with withheld completion, actual native release/duplicate ACK, and
+stale old incarnation after rebind. It requires the three diagnostic macros
+and includes the actual staged D3D12 source exactly once. No runtime
+execution or production opt-in is included in this child; SDK compilation
+and the separately approved bounded owned test remain future gates.
+
+Final portable source checks for this slice: eight individually selected
+tests passed (five strict including release refusal/duplicate/stale/capacity,
+two ordinary resource/Tree regressions, one exact binding ordering test).
+The before-bind and pending-flight clone-negative tests each refused
+`not_copyable` (picked 1, executed 0, refused 1, exit 2).
+`blood check host_win` passed with the actual updated Windows service ABI
+in a Windows-only source workspace. No native tests were selected or run.
+The final exact portable test log SHA-256 is
+`4f721b7bd4754d326b464f08f44a33b8716bc1d43b0bfb283aebfe488fdda243`;
+the host check log SHA-256 is
+`6df7c4d4ff013dba756ec601a2aac50f7db529170292416bc0225f84d008ad90`.
+The new plan hunk applied to byte-identical pinned source and all changed
+Windows witness/input-authority pre/post manifest entries verified. The
+five existing portable C retirement groups passed. The new actual native
+release fixture remains uncompiled and unrun; none of these results is a
+native runtime or desktop activation claim.
