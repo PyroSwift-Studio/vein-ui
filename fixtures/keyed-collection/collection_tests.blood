@@ -360,3 +360,63 @@ test "named virtual listbox binds actual label and realized keyboard owner" {
     assert l.focused_key(t) == .Some(102u64)
     assert l.selection() is .None && t.take_action() is .None
 }
+
+test "table keyboard destinations retain exactly keyed focus across virtual pages" {
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..100000u64 {
+        data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "row", detail: "value", estimate: 20.0, header: i % 10u64 == 0u64 })
+    }
+    let l = vein_ui_engine.KeyedList.open(move data, 240.0, 80.0, 20.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
+    let t = vein_ui_engine.Tree.open(128u64, 240.0, 80.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    assert l.select(2u64)
+    assert l.request_boundary(false)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    assert !l.complete_request(mut t)
+    confirm(mut t, 1u64)
+    assert l.complete_request(mut t) && t.focused() == l.mounted_action(2u64)
+    assert l.request_page(7u64, true)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    assert !l.complete_request(mut t)
+    confirm(mut t, 2u64)
+    assert l.complete_request(mut t) && t.focused() == l.mounted_action(12u64)
+    assert l.request_page(12u64, false)
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 3u64)
+    assert l.complete_request(mut t) && t.focused() == l.mounted_action(8u64)
+    assert l.request_boundary(true)
+    assert l.realized_count() <= 32u64
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 4u64)
+    assert l.complete_request(mut t) && t.focused() == l.mounted_action(100000u64)
+    assert !l.request_page(100000u64, true)
+    assert l.selection() == .Some(2u64)
+    assert l.request(99999u64, .Activate)
+    l.clear_selection()
+    assert l.selection() is .None
+    l.commit(mut t, mut shell, ui.OutlineText {})?
+    confirm(mut t, 5u64)
+    assert !l.complete_request(mut t) && t.take_action() is .None
+}
+
+test "table keyboard skips a long header-only span and rejects empty selection" {
+    let data: Vec<vein_ui_engine.ListRecord> = []
+    for i in 0u64..100000u64 {
+        data.push(vein_ui_engine.ListRecord { key: i+1u64, label: "row", detail: "value", estimate: 20.0, header: i != 0u64 && i != 99999u64 })
+    }
+    let l = vein_ui_engine.KeyedList.open(move data, 240.0, 80.0, 20.0)?
+    defer vein_ui_engine.KeyedList.close(move l)
+    assert l.request_page(1u64, true)
+    assert l.realized_count() <= 32u64
+    let .Some((key, _)) = l.anchor() else { assert false; return }
+    assert key > 99990u64
+    assert l.request_page(100000u64, false)
+    let .Some((first, _)) = l.anchor() else { assert false; return }
+    assert first == 1u64
+    l.replace([])?
+    assert !l.request_boundary(false) && !l.request_boundary(true)
+    l.replace([vein_ui_engine.ListRecord { key: 1u64, label: "header", detail: "", estimate: 20.0, header: true }])?
+    assert !l.request_boundary(false) && !l.request_page(1u64, true)
+}

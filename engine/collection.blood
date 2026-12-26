@@ -358,6 +358,68 @@ pub fn KeyedList.request_step(mut l: KeyedList, from: u64, forward: bool) -> boo
     }
 }
 
+/// Clear a consumer selection and cancel any pending activation. The new
+/// semantic state must be committed before it can be presented.
+pub fn KeyedList.clear_selection(mut l: KeyedList) {
+    l.pending = .None
+    if l.selected is .Some(_) {
+        l.selected = .None
+        l.bound_revision = .None
+    }
+}
+
+// Prefix count of selectable records, using the existing header Fenwick
+// tree. Binary search by ordinal skips even a long all-header span without
+// visiting or realizing its rows.
+priv fn selectable_before(l: KeyedList, row: u64) -> u64 {
+    row - l.list.heads.top(row).to_u64()
+}
+priv fn selectable_at(l: KeyedList, ordinal: u64) -> Option<u64> {
+    if ordinal >= selectable_before(l, l.count()) { return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = l.count()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if selectable_before(l, mid + 1u64) > ordinal { hi = mid }
+        else { lo = mid + 1u64 }
+    }
+    .Some(lo)
+}
+
+/// Home/End targets the first/last selectable stable key, not a header.
+pub fn KeyedList.request_boundary(mut l: KeyedList, end: bool) -> bool {
+    l.pending = .None
+    let count = selectable_before(l, l.count())
+    if count == 0u64 { return false }
+    let .Some(i) = selectable_at(l, if end { count - 1u64 } else { 0u64 }) else { return false }
+    l.request(l.records[i].key, .Focus)
+}
+
+/// Page distance follows current logical row heights and viewport; skip
+/// headers toward the requested direction, clamp at selectable ends and
+/// never wrap. Focus still requires an exact confirmed current route.
+pub fn KeyedList.request_page(mut l: KeyedList, from: u64, forward: bool) -> bool {
+    l.pending = .None
+    let .Some(i) = l.index.get_cloned(from) else { return false }
+    if l.records[i].header { return false }
+    let ordinal = selectable_before(l, i)
+    let total = selectable_before(l, l.count())
+    let top = l.list.rows.top(i)
+    let target = top + if forward { l.list.view } else { -l.list.view }
+    let at = l.list.rows.seek(target).row
+    let next = if forward {
+        if ordinal + 1u64 >= total { return false }
+        std.num.min<u64>(total - 1u64,
+            std.num.max<u64>(ordinal + 1u64, selectable_before(l, at)))
+    } else {
+        if ordinal == 0u64 { return false }
+        let until = selectable_before(l, at + 1u64)
+        std.num.min<u64>(ordinal - 1u64, if until == 0u64 { 0u64 } else { until - 1u64 })
+    }
+    let .Some(j) = selectable_at(l, next) else { return false }
+    l.request(l.records[j].key, .Focus)
+}
+
 pub fn KeyedList.needs_commit(l: KeyedList) -> bool { l.bound_revision is .None }
 
 /// Logical path of the last committed collection. These ids are not action

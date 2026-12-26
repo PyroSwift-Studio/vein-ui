@@ -60,6 +60,19 @@ authority. Logical test evidence is not physical display or native a11y.
   scrolling, replacement and layout changes cancel the pending request.
   Selection remains a chosen key rather than a recycled positional index.
   Unsupported native semantic actions are still unsupported (#13–15, #56).
+- A table/list consumer may use `request_boundary(end)` for Home/End and
+  `request_page(from, forward)` for PageUp/PageDown. Pass the current
+  confirmed `focused_key(tree)` on keyboard input; these methods choose
+  a stable logical key and schedule exactly the existing deferred Focus
+  request, not activation. Page distance is the current viewport height
+  over existing row estimates/measurements, clamped to selectable endpoints;
+  headers are skipped and edges never wrap. Header-prefix counts and binary
+  search reuse the current Fenwick storage (O(log² N), no full row mounting,
+  no additional record-wide index). `clear_selection()` cancels any pending
+  action, clears the chosen key and invalidates the bound revision when the
+  displayed selection changed. This is an independent keyboard primitive
+  for #144, not a five-column Table/TreeGrid, a single-tab-stop policy or
+  a native accessibility/gauge qualification.
 
 ## Frame test and evidence
 
