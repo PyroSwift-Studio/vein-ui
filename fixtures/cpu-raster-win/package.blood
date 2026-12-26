@@ -1,0 +1,15 @@
+Package {
+    name: "vein_cpu_raster_win"
+    version: "0.1.0"
+    entry: "vein_cpu_raster_win.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "ui.authority" }, Dep { name: "ui.tokens" }, Dep { name: "vein_ui_engine" }]
+    ffi: Ffi {
+        windows: Link {
+            c_sources: ["native.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
+            libs: ["user32","gdi32","psapi","dwrite"]
+        }
+        symbols: ["vein_cpu_open","vein_cpu_wait","vein_cpu_scale","vein_cpu_draws","vein_cpu_submit","vein_cpu_pixel","vein_cpu_ink","vein_cpu_hash","vein_cpu_selftest","vein_cpu_mark","vein_cpu_close"]
+    }
+}

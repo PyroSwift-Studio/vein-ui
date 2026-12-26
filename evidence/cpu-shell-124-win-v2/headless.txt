@@ -1,0 +1,1 @@
+CPU_SHELL_OK partial_glyph_refused=1 atomic=1 fence=0 visible=0 paints=0 no_display_authority=1 read_only_ingress=1 reserved_face_refused=1
