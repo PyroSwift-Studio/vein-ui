@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from win_gate_integrity import audit_native_evidence, ordered_markers_once
+from win_gate_integrity import audit_native_evidence, ordered_markers_once, collect_pipe_ledger
 
 
 CEILINGS = {
@@ -512,6 +512,7 @@ def main() -> int:
         "input_summary": input_sum,
         "sync_burst": sync_burst,
         "pipe_burst": pipe_burst,
+        "pipe_ledger": collect_pipe_ledger(bench_res["lines"]),
         "bench_mem": bench_mem,
         "peak_working_set_bytes": bench_res["peak_working_set_bytes"],
         "peak_private_bytes": bench_res["peak_private_bytes"],
@@ -574,6 +575,7 @@ def main() -> int:
         "completion_marker": ordered_markers_once(live_res["lines"], "LIVE_READY", "LIVE_DONE"),
         "window_cpu_measured": live_res["window_cpu_measured"],
         "live_done": live_done,
+        "pipe_ledger": collect_pipe_ledger(live_res["lines"]),
         "live_app_cpu_pct": live_app_cpu,
         "live_amd_umd_cpu_pct": live_amd_cpu,
         "live_total_cpu_pct": live_total_cpu,
@@ -713,8 +715,8 @@ def main() -> int:
         )
     print(f"Soak Status            : {report['soak_status']} (measured_ns={audit['soak_elapsed_ns']}; requested={args.soak_seconds}s / 7200s)", flush=True)
     print(f"Native evidence complete: {audit['native_evidence_complete']}", flush=True)
-    print("Live receipt ledger    : UNVERIFIED (counts diagnostic only; exact serial matching not established)", flush=True)
-    print("Formal qualification   : BLOCKED_NO_DXGI_PRESENT_WITNESS (fence-poll timings only)", flush=True)
+    print(f"Live exact DXGI ledger : {audit['live_receipt_ledger_verified']} (bench={audit['bench_receipt_ledger_verified']})", flush=True)
+    print("Formal qualification   : BLOCKED_PHYSICAL_SCANOUT_NOT_ESTABLISHED", flush=True)
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(report, indent=2), encoding="utf-8")

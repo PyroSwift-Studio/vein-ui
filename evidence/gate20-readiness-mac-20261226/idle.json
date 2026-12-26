@@ -1,0 +1,61 @@
+{
+  "exit_code": 0,
+  "native_exit_code": 0,
+  "failure_reason": null,
+  "timed_out": false,
+  "cleanup_verified": true,
+  "signal_errors": [],
+  "lines": [
+    "GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0",
+    "IDLE_READY submits0=2 encodes0=2 native_link=1 needs_disarm=0",
+    "IDLE_WINDOW_END wall_ns=8000087583",
+    "IDLE_DONE wall_ns=8000087583 submits_delta=0 encodes_delta=0 disarmed=1 rss_bytes=97370112 leaked_leases=0 leaked_gpu=0",
+    "IDLE_NATIVE before=1 after=1 needs_before=0 needs_after=0 delivered_ticks=0 quiet=1"
+  ],
+  "stderr": "",
+  "soak_markers": [],
+  "wall_ns": 8709377417,
+  "idle_markers": [
+    {
+      "line_index": 1,
+      "observed_ns": 691279375
+    },
+    {
+      "line_index": 2,
+      "observed_ns": 8691511917
+    },
+    {
+      "line_index": 3,
+      "observed_ns": 8700644583
+    }
+  ],
+  "cpu_window": {
+    "start_ns": 691370042,
+    "end_ns": 8577959250,
+    "duration_ns": 7886589208
+  },
+  "total_cpu_ns": 139282000,
+  "total_cpu_pct": 1.5992187883387945,
+  "window_cpu_pct": 0.200676637042866,
+  "ru_maxrss_bytes": 97665024,
+  "rusage_last": {
+    "user_ns": 84179958,
+    "sys_ns": 42232750,
+    "resident_bytes": 97370112,
+    "phys_footprint_bytes": 46892016,
+    "peak_phys_footprint_bytes": 200295408
+  },
+  "footprint": {
+    "footprint_bytes": 47185920,
+    "uma_gpu_dirty_bytes": 7602176,
+    "uma_gpu_clean_bytes": 0,
+    "uma_gpu_reclaimable_bytes": 2342912,
+    "uma_categories": {
+      "IOSurface": 5701632,
+      "IOAccelerator (graphics)": 1409024,
+      "CoreAnimation": 425984,
+      "IOAccelerator": 65536
+    }
+  },
+  "strict_idle_pass": true
+}

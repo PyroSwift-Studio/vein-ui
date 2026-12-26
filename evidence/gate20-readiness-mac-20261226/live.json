@@ -1,0 +1,46 @@
+{
+  "exit_code": 0,
+  "native_exit_code": 0,
+  "failure_reason": null,
+  "timed_out": false,
+  "cleanup_verified": true,
+  "signal_errors": [],
+  "lines": [
+    "LIVE_READY target_frames=900",
+    "LIVE_DONE wall_ns=15012418375 frames=900 receipts=901 intervals=900 dt_p50_ns=16666625 dt_p95_ns=16666709 dt_p99_ns=16671458 jank_16_7ms=9 step_p95_ns=222250 rss_bytes=94142464"
+  ],
+  "stderr": "",
+  "soak_markers": [],
+  "wall_ns": 15581297209,
+  "idle_markers": [],
+  "cpu_window": {
+    "start_ns": 560063084,
+    "end_ns": 15480676959,
+    "duration_ns": 14920613875
+  },
+  "total_cpu_ns": 848746000,
+  "total_cpu_pct": 5.447210130294871,
+  "window_cpu_pct": 4.909118841465897,
+  "ru_maxrss_bytes": 94158848,
+  "rusage_last": {
+    "user_ns": 489755333,
+    "sys_ns": 350650541,
+    "resident_bytes": 93798400,
+    "phys_footprint_bytes": 194216920,
+    "peak_phys_footprint_bytes": 198460376
+  },
+  "footprint": {
+    "footprint_bytes": 198180864,
+    "uma_gpu_dirty_bytes": 11501568,
+    "uma_gpu_clean_bytes": 0,
+    "uma_gpu_reclaimable_bytes": 0,
+    "uma_categories": {
+      "IOSurface": 7208960,
+      "IOAccelerator (graphics)": 3801088,
+      "CoreAnimation": 425984,
+      "IOAccelerator": 65536
+    }
+  },
+  "live_cadence_duration_pass": true,
+  "live_cpu_pass": true
+}

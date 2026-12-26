@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from soak_runner import complete_cycle_sample, complete_frame_sample, main, run_phase_with_probe, verify_soak_receipt
+from soak_runner import complete_cycle_sample, complete_frame_sample, main, run_phase_with_probe, verify_soak_receipt, verified_live_sample, verified_zero_leaks, verified_idle_sample
 
 NS = 1_000_000_000
 
@@ -121,6 +121,49 @@ class FrameSampleTests(unittest.TestCase):
         self.assertFalse(complete_frame_sample({"frames": "60", "receipts": "bad", "intervals": "60"}, 60))
         self.assertFalse(complete_frame_sample({}, 60))
 
+    def test_live_requires_actual_duration_and_cadence(self):
+        summary = {"frames": "180", "receipts": "181", "intervals": "180", "wall_ns": "3000000000", "dt_p95_ns": "16666667"}
+        self.assertTrue(verified_live_sample(summary, 180))
+        for key, bad in (("wall_ns", "100"), ("dt_p95_ns", "33000000"), ("dt_p95_ns", "0")):
+            self.assertFalse(verified_live_sample({**summary, key: bad}, 180))
+        self.assertFalse(verified_live_sample({k:v for k,v in summary.items() if k != "wall_ns"}, 180))
+
+    def test_idle_requires_actual_window_duration_and_native_quiet(self):
+        lines = ["IDLE_READY submits0=1 encodes0=1 native_link=1 needs_disarm=0",
+                 "IDLE_WINDOW_END wall_ns=4000000000",
+                 "IDLE_DONE wall_ns=4000000000 submits_delta=0 encodes_delta=0 disarmed=1 leaked_leases=0 leaked_gpu=0",
+                 "IDLE_NATIVE before=1 after=1 needs_before=0 needs_after=0 delivered_ticks=0 quiet=1"]
+        good = dict(lines=lines, exit_code=0, cleanup_verified=True, wall_ns=6 * NS,
+                    idle_markers=[{"line_index": i, "observed_ns": t} for i,t in enumerate((NS, 5*NS, 5*NS+100_000_000))],
+                    cpu_window={"start_ns": NS+50_000_000, "end_ns": 5*NS-100_000_000, "duration_ns": 3_850_000_000},
+                    window_cpu_pct=0.2, total_cpu_pct=0.1)
+        self.assertTrue(verified_idle_sample(good, 4))
+        for mutant in (
+            {**good, "window_cpu_pct": None}, {**good, "window_cpu_pct": -1},
+            {**good, "window_cpu_pct": float("nan")}, {**good, "wall_ns": 2 * NS},
+            {**good, "lines": [lines[0], lines[1], lines[2].replace("4000000000", "300"), lines[3]]},
+            {**good, "lines": [lines[0], lines[1], lines[2].replace("submits_delta=0", "submits_delta=1"), lines[3]]},
+            {**good, "lines": [lines[0], lines[1], lines[2]+" submits_delta=0", lines[3]]},
+            {**good, "lines": [lines[0], lines[1], lines[2].replace(" leaked_gpu=0", ""), lines[3]]},
+            {**good, "lines": [lines[0], lines[1], lines[2], lines[3].replace("delivered_ticks=0", "delivered_ticks=1")]},
+            {**good, "idle_markers": []}, {**good, "cpu_window": None},
+            {**good, "lines": [lines[0]+" submits0=2", *lines[1:]]},
+            {**good, "cpu_window": {"start_ns": 2*NS, "end_ns": 5*NS, "duration_ns": 3*NS}},
+            {**good, "cpu_window": {"start_ns": NS, "end_ns": 4*NS, "duration_ns": 3*NS}},
+            {**good, "cpu_window": {"start_ns": NS, "end_ns": 5*NS+1, "duration_ns": 4*NS+1}},
+            {**good, "cpu_window": {"start_ns": NS, "end_ns": 5*NS, "duration_ns": 1}},
+            {**good, "idle_markers": [{"line_index": i, "observed_ns": NS} for i in range(3)]},
+            {**good, "lines": [lines[0], lines[1].replace("4000000000", "3999999999"), *lines[2:]]},
+            {**good, "lines": lines[1:]},
+        ):
+            self.assertFalse(verified_idle_sample(mutant, 4), mutant)
+
+    def test_missing_leak_counters_are_not_zero(self):
+        good = {"leaked_leases":"0", "leaked_gpu":"0"}
+        self.assertTrue(verified_zero_leaks(good, good))
+        self.assertFalse(verified_zero_leaks(good, {"leaked_leases":"0"}))
+        self.assertFalse(verified_zero_leaks(good, {**good, "leaked_gpu":"-1"}))
+
 
 class CycleSampleTests(unittest.TestCase):
     def test_skipped_mandatory_phase_is_not_passed(self):
@@ -164,6 +207,22 @@ class PhaseRunnerTests(unittest.TestCase):
             script.write_text(f"#!{sys.executable}\n" + body)
             script.chmod(0o700)
             return run_phase_with_probe(str(script), {}, **kwargs)
+
+    def test_idle_sampling_stops_at_pre_teardown_window_end(self):
+        with patch("soak_runner.read_proc_rusage", return_value={"user_ns": 1, "sys_ns": 1}):
+            result = self.run_script(
+                "import time\nprint('IDLE_READY submits0=1', flush=True)\ntime.sleep(0.7)\n"
+                "print('IDLE_WINDOW_END wall_ns=700000000', flush=True)\ntime.sleep(0.5)\n"
+                "print('IDLE_DONE wall_ns=700000000', flush=True)\ntime.sleep(0.3)\n",
+                ready_prefix="IDLE_READY", timeout_s=3)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(len(result["idle_markers"]), 3)
+        ready, end, done = [m["observed_ns"] for m in result["idle_markers"]]
+        cpu = result["cpu_window"]
+        self.assertLessEqual(ready, cpu["start_ns"])
+        self.assertLessEqual(cpu["end_ns"], end)
+        self.assertGreater(done - cpu["end_ns"], 400_000_000)
+        self.assertGreater(cpu["duration_ns"], 400_000_000)
 
     def test_dual_stream_drain_and_partial_stdout_line(self):
         result = self.run_script("import os\nos.write(1,b'partial')\nos.write(2,b'x'*262144)\nos.write(1,b'-line\\nlast')\n", timeout_s=2)

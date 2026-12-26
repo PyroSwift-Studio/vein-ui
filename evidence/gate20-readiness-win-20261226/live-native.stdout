@@ -1,0 +1,897 @@
+WIN_ADAPTER_INFO vendor=4098 device=29631 is_warp=0 device_gen=1 layer_gen=1 name=AMD Radeon RX 6900 XT
+LIVE_READY target_frames=900
+GATE_PIPE_BACKPRESSURE_TIMEOUT frame=446
+LIVE_DONE wall_ns=14908269300 frames=900 receipts=444 intervals=443 dt_p50_ns=31250000 dt_p95_ns=31250000 dt_p99_ns=62500000 jank_16_7ms=443 step_p95_ns=890600 rss_bytes=76828672
+PIPE_LEDGER host=4294967297 device=1 layer=1 window=1 submitted=447 terminal=445
+PIPE_SUBMIT serial=1 revision=1
+PIPE_SUBMIT serial=2 revision=2
+PIPE_SUBMIT serial=3 revision=3
+PIPE_SUBMIT serial=4 revision=4
+PIPE_SUBMIT serial=5 revision=5
+PIPE_SUBMIT serial=6 revision=6
+PIPE_SUBMIT serial=7 revision=7
+PIPE_SUBMIT serial=8 revision=8
+PIPE_SUBMIT serial=9 revision=9
+PIPE_SUBMIT serial=10 revision=10
+PIPE_SUBMIT serial=11 revision=11
+PIPE_SUBMIT serial=12 revision=12
+PIPE_SUBMIT serial=13 revision=13
+PIPE_SUBMIT serial=14 revision=14
+PIPE_SUBMIT serial=15 revision=15
+PIPE_SUBMIT serial=16 revision=16
+PIPE_SUBMIT serial=17 revision=17
+PIPE_SUBMIT serial=18 revision=18
+PIPE_SUBMIT serial=19 revision=19
+PIPE_SUBMIT serial=20 revision=20
+PIPE_SUBMIT serial=21 revision=21
+PIPE_SUBMIT serial=22 revision=22
+PIPE_SUBMIT serial=23 revision=23
+PIPE_SUBMIT serial=24 revision=24
+PIPE_SUBMIT serial=25 revision=25
+PIPE_SUBMIT serial=26 revision=26
+PIPE_SUBMIT serial=27 revision=27
+PIPE_SUBMIT serial=28 revision=28
+PIPE_SUBMIT serial=29 revision=29
+PIPE_SUBMIT serial=30 revision=30
+PIPE_SUBMIT serial=31 revision=31
+PIPE_SUBMIT serial=32 revision=32
+PIPE_SUBMIT serial=33 revision=33
+PIPE_SUBMIT serial=34 revision=34
+PIPE_SUBMIT serial=35 revision=35
+PIPE_SUBMIT serial=36 revision=36
+PIPE_SUBMIT serial=37 revision=37
+PIPE_SUBMIT serial=38 revision=38
+PIPE_SUBMIT serial=39 revision=39
+PIPE_SUBMIT serial=40 revision=40
+PIPE_SUBMIT serial=41 revision=41
+PIPE_SUBMIT serial=42 revision=42
+PIPE_SUBMIT serial=43 revision=43
+PIPE_SUBMIT serial=44 revision=44
+PIPE_SUBMIT serial=45 revision=45
+PIPE_SUBMIT serial=46 revision=46
+PIPE_SUBMIT serial=47 revision=47
+PIPE_SUBMIT serial=48 revision=48
+PIPE_SUBMIT serial=49 revision=49
+PIPE_SUBMIT serial=50 revision=50
+PIPE_SUBMIT serial=51 revision=51
+PIPE_SUBMIT serial=52 revision=52
+PIPE_SUBMIT serial=53 revision=53
+PIPE_SUBMIT serial=54 revision=54
+PIPE_SUBMIT serial=55 revision=55
+PIPE_SUBMIT serial=56 revision=56
+PIPE_SUBMIT serial=57 revision=57
+PIPE_SUBMIT serial=58 revision=58
+PIPE_SUBMIT serial=59 revision=59
+PIPE_SUBMIT serial=60 revision=60
+PIPE_SUBMIT serial=61 revision=61
+PIPE_SUBMIT serial=62 revision=62
+PIPE_SUBMIT serial=63 revision=63
+PIPE_SUBMIT serial=64 revision=64
+PIPE_SUBMIT serial=65 revision=65
+PIPE_SUBMIT serial=66 revision=66
+PIPE_SUBMIT serial=67 revision=67
+PIPE_SUBMIT serial=68 revision=68
+PIPE_SUBMIT serial=69 revision=69
+PIPE_SUBMIT serial=70 revision=70
+PIPE_SUBMIT serial=71 revision=71
+PIPE_SUBMIT serial=72 revision=72
+PIPE_SUBMIT serial=73 revision=73
+PIPE_SUBMIT serial=74 revision=74
+PIPE_SUBMIT serial=75 revision=75
+PIPE_SUBMIT serial=76 revision=76
+PIPE_SUBMIT serial=77 revision=77
+PIPE_SUBMIT serial=78 revision=78
+PIPE_SUBMIT serial=79 revision=79
+PIPE_SUBMIT serial=80 revision=80
+PIPE_SUBMIT serial=81 revision=81
+PIPE_SUBMIT serial=82 revision=82
+PIPE_SUBMIT serial=83 revision=83
+PIPE_SUBMIT serial=84 revision=84
+PIPE_SUBMIT serial=85 revision=85
+PIPE_SUBMIT serial=86 revision=86
+PIPE_SUBMIT serial=87 revision=87
+PIPE_SUBMIT serial=88 revision=88
+PIPE_SUBMIT serial=89 revision=89
+PIPE_SUBMIT serial=90 revision=90
+PIPE_SUBMIT serial=91 revision=91
+PIPE_SUBMIT serial=92 revision=92
+PIPE_SUBMIT serial=93 revision=93
+PIPE_SUBMIT serial=94 revision=94
+PIPE_SUBMIT serial=95 revision=95
+PIPE_SUBMIT serial=96 revision=96
+PIPE_SUBMIT serial=97 revision=97
+PIPE_SUBMIT serial=98 revision=98
+PIPE_SUBMIT serial=99 revision=99
+PIPE_SUBMIT serial=100 revision=100
+PIPE_SUBMIT serial=101 revision=101
+PIPE_SUBMIT serial=102 revision=102
+PIPE_SUBMIT serial=103 revision=103
+PIPE_SUBMIT serial=104 revision=104
+PIPE_SUBMIT serial=105 revision=105
+PIPE_SUBMIT serial=106 revision=106
+PIPE_SUBMIT serial=107 revision=107
+PIPE_SUBMIT serial=108 revision=108
+PIPE_SUBMIT serial=109 revision=109
+PIPE_SUBMIT serial=110 revision=110
+PIPE_SUBMIT serial=111 revision=111
+PIPE_SUBMIT serial=112 revision=112
+PIPE_SUBMIT serial=113 revision=113
+PIPE_SUBMIT serial=114 revision=114
+PIPE_SUBMIT serial=115 revision=115
+PIPE_SUBMIT serial=116 revision=116
+PIPE_SUBMIT serial=117 revision=117
+PIPE_SUBMIT serial=118 revision=118
+PIPE_SUBMIT serial=119 revision=119
+PIPE_SUBMIT serial=120 revision=120
+PIPE_SUBMIT serial=121 revision=121
+PIPE_SUBMIT serial=122 revision=122
+PIPE_SUBMIT serial=123 revision=123
+PIPE_SUBMIT serial=124 revision=124
+PIPE_SUBMIT serial=125 revision=125
+PIPE_SUBMIT serial=126 revision=126
+PIPE_SUBMIT serial=127 revision=127
+PIPE_SUBMIT serial=128 revision=128
+PIPE_SUBMIT serial=129 revision=129
+PIPE_SUBMIT serial=130 revision=130
+PIPE_SUBMIT serial=131 revision=131
+PIPE_SUBMIT serial=132 revision=132
+PIPE_SUBMIT serial=133 revision=133
+PIPE_SUBMIT serial=134 revision=134
+PIPE_SUBMIT serial=135 revision=135
+PIPE_SUBMIT serial=136 revision=136
+PIPE_SUBMIT serial=137 revision=137
+PIPE_SUBMIT serial=138 revision=138
+PIPE_SUBMIT serial=139 revision=139
+PIPE_SUBMIT serial=140 revision=140
+PIPE_SUBMIT serial=141 revision=141
+PIPE_SUBMIT serial=142 revision=142
+PIPE_SUBMIT serial=143 revision=143
+PIPE_SUBMIT serial=144 revision=144
+PIPE_SUBMIT serial=145 revision=145
+PIPE_SUBMIT serial=146 revision=146
+PIPE_SUBMIT serial=147 revision=147
+PIPE_SUBMIT serial=148 revision=148
+PIPE_SUBMIT serial=149 revision=149
+PIPE_SUBMIT serial=150 revision=150
+PIPE_SUBMIT serial=151 revision=151
+PIPE_SUBMIT serial=152 revision=152
+PIPE_SUBMIT serial=153 revision=153
+PIPE_SUBMIT serial=154 revision=154
+PIPE_SUBMIT serial=155 revision=155
+PIPE_SUBMIT serial=156 revision=156
+PIPE_SUBMIT serial=157 revision=157
+PIPE_SUBMIT serial=158 revision=158
+PIPE_SUBMIT serial=159 revision=159
+PIPE_SUBMIT serial=160 revision=160
+PIPE_SUBMIT serial=161 revision=161
+PIPE_SUBMIT serial=162 revision=162
+PIPE_SUBMIT serial=163 revision=163
+PIPE_SUBMIT serial=164 revision=164
+PIPE_SUBMIT serial=165 revision=165
+PIPE_SUBMIT serial=166 revision=166
+PIPE_SUBMIT serial=167 revision=167
+PIPE_SUBMIT serial=168 revision=168
+PIPE_SUBMIT serial=169 revision=169
+PIPE_SUBMIT serial=170 revision=170
+PIPE_SUBMIT serial=171 revision=171
+PIPE_SUBMIT serial=172 revision=172
+PIPE_SUBMIT serial=173 revision=173
+PIPE_SUBMIT serial=174 revision=174
+PIPE_SUBMIT serial=175 revision=175
+PIPE_SUBMIT serial=176 revision=176
+PIPE_SUBMIT serial=177 revision=177
+PIPE_SUBMIT serial=178 revision=178
+PIPE_SUBMIT serial=179 revision=179
+PIPE_SUBMIT serial=180 revision=180
+PIPE_SUBMIT serial=181 revision=181
+PIPE_SUBMIT serial=182 revision=182
+PIPE_SUBMIT serial=183 revision=183
+PIPE_SUBMIT serial=184 revision=184
+PIPE_SUBMIT serial=185 revision=185
+PIPE_SUBMIT serial=186 revision=186
+PIPE_SUBMIT serial=187 revision=187
+PIPE_SUBMIT serial=188 revision=188
+PIPE_SUBMIT serial=189 revision=189
+PIPE_SUBMIT serial=190 revision=190
+PIPE_SUBMIT serial=191 revision=191
+PIPE_SUBMIT serial=192 revision=192
+PIPE_SUBMIT serial=193 revision=193
+PIPE_SUBMIT serial=194 revision=194
+PIPE_SUBMIT serial=195 revision=195
+PIPE_SUBMIT serial=196 revision=196
+PIPE_SUBMIT serial=197 revision=197
+PIPE_SUBMIT serial=198 revision=198
+PIPE_SUBMIT serial=199 revision=199
+PIPE_SUBMIT serial=200 revision=200
+PIPE_SUBMIT serial=201 revision=201
+PIPE_SUBMIT serial=202 revision=202
+PIPE_SUBMIT serial=203 revision=203
+PIPE_SUBMIT serial=204 revision=204
+PIPE_SUBMIT serial=205 revision=205
+PIPE_SUBMIT serial=206 revision=206
+PIPE_SUBMIT serial=207 revision=207
+PIPE_SUBMIT serial=208 revision=208
+PIPE_SUBMIT serial=209 revision=209
+PIPE_SUBMIT serial=210 revision=210
+PIPE_SUBMIT serial=211 revision=211
+PIPE_SUBMIT serial=212 revision=212
+PIPE_SUBMIT serial=213 revision=213
+PIPE_SUBMIT serial=214 revision=214
+PIPE_SUBMIT serial=215 revision=215
+PIPE_SUBMIT serial=216 revision=216
+PIPE_SUBMIT serial=217 revision=217
+PIPE_SUBMIT serial=218 revision=218
+PIPE_SUBMIT serial=219 revision=219
+PIPE_SUBMIT serial=220 revision=220
+PIPE_SUBMIT serial=221 revision=221
+PIPE_SUBMIT serial=222 revision=222
+PIPE_SUBMIT serial=223 revision=223
+PIPE_SUBMIT serial=224 revision=224
+PIPE_SUBMIT serial=225 revision=225
+PIPE_SUBMIT serial=226 revision=226
+PIPE_SUBMIT serial=227 revision=227
+PIPE_SUBMIT serial=228 revision=228
+PIPE_SUBMIT serial=229 revision=229
+PIPE_SUBMIT serial=230 revision=230
+PIPE_SUBMIT serial=231 revision=231
+PIPE_SUBMIT serial=232 revision=232
+PIPE_SUBMIT serial=233 revision=233
+PIPE_SUBMIT serial=234 revision=234
+PIPE_SUBMIT serial=235 revision=235
+PIPE_SUBMIT serial=236 revision=236
+PIPE_SUBMIT serial=237 revision=237
+PIPE_SUBMIT serial=238 revision=238
+PIPE_SUBMIT serial=239 revision=239
+PIPE_SUBMIT serial=240 revision=240
+PIPE_SUBMIT serial=241 revision=241
+PIPE_SUBMIT serial=242 revision=242
+PIPE_SUBMIT serial=243 revision=243
+PIPE_SUBMIT serial=244 revision=244
+PIPE_SUBMIT serial=245 revision=245
+PIPE_SUBMIT serial=246 revision=246
+PIPE_SUBMIT serial=247 revision=247
+PIPE_SUBMIT serial=248 revision=248
+PIPE_SUBMIT serial=249 revision=249
+PIPE_SUBMIT serial=250 revision=250
+PIPE_SUBMIT serial=251 revision=251
+PIPE_SUBMIT serial=252 revision=252
+PIPE_SUBMIT serial=253 revision=253
+PIPE_SUBMIT serial=254 revision=254
+PIPE_SUBMIT serial=255 revision=255
+PIPE_SUBMIT serial=256 revision=256
+PIPE_SUBMIT serial=257 revision=257
+PIPE_SUBMIT serial=258 revision=258
+PIPE_SUBMIT serial=259 revision=259
+PIPE_SUBMIT serial=260 revision=260
+PIPE_SUBMIT serial=261 revision=261
+PIPE_SUBMIT serial=262 revision=262
+PIPE_SUBMIT serial=263 revision=263
+PIPE_SUBMIT serial=264 revision=264
+PIPE_SUBMIT serial=265 revision=265
+PIPE_SUBMIT serial=266 revision=266
+PIPE_SUBMIT serial=267 revision=267
+PIPE_SUBMIT serial=268 revision=268
+PIPE_SUBMIT serial=269 revision=269
+PIPE_SUBMIT serial=270 revision=270
+PIPE_SUBMIT serial=271 revision=271
+PIPE_SUBMIT serial=272 revision=272
+PIPE_SUBMIT serial=273 revision=273
+PIPE_SUBMIT serial=274 revision=274
+PIPE_SUBMIT serial=275 revision=275
+PIPE_SUBMIT serial=276 revision=276
+PIPE_SUBMIT serial=277 revision=277
+PIPE_SUBMIT serial=278 revision=278
+PIPE_SUBMIT serial=279 revision=279
+PIPE_SUBMIT serial=280 revision=280
+PIPE_SUBMIT serial=281 revision=281
+PIPE_SUBMIT serial=282 revision=282
+PIPE_SUBMIT serial=283 revision=283
+PIPE_SUBMIT serial=284 revision=284
+PIPE_SUBMIT serial=285 revision=285
+PIPE_SUBMIT serial=286 revision=286
+PIPE_SUBMIT serial=287 revision=287
+PIPE_SUBMIT serial=288 revision=288
+PIPE_SUBMIT serial=289 revision=289
+PIPE_SUBMIT serial=290 revision=290
+PIPE_SUBMIT serial=291 revision=291
+PIPE_SUBMIT serial=292 revision=292
+PIPE_SUBMIT serial=293 revision=293
+PIPE_SUBMIT serial=294 revision=294
+PIPE_SUBMIT serial=295 revision=295
+PIPE_SUBMIT serial=296 revision=296
+PIPE_SUBMIT serial=297 revision=297
+PIPE_SUBMIT serial=298 revision=298
+PIPE_SUBMIT serial=299 revision=299
+PIPE_SUBMIT serial=300 revision=300
+PIPE_SUBMIT serial=301 revision=301
+PIPE_SUBMIT serial=302 revision=302
+PIPE_SUBMIT serial=303 revision=303
+PIPE_SUBMIT serial=304 revision=304
+PIPE_SUBMIT serial=305 revision=305
+PIPE_SUBMIT serial=306 revision=306
+PIPE_SUBMIT serial=307 revision=307
+PIPE_SUBMIT serial=308 revision=308
+PIPE_SUBMIT serial=309 revision=309
+PIPE_SUBMIT serial=310 revision=310
+PIPE_SUBMIT serial=311 revision=311
+PIPE_SUBMIT serial=312 revision=312
+PIPE_SUBMIT serial=313 revision=313
+PIPE_SUBMIT serial=314 revision=314
+PIPE_SUBMIT serial=315 revision=315
+PIPE_SUBMIT serial=316 revision=316
+PIPE_SUBMIT serial=317 revision=317
+PIPE_SUBMIT serial=318 revision=318
+PIPE_SUBMIT serial=319 revision=319
+PIPE_SUBMIT serial=320 revision=320
+PIPE_SUBMIT serial=321 revision=321
+PIPE_SUBMIT serial=322 revision=322
+PIPE_SUBMIT serial=323 revision=323
+PIPE_SUBMIT serial=324 revision=324
+PIPE_SUBMIT serial=325 revision=325
+PIPE_SUBMIT serial=326 revision=326
+PIPE_SUBMIT serial=327 revision=327
+PIPE_SUBMIT serial=328 revision=328
+PIPE_SUBMIT serial=329 revision=329
+PIPE_SUBMIT serial=330 revision=330
+PIPE_SUBMIT serial=331 revision=331
+PIPE_SUBMIT serial=332 revision=332
+PIPE_SUBMIT serial=333 revision=333
+PIPE_SUBMIT serial=334 revision=334
+PIPE_SUBMIT serial=335 revision=335
+PIPE_SUBMIT serial=336 revision=336
+PIPE_SUBMIT serial=337 revision=337
+PIPE_SUBMIT serial=338 revision=338
+PIPE_SUBMIT serial=339 revision=339
+PIPE_SUBMIT serial=340 revision=340
+PIPE_SUBMIT serial=341 revision=341
+PIPE_SUBMIT serial=342 revision=342
+PIPE_SUBMIT serial=343 revision=343
+PIPE_SUBMIT serial=344 revision=344
+PIPE_SUBMIT serial=345 revision=345
+PIPE_SUBMIT serial=346 revision=346
+PIPE_SUBMIT serial=347 revision=347
+PIPE_SUBMIT serial=348 revision=348
+PIPE_SUBMIT serial=349 revision=349
+PIPE_SUBMIT serial=350 revision=350
+PIPE_SUBMIT serial=351 revision=351
+PIPE_SUBMIT serial=352 revision=352
+PIPE_SUBMIT serial=353 revision=353
+PIPE_SUBMIT serial=354 revision=354
+PIPE_SUBMIT serial=355 revision=355
+PIPE_SUBMIT serial=356 revision=356
+PIPE_SUBMIT serial=357 revision=357
+PIPE_SUBMIT serial=358 revision=358
+PIPE_SUBMIT serial=359 revision=359
+PIPE_SUBMIT serial=360 revision=360
+PIPE_SUBMIT serial=361 revision=361
+PIPE_SUBMIT serial=362 revision=362
+PIPE_SUBMIT serial=363 revision=363
+PIPE_SUBMIT serial=364 revision=364
+PIPE_SUBMIT serial=365 revision=365
+PIPE_SUBMIT serial=366 revision=366
+PIPE_SUBMIT serial=367 revision=367
+PIPE_SUBMIT serial=368 revision=368
+PIPE_SUBMIT serial=369 revision=369
+PIPE_SUBMIT serial=370 revision=370
+PIPE_SUBMIT serial=371 revision=371
+PIPE_SUBMIT serial=372 revision=372
+PIPE_SUBMIT serial=373 revision=373
+PIPE_SUBMIT serial=374 revision=374
+PIPE_SUBMIT serial=375 revision=375
+PIPE_SUBMIT serial=376 revision=376
+PIPE_SUBMIT serial=377 revision=377
+PIPE_SUBMIT serial=378 revision=378
+PIPE_SUBMIT serial=379 revision=379
+PIPE_SUBMIT serial=380 revision=380
+PIPE_SUBMIT serial=381 revision=381
+PIPE_SUBMIT serial=382 revision=382
+PIPE_SUBMIT serial=383 revision=383
+PIPE_SUBMIT serial=384 revision=384
+PIPE_SUBMIT serial=385 revision=385
+PIPE_SUBMIT serial=386 revision=386
+PIPE_SUBMIT serial=387 revision=387
+PIPE_SUBMIT serial=388 revision=388
+PIPE_SUBMIT serial=389 revision=389
+PIPE_SUBMIT serial=390 revision=390
+PIPE_SUBMIT serial=391 revision=391
+PIPE_SUBMIT serial=392 revision=392
+PIPE_SUBMIT serial=393 revision=393
+PIPE_SUBMIT serial=394 revision=394
+PIPE_SUBMIT serial=395 revision=395
+PIPE_SUBMIT serial=396 revision=396
+PIPE_SUBMIT serial=397 revision=397
+PIPE_SUBMIT serial=398 revision=398
+PIPE_SUBMIT serial=399 revision=399
+PIPE_SUBMIT serial=400 revision=400
+PIPE_SUBMIT serial=401 revision=401
+PIPE_SUBMIT serial=402 revision=402
+PIPE_SUBMIT serial=403 revision=403
+PIPE_SUBMIT serial=404 revision=404
+PIPE_SUBMIT serial=405 revision=405
+PIPE_SUBMIT serial=406 revision=406
+PIPE_SUBMIT serial=407 revision=407
+PIPE_SUBMIT serial=408 revision=408
+PIPE_SUBMIT serial=409 revision=409
+PIPE_SUBMIT serial=410 revision=410
+PIPE_SUBMIT serial=411 revision=411
+PIPE_SUBMIT serial=412 revision=412
+PIPE_SUBMIT serial=413 revision=413
+PIPE_SUBMIT serial=414 revision=414
+PIPE_SUBMIT serial=415 revision=415
+PIPE_SUBMIT serial=416 revision=416
+PIPE_SUBMIT serial=417 revision=417
+PIPE_SUBMIT serial=418 revision=418
+PIPE_SUBMIT serial=419 revision=419
+PIPE_SUBMIT serial=420 revision=420
+PIPE_SUBMIT serial=421 revision=421
+PIPE_SUBMIT serial=422 revision=422
+PIPE_SUBMIT serial=423 revision=423
+PIPE_SUBMIT serial=424 revision=424
+PIPE_SUBMIT serial=425 revision=425
+PIPE_SUBMIT serial=426 revision=426
+PIPE_SUBMIT serial=427 revision=427
+PIPE_SUBMIT serial=428 revision=428
+PIPE_SUBMIT serial=429 revision=429
+PIPE_SUBMIT serial=430 revision=430
+PIPE_SUBMIT serial=431 revision=431
+PIPE_SUBMIT serial=432 revision=432
+PIPE_SUBMIT serial=433 revision=433
+PIPE_SUBMIT serial=434 revision=434
+PIPE_SUBMIT serial=435 revision=435
+PIPE_SUBMIT serial=436 revision=436
+PIPE_SUBMIT serial=437 revision=437
+PIPE_SUBMIT serial=438 revision=438
+PIPE_SUBMIT serial=439 revision=439
+PIPE_SUBMIT serial=440 revision=440
+PIPE_SUBMIT serial=441 revision=441
+PIPE_SUBMIT serial=442 revision=442
+PIPE_SUBMIT serial=443 revision=443
+PIPE_SUBMIT serial=444 revision=444
+PIPE_SUBMIT serial=445 revision=445
+PIPE_SUBMIT serial=446 revision=446
+PIPE_SUBMIT serial=447 revision=447
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=1 revision=1 status=1 flags=1 presented_ns=52606468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=2 revision=2 status=1 flags=1 presented_ns=52606531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=3 revision=3 status=1 flags=1 presented_ns=52606562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=4 revision=4 status=1 flags=1 presented_ns=52606593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=5 revision=5 status=1 flags=1 presented_ns=52606656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=6 revision=6 status=3 flags=0 presented_ns=0
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=7 revision=7 status=1 flags=1 presented_ns=52606718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=8 revision=8 status=1 flags=1 presented_ns=52606781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=9 revision=9 status=1 flags=1 presented_ns=52606812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=10 revision=10 status=1 flags=1 presented_ns=52606843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=11 revision=11 status=1 flags=1 presented_ns=52606875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=12 revision=12 status=1 flags=1 presented_ns=52606906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=13 revision=13 status=1 flags=1 presented_ns=52606937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=14 revision=14 status=1 flags=1 presented_ns=52606968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=15 revision=15 status=1 flags=1 presented_ns=52607000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=16 revision=16 status=1 flags=1 presented_ns=52607031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=17 revision=17 status=1 flags=1 presented_ns=52607062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=18 revision=18 status=1 flags=1 presented_ns=52607093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=19 revision=19 status=1 flags=1 presented_ns=52607125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=20 revision=20 status=1 flags=1 presented_ns=52607156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=21 revision=21 status=1 flags=1 presented_ns=52607187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=22 revision=22 status=1 flags=1 presented_ns=52607218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=23 revision=23 status=1 flags=1 presented_ns=52607250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=24 revision=24 status=1 flags=1 presented_ns=52607281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=25 revision=25 status=1 flags=1 presented_ns=52607312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=26 revision=26 status=1 flags=1 presented_ns=52607343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=27 revision=27 status=1 flags=1 presented_ns=52607375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=28 revision=28 status=1 flags=1 presented_ns=52607406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=29 revision=29 status=1 flags=1 presented_ns=52607437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=30 revision=30 status=1 flags=1 presented_ns=52607468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=31 revision=31 status=1 flags=1 presented_ns=52607500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=32 revision=32 status=1 flags=1 presented_ns=52607531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=33 revision=33 status=1 flags=1 presented_ns=52607562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=34 revision=34 status=1 flags=1 presented_ns=52607593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=35 revision=35 status=1 flags=1 presented_ns=52607625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=36 revision=36 status=1 flags=1 presented_ns=52607656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=37 revision=37 status=1 flags=1 presented_ns=52607687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=38 revision=38 status=1 flags=1 presented_ns=52607718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=39 revision=39 status=1 flags=1 presented_ns=52607750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=40 revision=40 status=1 flags=1 presented_ns=52607781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=41 revision=41 status=1 flags=1 presented_ns=52607812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=42 revision=42 status=1 flags=1 presented_ns=52607843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=43 revision=43 status=1 flags=1 presented_ns=52607875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=44 revision=44 status=1 flags=1 presented_ns=52607906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=45 revision=45 status=1 flags=1 presented_ns=52607937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=46 revision=46 status=1 flags=1 presented_ns=52607968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=47 revision=47 status=1 flags=1 presented_ns=52608000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=48 revision=48 status=1 flags=1 presented_ns=52608031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=49 revision=49 status=1 flags=1 presented_ns=52608062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=50 revision=50 status=1 flags=1 presented_ns=52608093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=51 revision=51 status=1 flags=1 presented_ns=52608125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=52 revision=52 status=1 flags=1 presented_ns=52608156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=53 revision=53 status=1 flags=1 presented_ns=52608187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=54 revision=54 status=1 flags=1 presented_ns=52608218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=55 revision=55 status=1 flags=1 presented_ns=52608250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=56 revision=56 status=1 flags=1 presented_ns=52608281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=57 revision=57 status=1 flags=1 presented_ns=52608312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=58 revision=58 status=1 flags=1 presented_ns=52608343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=59 revision=59 status=1 flags=1 presented_ns=52608375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=60 revision=60 status=1 flags=1 presented_ns=52608406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=61 revision=61 status=1 flags=1 presented_ns=52608437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=62 revision=62 status=1 flags=1 presented_ns=52608468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=63 revision=63 status=1 flags=1 presented_ns=52608500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=64 revision=64 status=1 flags=1 presented_ns=52608531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=65 revision=65 status=1 flags=1 presented_ns=52608562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=66 revision=66 status=1 flags=1 presented_ns=52608593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=67 revision=67 status=1 flags=1 presented_ns=52608625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=68 revision=68 status=1 flags=1 presented_ns=52608656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=69 revision=69 status=1 flags=1 presented_ns=52608687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=70 revision=70 status=1 flags=1 presented_ns=52608718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=71 revision=71 status=1 flags=1 presented_ns=52608750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=72 revision=72 status=1 flags=1 presented_ns=52608781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=73 revision=73 status=1 flags=1 presented_ns=52608812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=74 revision=74 status=1 flags=1 presented_ns=52608843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=75 revision=75 status=1 flags=1 presented_ns=52608875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=76 revision=76 status=1 flags=1 presented_ns=52608906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=77 revision=77 status=1 flags=1 presented_ns=52608937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=78 revision=78 status=1 flags=1 presented_ns=52608968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=79 revision=79 status=1 flags=1 presented_ns=52609000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=80 revision=80 status=1 flags=1 presented_ns=52609031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=81 revision=81 status=1 flags=1 presented_ns=52609062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=82 revision=82 status=1 flags=1 presented_ns=52609093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=83 revision=83 status=1 flags=1 presented_ns=52609125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=84 revision=84 status=1 flags=1 presented_ns=52609156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=85 revision=85 status=1 flags=1 presented_ns=52609187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=86 revision=86 status=1 flags=1 presented_ns=52609218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=87 revision=87 status=1 flags=1 presented_ns=52609250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=88 revision=88 status=1 flags=1 presented_ns=52609281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=89 revision=89 status=1 flags=1 presented_ns=52609312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=90 revision=90 status=1 flags=1 presented_ns=52609343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=91 revision=91 status=1 flags=1 presented_ns=52609375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=92 revision=92 status=1 flags=1 presented_ns=52609406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=93 revision=93 status=1 flags=1 presented_ns=52609437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=94 revision=94 status=1 flags=1 presented_ns=52609468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=95 revision=95 status=1 flags=1 presented_ns=52609500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=96 revision=96 status=1 flags=1 presented_ns=52609531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=97 revision=97 status=1 flags=1 presented_ns=52609562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=98 revision=98 status=1 flags=1 presented_ns=52609593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=99 revision=99 status=1 flags=1 presented_ns=52609625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=100 revision=100 status=1 flags=1 presented_ns=52609656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=101 revision=101 status=1 flags=1 presented_ns=52609687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=102 revision=102 status=1 flags=1 presented_ns=52609718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=103 revision=103 status=1 flags=1 presented_ns=52609750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=104 revision=104 status=1 flags=1 presented_ns=52609781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=105 revision=105 status=1 flags=1 presented_ns=52609812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=106 revision=106 status=1 flags=1 presented_ns=52609843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=107 revision=107 status=1 flags=1 presented_ns=52609875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=108 revision=108 status=1 flags=1 presented_ns=52609906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=109 revision=109 status=1 flags=1 presented_ns=52609937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=110 revision=110 status=1 flags=1 presented_ns=52609968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=111 revision=111 status=1 flags=1 presented_ns=52610000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=112 revision=112 status=1 flags=1 presented_ns=52610031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=113 revision=113 status=1 flags=1 presented_ns=52610062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=114 revision=114 status=1 flags=1 presented_ns=52610093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=115 revision=115 status=1 flags=1 presented_ns=52610125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=116 revision=116 status=1 flags=1 presented_ns=52610156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=117 revision=117 status=1 flags=1 presented_ns=52610187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=118 revision=118 status=1 flags=1 presented_ns=52610218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=119 revision=119 status=1 flags=1 presented_ns=52610250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=120 revision=120 status=1 flags=1 presented_ns=52610281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=121 revision=121 status=1 flags=1 presented_ns=52610312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=122 revision=122 status=1 flags=1 presented_ns=52610343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=123 revision=123 status=1 flags=1 presented_ns=52610375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=124 revision=124 status=1 flags=1 presented_ns=52610406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=125 revision=125 status=1 flags=1 presented_ns=52610437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=126 revision=126 status=1 flags=1 presented_ns=52610468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=127 revision=127 status=1 flags=1 presented_ns=52610500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=128 revision=128 status=1 flags=1 presented_ns=52610531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=129 revision=129 status=1 flags=1 presented_ns=52610562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=130 revision=130 status=1 flags=1 presented_ns=52610593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=131 revision=131 status=1 flags=1 presented_ns=52610625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=132 revision=132 status=1 flags=1 presented_ns=52610656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=133 revision=133 status=1 flags=1 presented_ns=52610687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=134 revision=134 status=1 flags=1 presented_ns=52610718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=135 revision=135 status=1 flags=1 presented_ns=52610750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=136 revision=136 status=1 flags=1 presented_ns=52610781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=137 revision=137 status=1 flags=1 presented_ns=52610812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=138 revision=138 status=1 flags=1 presented_ns=52610843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=139 revision=139 status=1 flags=1 presented_ns=52610875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=140 revision=140 status=1 flags=1 presented_ns=52610906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=141 revision=141 status=1 flags=1 presented_ns=52610937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=142 revision=142 status=1 flags=1 presented_ns=52610968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=143 revision=143 status=1 flags=1 presented_ns=52611000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=144 revision=144 status=1 flags=1 presented_ns=52611031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=145 revision=145 status=1 flags=1 presented_ns=52611062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=146 revision=146 status=1 flags=1 presented_ns=52611093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=147 revision=147 status=1 flags=1 presented_ns=52611125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=148 revision=148 status=1 flags=1 presented_ns=52611156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=149 revision=149 status=1 flags=1 presented_ns=52611187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=150 revision=150 status=1 flags=1 presented_ns=52611218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=151 revision=151 status=1 flags=1 presented_ns=52611250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=152 revision=152 status=1 flags=1 presented_ns=52611281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=153 revision=153 status=1 flags=1 presented_ns=52611312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=154 revision=154 status=1 flags=1 presented_ns=52611343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=155 revision=155 status=1 flags=1 presented_ns=52611375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=156 revision=156 status=1 flags=1 presented_ns=52611406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=157 revision=157 status=1 flags=1 presented_ns=52611437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=158 revision=158 status=1 flags=1 presented_ns=52611468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=159 revision=159 status=1 flags=1 presented_ns=52611500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=160 revision=160 status=1 flags=1 presented_ns=52611531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=161 revision=161 status=1 flags=1 presented_ns=52611562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=162 revision=162 status=1 flags=1 presented_ns=52611593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=163 revision=163 status=1 flags=1 presented_ns=52611625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=164 revision=164 status=1 flags=1 presented_ns=52611656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=165 revision=165 status=1 flags=1 presented_ns=52611687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=166 revision=166 status=1 flags=1 presented_ns=52611718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=167 revision=167 status=1 flags=1 presented_ns=52611750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=168 revision=168 status=1 flags=1 presented_ns=52611781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=169 revision=169 status=1 flags=1 presented_ns=52611812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=170 revision=170 status=1 flags=1 presented_ns=52611843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=171 revision=171 status=1 flags=1 presented_ns=52611875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=172 revision=172 status=1 flags=1 presented_ns=52611906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=173 revision=173 status=1 flags=1 presented_ns=52611937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=174 revision=174 status=1 flags=1 presented_ns=52611968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=175 revision=175 status=1 flags=1 presented_ns=52612000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=176 revision=176 status=1 flags=1 presented_ns=52612031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=177 revision=177 status=1 flags=1 presented_ns=52612062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=178 revision=178 status=1 flags=1 presented_ns=52612093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=179 revision=179 status=1 flags=1 presented_ns=52612125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=180 revision=180 status=1 flags=1 presented_ns=52612156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=181 revision=181 status=1 flags=1 presented_ns=52612187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=182 revision=182 status=1 flags=1 presented_ns=52612218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=183 revision=183 status=1 flags=1 presented_ns=52612250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=184 revision=184 status=1 flags=1 presented_ns=52612281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=185 revision=185 status=1 flags=1 presented_ns=52612312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=186 revision=186 status=1 flags=1 presented_ns=52612343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=187 revision=187 status=1 flags=1 presented_ns=52612375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=188 revision=188 status=1 flags=1 presented_ns=52612406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=189 revision=189 status=1 flags=1 presented_ns=52612437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=190 revision=190 status=1 flags=1 presented_ns=52612468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=191 revision=191 status=1 flags=1 presented_ns=52612500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=192 revision=192 status=1 flags=1 presented_ns=52612531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=193 revision=193 status=1 flags=1 presented_ns=52612562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=194 revision=194 status=1 flags=1 presented_ns=52612593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=195 revision=195 status=1 flags=1 presented_ns=52612625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=196 revision=196 status=1 flags=1 presented_ns=52612656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=197 revision=197 status=1 flags=1 presented_ns=52612687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=198 revision=198 status=1 flags=1 presented_ns=52612718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=199 revision=199 status=1 flags=1 presented_ns=52612750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=200 revision=200 status=1 flags=1 presented_ns=52612781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=201 revision=201 status=1 flags=1 presented_ns=52612812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=202 revision=202 status=1 flags=1 presented_ns=52612843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=203 revision=203 status=1 flags=1 presented_ns=52612875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=204 revision=204 status=1 flags=1 presented_ns=52612906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=205 revision=205 status=1 flags=1 presented_ns=52612937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=206 revision=206 status=1 flags=1 presented_ns=52612968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=207 revision=207 status=1 flags=1 presented_ns=52613000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=208 revision=208 status=1 flags=1 presented_ns=52613031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=209 revision=209 status=1 flags=1 presented_ns=52613062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=210 revision=210 status=1 flags=1 presented_ns=52613093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=211 revision=211 status=1 flags=1 presented_ns=52613125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=212 revision=212 status=1 flags=1 presented_ns=52613156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=213 revision=213 status=1 flags=1 presented_ns=52613187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=214 revision=214 status=1 flags=1 presented_ns=52613218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=215 revision=215 status=1 flags=1 presented_ns=52613250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=216 revision=216 status=1 flags=1 presented_ns=52613281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=217 revision=217 status=1 flags=1 presented_ns=52613312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=218 revision=218 status=1 flags=1 presented_ns=52613343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=219 revision=219 status=1 flags=1 presented_ns=52613375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=220 revision=220 status=1 flags=1 presented_ns=52613406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=221 revision=221 status=1 flags=1 presented_ns=52613437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=222 revision=222 status=1 flags=1 presented_ns=52613468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=223 revision=223 status=1 flags=1 presented_ns=52613500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=224 revision=224 status=1 flags=1 presented_ns=52613531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=225 revision=225 status=1 flags=1 presented_ns=52613562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=226 revision=226 status=1 flags=1 presented_ns=52613593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=227 revision=227 status=1 flags=1 presented_ns=52613625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=228 revision=228 status=1 flags=1 presented_ns=52613656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=229 revision=229 status=1 flags=1 presented_ns=52613687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=230 revision=230 status=1 flags=1 presented_ns=52613718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=231 revision=231 status=1 flags=1 presented_ns=52613750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=232 revision=232 status=1 flags=1 presented_ns=52613781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=233 revision=233 status=1 flags=1 presented_ns=52613812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=234 revision=234 status=1 flags=1 presented_ns=52613843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=235 revision=235 status=1 flags=1 presented_ns=52613875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=236 revision=236 status=1 flags=1 presented_ns=52613906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=237 revision=237 status=1 flags=1 presented_ns=52613937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=238 revision=238 status=1 flags=1 presented_ns=52613968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=239 revision=239 status=1 flags=1 presented_ns=52614000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=240 revision=240 status=1 flags=1 presented_ns=52614031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=241 revision=241 status=1 flags=1 presented_ns=52614062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=242 revision=242 status=1 flags=1 presented_ns=52614093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=243 revision=243 status=1 flags=1 presented_ns=52614125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=244 revision=244 status=1 flags=1 presented_ns=52614156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=245 revision=245 status=1 flags=1 presented_ns=52614187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=246 revision=246 status=1 flags=1 presented_ns=52614218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=247 revision=247 status=1 flags=1 presented_ns=52614250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=248 revision=248 status=1 flags=1 presented_ns=52614281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=249 revision=249 status=1 flags=1 presented_ns=52614312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=250 revision=250 status=1 flags=1 presented_ns=52614343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=251 revision=251 status=1 flags=1 presented_ns=52614375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=252 revision=252 status=1 flags=1 presented_ns=52614406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=253 revision=253 status=1 flags=1 presented_ns=52614437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=254 revision=254 status=1 flags=1 presented_ns=52614468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=255 revision=255 status=1 flags=1 presented_ns=52614500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=256 revision=256 status=1 flags=1 presented_ns=52614531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=257 revision=257 status=1 flags=1 presented_ns=52614562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=258 revision=258 status=1 flags=1 presented_ns=52614593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=259 revision=259 status=1 flags=1 presented_ns=52614625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=260 revision=260 status=1 flags=1 presented_ns=52614656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=261 revision=261 status=1 flags=1 presented_ns=52614687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=262 revision=262 status=1 flags=1 presented_ns=52614718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=263 revision=263 status=1 flags=1 presented_ns=52614750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=264 revision=264 status=1 flags=1 presented_ns=52614781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=265 revision=265 status=1 flags=1 presented_ns=52614812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=266 revision=266 status=1 flags=1 presented_ns=52614843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=267 revision=267 status=1 flags=1 presented_ns=52614875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=268 revision=268 status=1 flags=1 presented_ns=52614906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=269 revision=269 status=1 flags=1 presented_ns=52614937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=270 revision=270 status=1 flags=1 presented_ns=52614968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=271 revision=271 status=1 flags=1 presented_ns=52615000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=272 revision=272 status=1 flags=1 presented_ns=52615031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=273 revision=273 status=1 flags=1 presented_ns=52615062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=274 revision=274 status=1 flags=1 presented_ns=52615093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=275 revision=275 status=1 flags=1 presented_ns=52615125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=276 revision=276 status=1 flags=1 presented_ns=52615156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=277 revision=277 status=1 flags=1 presented_ns=52615187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=278 revision=278 status=1 flags=1 presented_ns=52615218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=279 revision=279 status=1 flags=1 presented_ns=52615250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=280 revision=280 status=1 flags=1 presented_ns=52615281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=281 revision=281 status=1 flags=1 presented_ns=52615312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=282 revision=282 status=1 flags=1 presented_ns=52615343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=283 revision=283 status=1 flags=1 presented_ns=52615375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=284 revision=284 status=1 flags=1 presented_ns=52615406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=285 revision=285 status=1 flags=1 presented_ns=52615437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=286 revision=286 status=1 flags=1 presented_ns=52615468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=287 revision=287 status=1 flags=1 presented_ns=52615500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=288 revision=288 status=1 flags=1 presented_ns=52615531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=289 revision=289 status=1 flags=1 presented_ns=52615562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=290 revision=290 status=1 flags=1 presented_ns=52615593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=291 revision=291 status=1 flags=1 presented_ns=52615625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=292 revision=292 status=1 flags=1 presented_ns=52615656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=293 revision=293 status=1 flags=1 presented_ns=52615687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=294 revision=294 status=1 flags=1 presented_ns=52615718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=295 revision=295 status=1 flags=1 presented_ns=52615750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=296 revision=296 status=1 flags=1 presented_ns=52615781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=297 revision=297 status=1 flags=1 presented_ns=52615812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=298 revision=298 status=1 flags=1 presented_ns=52615843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=299 revision=299 status=1 flags=1 presented_ns=52615875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=300 revision=300 status=1 flags=1 presented_ns=52615906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=301 revision=301 status=1 flags=1 presented_ns=52615937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=302 revision=302 status=1 flags=1 presented_ns=52615968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=303 revision=303 status=1 flags=1 presented_ns=52616000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=304 revision=304 status=1 flags=1 presented_ns=52616031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=305 revision=305 status=1 flags=1 presented_ns=52616062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=306 revision=306 status=1 flags=1 presented_ns=52616093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=307 revision=307 status=1 flags=1 presented_ns=52616125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=308 revision=308 status=1 flags=1 presented_ns=52616156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=309 revision=309 status=1 flags=1 presented_ns=52616187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=310 revision=310 status=1 flags=1 presented_ns=52616218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=311 revision=311 status=1 flags=1 presented_ns=52616250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=312 revision=312 status=1 flags=1 presented_ns=52616281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=313 revision=313 status=1 flags=1 presented_ns=52616312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=314 revision=314 status=1 flags=1 presented_ns=52616343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=315 revision=315 status=1 flags=1 presented_ns=52616375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=316 revision=316 status=1 flags=1 presented_ns=52616406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=317 revision=317 status=1 flags=1 presented_ns=52616437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=318 revision=318 status=1 flags=1 presented_ns=52616468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=319 revision=319 status=1 flags=1 presented_ns=52616500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=320 revision=320 status=1 flags=1 presented_ns=52616531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=321 revision=321 status=1 flags=1 presented_ns=52616562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=322 revision=322 status=1 flags=1 presented_ns=52616593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=323 revision=323 status=1 flags=1 presented_ns=52616625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=324 revision=324 status=1 flags=1 presented_ns=52616656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=325 revision=325 status=1 flags=1 presented_ns=52616687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=326 revision=326 status=1 flags=1 presented_ns=52616718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=327 revision=327 status=1 flags=1 presented_ns=52616750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=328 revision=328 status=1 flags=1 presented_ns=52616781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=329 revision=329 status=1 flags=1 presented_ns=52616812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=330 revision=330 status=1 flags=1 presented_ns=52616843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=331 revision=331 status=1 flags=1 presented_ns=52616875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=332 revision=332 status=1 flags=1 presented_ns=52616906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=333 revision=333 status=1 flags=1 presented_ns=52616937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=334 revision=334 status=1 flags=1 presented_ns=52616968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=335 revision=335 status=1 flags=1 presented_ns=52617000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=336 revision=336 status=1 flags=1 presented_ns=52617031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=337 revision=337 status=1 flags=1 presented_ns=52617062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=338 revision=338 status=1 flags=1 presented_ns=52617093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=339 revision=339 status=1 flags=1 presented_ns=52617125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=340 revision=340 status=1 flags=1 presented_ns=52617156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=341 revision=341 status=1 flags=1 presented_ns=52617187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=342 revision=342 status=1 flags=1 presented_ns=52617218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=343 revision=343 status=1 flags=1 presented_ns=52617250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=344 revision=344 status=1 flags=1 presented_ns=52617281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=345 revision=345 status=1 flags=1 presented_ns=52617312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=346 revision=346 status=1 flags=1 presented_ns=52617343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=347 revision=347 status=1 flags=1 presented_ns=52617375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=348 revision=348 status=1 flags=1 presented_ns=52617406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=349 revision=349 status=1 flags=1 presented_ns=52617437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=350 revision=350 status=1 flags=1 presented_ns=52617468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=351 revision=351 status=1 flags=1 presented_ns=52617500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=352 revision=352 status=1 flags=1 presented_ns=52617531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=353 revision=353 status=1 flags=1 presented_ns=52617562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=354 revision=354 status=1 flags=1 presented_ns=52617593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=355 revision=355 status=1 flags=1 presented_ns=52617625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=356 revision=356 status=1 flags=1 presented_ns=52617656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=357 revision=357 status=1 flags=1 presented_ns=52617687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=358 revision=358 status=1 flags=1 presented_ns=52617718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=359 revision=359 status=1 flags=1 presented_ns=52617750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=360 revision=360 status=1 flags=1 presented_ns=52617781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=361 revision=361 status=1 flags=1 presented_ns=52617812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=362 revision=362 status=1 flags=1 presented_ns=52617843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=363 revision=363 status=1 flags=1 presented_ns=52617875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=364 revision=364 status=1 flags=1 presented_ns=52617906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=365 revision=365 status=1 flags=1 presented_ns=52617937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=366 revision=366 status=1 flags=1 presented_ns=52617968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=367 revision=367 status=1 flags=1 presented_ns=52618000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=368 revision=368 status=1 flags=1 presented_ns=52618031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=369 revision=369 status=1 flags=1 presented_ns=52618062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=370 revision=370 status=1 flags=1 presented_ns=52618093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=371 revision=371 status=1 flags=1 presented_ns=52618125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=372 revision=372 status=1 flags=1 presented_ns=52618156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=373 revision=373 status=1 flags=1 presented_ns=52618187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=374 revision=374 status=1 flags=1 presented_ns=52618218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=375 revision=375 status=1 flags=1 presented_ns=52618250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=376 revision=376 status=1 flags=1 presented_ns=52618281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=377 revision=377 status=1 flags=1 presented_ns=52618312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=378 revision=378 status=1 flags=1 presented_ns=52618343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=379 revision=379 status=1 flags=1 presented_ns=52618375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=380 revision=380 status=1 flags=1 presented_ns=52618406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=381 revision=381 status=1 flags=1 presented_ns=52618437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=382 revision=382 status=1 flags=1 presented_ns=52618468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=383 revision=383 status=1 flags=1 presented_ns=52618500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=384 revision=384 status=1 flags=1 presented_ns=52618531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=385 revision=385 status=1 flags=1 presented_ns=52618562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=386 revision=386 status=1 flags=1 presented_ns=52618593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=387 revision=387 status=1 flags=1 presented_ns=52618625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=388 revision=388 status=1 flags=1 presented_ns=52618656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=389 revision=389 status=1 flags=1 presented_ns=52618687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=390 revision=390 status=1 flags=1 presented_ns=52618718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=391 revision=391 status=1 flags=1 presented_ns=52618750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=392 revision=392 status=1 flags=1 presented_ns=52618781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=393 revision=393 status=1 flags=1 presented_ns=52618812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=394 revision=394 status=1 flags=1 presented_ns=52618843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=395 revision=395 status=1 flags=1 presented_ns=52618875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=396 revision=396 status=1 flags=1 presented_ns=52618906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=397 revision=397 status=1 flags=1 presented_ns=52618937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=398 revision=398 status=1 flags=1 presented_ns=52618968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=399 revision=399 status=1 flags=1 presented_ns=52619000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=400 revision=400 status=1 flags=1 presented_ns=52619031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=401 revision=401 status=1 flags=1 presented_ns=52619062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=402 revision=402 status=1 flags=1 presented_ns=52619093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=403 revision=403 status=1 flags=1 presented_ns=52619125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=404 revision=404 status=1 flags=1 presented_ns=52619156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=405 revision=405 status=1 flags=1 presented_ns=52619187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=406 revision=406 status=1 flags=1 presented_ns=52619218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=407 revision=407 status=1 flags=1 presented_ns=52619250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=408 revision=408 status=1 flags=1 presented_ns=52619281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=409 revision=409 status=1 flags=1 presented_ns=52619312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=410 revision=410 status=1 flags=1 presented_ns=52619343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=411 revision=411 status=1 flags=1 presented_ns=52619375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=412 revision=412 status=1 flags=1 presented_ns=52619406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=413 revision=413 status=1 flags=1 presented_ns=52619437500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=414 revision=414 status=1 flags=1 presented_ns=52619468750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=415 revision=415 status=1 flags=1 presented_ns=52619500000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=416 revision=416 status=1 flags=1 presented_ns=52619531250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=417 revision=417 status=1 flags=1 presented_ns=52619562500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=418 revision=418 status=1 flags=1 presented_ns=52619593750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=419 revision=419 status=1 flags=1 presented_ns=52619625000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=420 revision=420 status=1 flags=1 presented_ns=52619656250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=421 revision=421 status=1 flags=1 presented_ns=52619687500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=422 revision=422 status=1 flags=1 presented_ns=52619718750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=423 revision=423 status=1 flags=1 presented_ns=52619750000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=424 revision=424 status=1 flags=1 presented_ns=52619781250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=425 revision=425 status=1 flags=1 presented_ns=52619812500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=426 revision=426 status=1 flags=1 presented_ns=52619843750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=427 revision=427 status=1 flags=1 presented_ns=52619875000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=428 revision=428 status=1 flags=1 presented_ns=52619906250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=429 revision=429 status=1 flags=1 presented_ns=52619937500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=430 revision=430 status=1 flags=1 presented_ns=52619968750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=431 revision=431 status=1 flags=1 presented_ns=52620000000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=432 revision=432 status=1 flags=1 presented_ns=52620031250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=433 revision=433 status=1 flags=1 presented_ns=52620062500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=434 revision=434 status=1 flags=1 presented_ns=52620093750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=435 revision=435 status=1 flags=1 presented_ns=52620125000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=436 revision=436 status=1 flags=1 presented_ns=52620156250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=437 revision=437 status=1 flags=1 presented_ns=52620187500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=438 revision=438 status=1 flags=1 presented_ns=52620218750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=439 revision=439 status=1 flags=1 presented_ns=52620250000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=440 revision=440 status=1 flags=1 presented_ns=52620281250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=441 revision=441 status=1 flags=1 presented_ns=52620312500000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=442 revision=442 status=1 flags=1 presented_ns=52620343750000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=443 revision=443 status=1 flags=1 presented_ns=52620375000000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=444 revision=444 status=1 flags=1 presented_ns=52620406250000
+PIPE_TERMINAL host=4294967297 device=1 layer=1 window=1 serial=445 revision=445 status=1 flags=1 presented_ns=52620468750000

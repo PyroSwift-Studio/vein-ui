@@ -811,7 +811,7 @@ priv fn WinGateHost.poll_receipt(mut s: WinGateHost) -> u8 needs { ui.WindowHost
         if rec.status == ui.WIN_RECEIPT_PENDING { continue }
         s.pending = .None
         s.last_finalized_serial = rec.submit_serial
-        if rec.status == ui.WIN_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 {
+        if rec.status == ui.WIN_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 && rec.flags == ui.WIN_RECEIPT_FLAG_PRESENTED_TIME {
             let fr = vein_ui_engine.FrameReceipt {
                 host_handle: rec.host_handle
                 device_gen: rec.device_gen
@@ -1057,89 +1057,123 @@ priv fn draw_pipelined_10k(st: PipelinedState, mut v: ui.View<u64>) {
     v.end(move g_root)
 }
 
-priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Vec<u64>, u64, u64) needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Clock } {
+@derive(Copy)
+priv struct WinPipeSubmit { serial: u64, revision: u64 }
+
+priv struct WinPipeLedger {
+    ident: ui.WinReceiptIdentity
+    submitted: Vec<WinPipeSubmit> = []
+    terminal: Vec<ui.WinReceiptRecord> = []
+}
+
+// A terminal slot belongs to one exact submit, not merely the same device.
+// Preserve every terminal record (including a mismatch) for the external verifier.
+priv fn accept_win_pipe_receipt(mut pending: Vec<WinPipeSubmit>, mut ledger: WinPipeLedger,
+    mut times: Vec<u64>, rec: ui.WinReceiptRecord) -> bool {
+    if rec.status == ui.WIN_RECEIPT_PENDING { return false }
+    ledger.terminal.push(rec)
+    let ident = ledger.ident
+    if rec.host_handle != ident.host_handle || rec.device_gen != ident.device_gen ||
+       rec.layer_gen != ident.layer_gen || rec.window_id != 1u64 { return false }
+    for i in 0u64..pending.len() {
+        let p = pending[i]
+        if p.serial == rec.submit_serial && p.revision == rec.stamp_rev {
+            let _ = pending.try_remove(i)
+            if rec.status == ui.WIN_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 &&
+               rec.flags == ui.WIN_RECEIPT_FLAG_PRESENTED_TIME {
+                times.push(rec.presented_ns)
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn emit_win_pipe_ledger(ledger: WinPipeLedger) needs { std.sys.Stdio } {
+    let id = ledger.ident
+    log_out("PIPE_LEDGER host=${id.host_handle} device=${id.device_gen} layer=${id.layer_gen} window=1 submitted=${ledger.submitted.len()} terminal=${ledger.terminal.len()}")
+    for p in ledger.submitted {
+        log_out("PIPE_SUBMIT serial=${p.serial} revision=${p.revision}")
+    }
+    for r in ledger.terminal {
+        log_out("PIPE_TERMINAL host=${r.host_handle} device=${r.device_gen} layer=${r.layer_gen} window=${r.window_id} serial=${r.submit_serial} revision=${r.stamp_rev} status=${r.status} flags=${r.flags} presented_ns=${r.presented_ns}")
+    }
+}
+
+priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Vec<u64>, u64, u64, WinPipeLedger) needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Clock } {
     let dts: Vec<u64> = []
     let steps: Vec<u64> = []
+    let ledger = WinPipeLedger { ident: ui.WinReceiptIdentity.default(), submitted: [], terminal: [] }
     let win = ui.Window.open(480.0, 460.0, "Vein Win Pipelined 60Hz 10k", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
-    if !win.is_open() { return (move dts, move steps, 0u64, 0u64) }
+    if !win.is_open() { return (move dts, move steps, 0u64, 0u64, move ledger) }
     let handle = win.host_handle()
     let .Some(ident) = query_win_identity(handle) else {
         win.close()
-        return (move dts, move steps, 0u64, 0u64)
+        return (move dts, move steps, 0u64, 0u64, move ledger)
     }
+    ledger.ident = ident
     let scene = ui.Scene.open<u64>(128u64, 480.0, 460.0)
     let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
     let rec_buf = [ui.WinReceiptRecord.default(); 64]
+    let pending: Vec<WinPipeSubmit> = Vec.with_capacity<WinPipeSubmit>(2u64)
+    let presented_times: Vec<u64> = []
 
-    // Warm up until Win32/DComp maps and delivers a real presented_ns > 0.
-    let last_pt: u64 = 0u64
+    // Warm up until an exact, witnessed presentation settles. Failed warmup
+    // attempts cannot be used as the live timing baseline.
     let rev: u64 = 1u64
     for _w in 0u64..10u64 {
         let st0 = PipelinedState { epoch: rev, selected_bucket: 0u8, realized_first: 0u64, realized_end: 10u64, max_count: 800u64, total_records: RECORD_COUNT, width: 440.0 }
+        scene.invalidate()
         let k0 = scene.step_with(st0, mut win, ui.OutlineText {}, draw_pipelined_10k)
-        let _ = ui.WinReceiptHost.arm(handle, 1u64, rev)
+        let warm_serial = ui.WinReceiptHost.arm(handle, 1u64, rev)
+        if warm_serial == 0u64 { break }
+        let p = WinPipeSubmit { serial: warm_serial, revision: rev }
+        pending.push(p)
+        ledger.submitted.push(p)
         rev += 1u64
         let empty: [u8; 0] = []
         let _ = win.flush(empty, k0, true)
         for _p in 0u64..90u64 {
             let n = ui.WinReceiptHost.poll(handle, mut rec_buf)
-            for i in 0u64..n {
-                if rec_buf[i].status == ui.WIN_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    last_pt = rec_buf[i].presented_ns
-                } else if rec_buf[i].status == ui.WIN_RECEIPT_DROPPED {
-                    break
-                }
-            }
-            if last_pt > 0u64 { break }
+            for i in 0u64..n { let _ = accept_win_pipe_receipt(mut pending, mut ledger, mut presented_times, rec_buf[i]) }
+            if pending.len() == 0u64 { break }
             let _ = win.poll(8u64, mut ev)
         }
-        if last_pt > 0u64 { break }
+        if presented_times.len() == 1u64 && pending.len() == 0u64 && ledger.terminal.len() == 1u64 { break }
+        if pending.len() != 0u64 { break }
+        ledger.submitted = []
+        ledger.terminal = []
+        presented_times.truncate(0u64)
     }
-
-    let _ = ui.WinReceiptHost.poll(handle, mut rec_buf)
-    let presented_times: Vec<u64> = []
-    if last_pt > 0u64 { presented_times.push(last_pt) }
+    if presented_times.len() != 1u64 || pending.len() != 0u64 || ledger.submitted.len() != 1u64 || ledger.terminal.len() != 1u64 {
+        log_out("GATE_PIPE_WARMUP_FAILED")
+        scene.close(); win.close()
+        return (move dts, move steps, 0u64, 0u64, move ledger)
+    }
 
     if emit_ready {
         log_win_adapter(handle)
         log_out("LIVE_READY target_frames=$frames")
     }
-    let in_flight: u64 = 0u64
-    let target_period_ns: u64 = 16_000_000u64
+    let target_period_ns: u64 = 16_666_667u64
     let t_loop0 = std.perf.now_ns()
     let next_due = t_loop0
 
     for f in 0u64..frames {
         let now = std.perf.now_ns()
-        if now < next_due {
-            std.time.sleep(std.time.nanos(next_due - now))
-        }
+        if now < next_due { std.time.sleep(std.time.nanos(next_due - now)) }
         let _ = win.poll(0u64, mut ev)
         let nr0 = ui.WinReceiptHost.poll(handle, mut rec_buf)
-        for i in 0u64..nr0 {
-            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.WIN_RECEIPT_PENDING {
-                if in_flight > 0u64 { in_flight -= 1u64 }
-                if rec_buf[i].status == ui.WIN_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    presented_times.push(rec_buf[i].presented_ns)
-                }
-            }
-        }
+        for i in 0u64..nr0 { let _ = accept_win_pipe_receipt(mut pending, mut ledger, mut presented_times, rec_buf[i]) }
         let bp_spins: u64 = 0u64
-        while in_flight >= 2u64 && bp_spins < 200u64 {
+        while pending.len() >= 2u64 && bp_spins < 200u64 {
             let _ = win.poll(0u64, mut ev)
             std.time.sleep(std.time.millis(2))
             let nr = ui.WinReceiptHost.poll(handle, mut rec_buf)
-            for i in 0u64..nr {
-                if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.WIN_RECEIPT_PENDING {
-                    if in_flight > 0u64 { in_flight -= 1u64 }
-                    if rec_buf[i].status == ui.WIN_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                        presented_times.push(rec_buf[i].presented_ns)
-                    }
-                }
-            }
+            for i in 0u64..nr { let _ = accept_win_pipe_receipt(mut pending, mut ledger, mut presented_times, rec_buf[i]) }
             bp_spins += 1u64
         }
-
+        if pending.len() >= 2u64 { log_out("GATE_PIPE_BACKPRESSURE_TIMEOUT frame=$f"); break }
         let t_s0 = std.perf.now_ns()
         let first_row = (f * 3u64) % (RECORD_COUNT - 20u64)
         let st_f = PipelinedState {
@@ -1151,42 +1185,36 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
             total_records: RECORD_COUNT
             width: 440.0
         }
+        // The frozen workload changes its epoch/chart/rows every requested frame.
+        scene.invalidate()
         let kf = scene.step_with(st_f, mut win, ui.OutlineText {}, draw_pipelined_10k)
         let ser = ui.WinReceiptHost.arm(handle, 1u64, rev)
+        if ser == 0u64 { log_out("GATE_PIPE_ARM_FAILED frame=$f"); break }
+        let p = WinPipeSubmit { serial: ser, revision: rev }
+        pending.push(p)
+        ledger.submitted.push(p)
         rev += 1u64
         let empty: [u8; 0] = []
         let _ = win.flush(empty, kf, true)
         steps.push(std.perf.now_ns() - t_s0)
-        if ser > 0u64 { in_flight += 1u64 }
         next_due += target_period_ns
         let after = std.perf.now_ns()
         if next_due + target_period_ns < after { next_due = after }
     }
-
     for _drain in 0u64..120u64 {
-        if in_flight == 0u64 { break }
+        if pending.len() == 0u64 { break }
         let _ = win.poll(4u64, mut ev)
         let nr = ui.WinReceiptHost.poll(handle, mut rec_buf)
-        for i in 0u64..nr {
-            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.WIN_RECEIPT_PENDING {
-                if in_flight > 0u64 { in_flight -= 1u64 }
-                if rec_buf[i].status == ui.WIN_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    presented_times.push(rec_buf[i].presented_ns)
-                }
-            }
-        }
+        for i in 0u64..nr { let _ = accept_win_pipe_receipt(mut pending, mut ledger, mut presented_times, rec_buf[i]) }
     }
-
     let loop_wall_ns = std.perf.now_ns() - t_loop0
-    scene.close()
-    win.close()
-
+    scene.close(); win.close()
     presented_times.sort()
     for i in 1u64..presented_times.len() {
         let dt = presented_times[i] - presented_times[i - 1u64]
         if dt > 0u64 { dts.push(dt) }
     }
-    (move dts, move steps, presented_times.len(), loop_wall_ns)
+    (move dts, move steps, presented_times.len(), loop_wall_ns, move ledger)
 }
 
 priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Clock } fails { vein_ui_engine.KeyError } {
@@ -1360,7 +1388,7 @@ priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, st
     let (lk1, lk2) = WinGateHost.teardown_and_close(move s)
     vein_ui_engine.KeyedList.close(move l)
 
-    let (pipe_dts, pipe_steps, pipe_receipts, _pipe_wall_ns) = run_pipelined_60hz_burst(60u64, false)
+    let (pipe_dts, pipe_steps, pipe_receipts, pipe_wall_ns, pipe_ledger) = run_pipelined_60hz_burst(60u64, false)
     let pipe_jank16 = count_over_ns(pipe_dts, CEILING_FRAME_INTERVAL_P95_NS)
     let pipe_jank33 = count_over_ns(pipe_dts, 33_333_333u64)
     pipe_dts.sort()
@@ -1373,7 +1401,8 @@ priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, st
     let pst_p95 = percentile_u64(pipe_steps, 95u64)
     let pst_p99 = percentile_u64(pipe_steps, 99u64)
     let pst_max = if pipe_steps.len() > 0u64 { pipe_steps[pipe_steps.len() - 1u64] } else { 0u64 }
-    log_out("PIPE_BURST frames=60 receipts=$pipe_receipts intervals=${pipe_dts.len()} dt_p50_ns=$pdt_p50 dt_p95_ns=$pdt_p95 dt_p99_ns=$pdt_p99 dt_max_ns=$pdt_max jank_16_7ms=$pipe_jank16 jank_33_3ms=$pipe_jank33 step_p50_ns=$pst_p50 step_p95_ns=$pst_p95 step_p99_ns=$pst_p99 step_max_ns=$pst_max")
+    log_out("PIPE_BURST wall_ns=$pipe_wall_ns frames=60 receipts=$pipe_receipts intervals=${pipe_dts.len()} dt_p50_ns=$pdt_p50 dt_p95_ns=$pdt_p95 dt_p99_ns=$pdt_p99 dt_max_ns=$pdt_max jank_16_7ms=$pipe_jank16 jank_33_3ms=$pipe_jank33 step_p50_ns=$pst_p50 step_p95_ns=$pst_p95 step_p99_ns=$pst_p99 step_max_ns=$pst_max")
+    emit_win_pipe_ledger(pipe_ledger)
 
     let rss_now = std.perf.rss_bytes() ?? 0u64
     let peak_rss = std.perf.peak_rss_bytes() ?? rss_now
@@ -1450,7 +1479,7 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.WinRec
 
 priv fn run_live_probe(live_seconds: u64) -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio, std.sys.Clock } {
     let target_frames = live_seconds * 60u64
-    let (dts, steps, receipts, wall_ns) = run_pipelined_60hz_burst(target_frames, true)
+    let (dts, steps, receipts, wall_ns, pipe_ledger) = run_pipelined_60hz_burst(target_frames, true)
     let jank16 = count_over_ns(dts, CEILING_FRAME_INTERVAL_P95_NS)
     dts.sort()
     steps.sort()
@@ -1460,7 +1489,8 @@ priv fn run_live_probe(live_seconds: u64) -> u8 needs { ui.WindowHost, ui.WinRec
     let st_p95 = percentile_u64(steps, 95u64)
     let rss_now = std.perf.rss_bytes() ?? 0u64
     log_out("LIVE_DONE wall_ns=$wall_ns frames=$target_frames receipts=$receipts intervals=${dts.len()} dt_p50_ns=$dt_p50 dt_p95_ns=$dt_p95 dt_p99_ns=$dt_p99 jank_16_7ms=$jank16 step_p95_ns=$st_p95 rss_bytes=$rss_now")
-    if receipts > 0u64 { 0u8 } else { 1u8 }
+    emit_win_pipe_ledger(pipe_ledger)
+    if receipts == target_frames + 1u64 && dts.len() == target_frames { 0u8 } else { 1u8 }
 }
 
 priv fn run_soak(soak_seconds: u64) -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
@@ -1605,6 +1635,30 @@ priv fn confirm_gate_fake(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authorit
     }
     assert t.confirm_with_receipt(fr)
     stamp
+}
+
+test "Windows pipe ledger never retires a foreign or duplicate frame" {
+    let ident = ui.WinReceiptIdentity { host_handle: 9u64, device_gen: 2u64, layer_gen: 3u64 }
+    let ledger = WinPipeLedger { ident, submitted: [], terminal: [] }
+    let p = WinPipeSubmit { serial: 10u64, revision: 20u64 }
+    let q = WinPipeSubmit { serial: 11u64, revision: 21u64 }
+    let pending: Vec<WinPipeSubmit> = [p, q]
+    let times: Vec<u64> = []
+    let rec = ui.WinReceiptRecord { host_handle: 9u64, device_gen: 2u64, layer_gen: 3u64, window_id: 1u64,
+        stamp_rev: 20u64, submit_serial: 10u64, presented_ns: 100u64,
+        status: ui.WIN_RECEIPT_DISPLAYED, flags: ui.WIN_RECEIPT_FLAG_PRESENTED_TIME }
+    assert !accept_win_pipe_receipt(mut pending, mut ledger, mut times, ui.WinReceiptRecord { stamp_rev: 99u64, ..rec })
+    assert pending.len() == 2u64 && times.len() == 0u64
+    assert !accept_win_pipe_receipt(mut pending, mut ledger, mut times, ui.WinReceiptRecord { layer_gen: 4u64, ..rec })
+    assert pending.len() == 2u64 && times.len() == 0u64
+    assert accept_win_pipe_receipt(mut pending, mut ledger, mut times, rec)
+    assert pending.len() == 1u64 && times.len() == 1u64 && times[0u64] == 100u64
+    assert !accept_win_pipe_receipt(mut pending, mut ledger, mut times, rec)
+    assert pending.len() == 1u64 && times.len() == 1u64
+    assert accept_win_pipe_receipt(mut pending, mut ledger, mut times, ui.WinReceiptRecord { submit_serial: 11u64,
+        stamp_rev: 21u64, status: ui.WIN_RECEIPT_UNKNOWN, presented_ns: 0u64, flags: 0u32, ..rec })
+    assert pending.len() == 0u64 && times.len() == 1u64
+    assert ledger.terminal.len() == 5u64
 }
 
 test "frozen 10k workload and Windows ceilings reject regressions honestly without fudging" {

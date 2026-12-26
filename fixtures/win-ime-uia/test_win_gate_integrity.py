@@ -1,7 +1,7 @@
 """Offline positive/negative acceptance evidence tests; no Windows device needed."""
 import unittest
 
-from win_gate_integrity import audit_native_evidence, ordered_markers_once
+from win_gate_integrity import audit_native_evidence, ordered_markers_once, collect_pipe_ledger, verify_pipe_ledger
 
 
 CEILINGS = {
@@ -19,12 +19,12 @@ def good_report(seconds=60):
     bench = {
         **complete,
         "bench_mem": dict(leak),
-        "sync_burst": {"frames": "60", "failed": "0", "dt_p95_ns": "16000000"},
-        "pipe_burst": {"frames": "60", "dt_p95_ns": "16000000"},
+        "sync_burst": {"frames": "60", "failed": "0", "dt_p95_ns": "16666667"},
+        "pipe_burst": {"wall_ns": "1000000000", "frames": "60", "dt_p95_ns": "16666667"},
     }
     for prefix, count in (("cold", 10), ("input", 20)):
         bench[prefix + "_trials"] = [{"idx": str(i), "ns": "1000", "ok": "1"} for i in range(count)]
-        bench[prefix + "_summary"] = {"trials": str(count), "passed": str(count), "failed": "0"}
+        bench[prefix + "_summary"] = {"trials": str(count), "passed": str(count), "failed": "0", "p95_ns": "1000"}
     ticks = [
         {"tick": str(i), "elapsed_s": str(i + 1), "frames": str(60 * (i + 1))}
         for i in range(seconds)
@@ -46,7 +46,7 @@ def good_report(seconds=60):
                 "live_app_cpu_pct": 0.0,
                 "live_done": {
                     "frames": "900", "receipts": "901", "intervals": "900",
-                    "wall_ns": "15000000000", "dt_p95_ns": "16000000",
+                    "wall_ns": "15000000000", "dt_p95_ns": "16666667",
                 },
             },
             "cycles": {
@@ -59,6 +59,14 @@ def good_report(seconds=60):
             },
         },
     }
+
+
+def valid_ledger(frames, step_ns=16_666_667):
+    n = frames + 1
+    lines = [f"PIPE_LEDGER host=9 device=2 layer=3 window=1 submitted={n} terminal={n}"]
+    lines += [f"PIPE_SUBMIT serial={100+i} revision={200+i}" for i in range(n)]
+    lines += [f"PIPE_TERMINAL host=9 device=2 layer=3 window=1 serial={100+i} revision={200+i} status=1 flags=1 presented_ns={1000000000+step_ns*i}" for i in range(n)]
+    return lines
 
 
 class GateEvidenceTests(unittest.TestCase):
@@ -90,11 +98,57 @@ class GateEvidenceTests(unittest.TestCase):
         self.assertTrue(result["full_2h_soak_complete"])
         self.assertTrue(result["native_evidence_complete"])
         self.assertEqual(result["soak_status"], "COMPLETE_2H_SOAK")
-        self.assertEqual(result["physical_display_witness"], "BLOCKED_NO_DXGI_PRESENT_WITNESS")
+        self.assertEqual(result["physical_display_witness"], "BLOCKED_PHYSICAL_SCANOUT_NOT_ESTABLISHED")
         self.assertTrue(result["diagnostic_metrics_pass"])
         self.assertFalse(result["live_receipt_ledger_verified"])
         self.assertFalse(result["strict_scoped_evidence_pass"])
         self.assertFalse(result["formal_qualification_pass"])
+
+    def test_exact_native_ledger_is_verified_but_not_physical(self):
+        r = good_report()
+        bench, live = r["phases"]["bench"], r["phases"]["live"]
+        bench["pipe_burst"].update(receipts="61", intervals="60")
+        bench["pipe_ledger"] = collect_pipe_ledger(valid_ledger(60))
+        live["pipe_ledger"] = collect_pipe_ledger(valid_ledger(900))
+        result = audit_native_evidence(r, CEILINGS)
+        self.assertTrue(result["live_receipt_ledger_verified"])
+        self.assertTrue(result["bench_receipt_ledger_verified"])
+        self.assertTrue(result["strict_scoped_evidence_pass"])
+        self.assertFalse(result["formal_qualification_pass"])
+
+    def test_ledger_rejects_duplicate_foreign_wrong_stamp_flags_and_timestamp(self):
+        summary = {"wall_ns": "33333334", "frames": "2", "receipts": "3", "intervals": "2", "dt_p95_ns": "16666667"}
+        base = valid_ledger(2)
+        self.assertTrue(verify_pipe_ledger(collect_pipe_ledger(base), 2, summary))
+        for field, bad in (("host", "host=10"), ("device", "device=1"), ("layer", "layer=4"),
+                           ("window", "window=2"), ("serial", "serial=100"), ("revision", "revision=999"),
+                           ("status", "status=3"), ("flags", "flags=5"), ("presented_ns", "presented_ns=1000000000")):
+            row = base[-1].split()
+            row = [bad if token.startswith(field+"=") else token for token in row]
+            self.assertFalse(verify_pipe_ledger(collect_pipe_ledger(base[:-1]+[" ".join(row)]), 2, summary), field)
+        self.assertFalse(verify_pipe_ledger(collect_pipe_ledger(base+[base[0]]), 2, summary))
+        self.assertFalse(verify_pipe_ledger(collect_pipe_ledger(base[:-1]), 2, summary))
+        self.assertFalse(verify_pipe_ledger(collect_pipe_ledger(base[:-1]+[base[-1]+" flags=1"]), 2, summary))
+        self.assertFalse(verify_pipe_ledger(collect_pipe_ledger(base), 2, {**summary, "dt_p95_ns":"1"}))
+
+    def test_live_ledger_span_must_cohere_with_wall_and_nominal_period(self):
+        r = good_report()
+        phase = r["phases"]["live"]
+        summary = phase["live_done"]
+        for step in (1, 16_666, 16_666_667_000, 16_000_000):
+            phase["pipe_ledger"] = collect_pipe_ledger(valid_ledger(900, step))
+            self.assertFalse(verify_pipe_ledger(phase["pipe_ledger"], 900, {**summary, "dt_p95_ns": str(step)}), step)
+        ledger = collect_pipe_ledger(valid_ledger(900))
+        self.assertTrue(verify_pipe_ledger(ledger, 900, summary))
+        for wall_ns in ("1000000000", "16000000000", "0"):
+            self.assertFalse(verify_pipe_ledger(ledger, 900, {**summary, "wall_ns": wall_ns}))
+        self.assertFalse(verify_pipe_ledger(ledger, 900, {k:v for k,v in summary.items() if k != "wall_ns"}))
+
+    def test_trial_summary_must_match_raw_samples(self):
+        r = good_report()
+        r["phases"]["bench"]["input_trials"][-1]["ns"] = "123000000"
+        r["phases"]["bench"]["input_trials"][-2]["ns"] = "123000000"
+        self.assertFalse(audit_native_evidence(r, CEILINGS)["native_evidence_complete"])
 
     def test_requested_2h_but_short_execution_fails(self):
         r = good_report(15)

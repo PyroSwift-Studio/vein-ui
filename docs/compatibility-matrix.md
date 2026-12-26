@@ -1,5 +1,7 @@
 # Vein UI Cross-Host Compatibility Matrix & Performance Gate (`#20`, `#21`)
 
+> **Current formal #20/#21 status: NO-GO.** The qualification labels and measured comparison tables below are historical scoped results, not a current release certification. Latest exact evidence, limitations, and the ordered prerelease plan are in [Desktop RC readiness](desktop-release-readiness.md). The #122/#126 functional native receipts do not qualify physical scanout, physical IME, the live timing gate or the full 2-hour soak.
+
 **Status:** **Multi-Host Release Matrix (`#21` Convergence)** — qualified across **macOS `arm64` (Apple M5 Max, Metal)**, **Windows `x64` (AMD Radeon RX 6900 XT D3D12 + WARP, IMM32, COM UIA + live `NVDA`)**, **Linux `x64` isolated `weston`/`Xvfb`/Headless (`wgpu-native v29.0.1.1` + Mesa `llvmpipe` `VulkanLavapipe`, `fcitx5`/`ibus`, `at-spi2`/`orca`)**, and **Web (`Stack 4` `#91`–`#95`, Chromium WebGPU Apple `metal-3` + Canvas 2D)**.
 
 **Explicit Remaining External Boundaries (Preserved Without Overclaim):**
