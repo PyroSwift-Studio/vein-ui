@@ -1,0 +1,13 @@
+CYCLE_SAMPLE cycle=1 ok=1 cold_ns=224141416 cycle_ns=247473750 rss_bytes=98795520 heap_bytes=7109972 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=10 ok=1 cold_ns=94338417 cycle_ns=121295792 rss_bytes=103579648 heap_bytes=57873112 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=20 ok=1 cold_ns=60635875 cycle_ns=84054833 rss_bytes=104071168 heap_bytes=116175592 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=30 ok=1 cold_ns=89056208 cycle_ns=118828875 rss_bytes=104300544 heap_bytes=172749808 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=40 ok=1 cold_ns=86558208 cycle_ns=108803625 rss_bytes=104955904 heap_bytes=229324544 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=50 ok=1 cold_ns=68817125 cycle_ns=93307584 rss_bytes=105152512 heap_bytes=286283640 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=60 ok=1 cold_ns=65531375 cycle_ns=97090791 rss_bytes=105250816 heap_bytes=343050296 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=70 ok=1 cold_ns=93639667 cycle_ns=124070250 rss_bytes=105807872 heap_bytes=399433104 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=80 ok=1 cold_ns=74138000 cycle_ns=100703000 rss_bytes=106004480 heap_bytes=456392200 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=90 ok=1 cold_ns=74949709 cycle_ns=99379375 rss_bytes=106086400 heap_bytes=512966416 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=100 ok=1 cold_ns=92836750 cycle_ns=116917083 rss_bytes=106201088 heap_bytes=569925512 leaked_leases=0 leaked_gpu=0
+CYCLES_SUMMARY completed=97 target=100 failed=3 total_ns=10713598166 cold_p50_ns=76079958 cold_p95_ns=96861250 cold_p99_ns=224141416 cold_max_ns=224141416 rss_start_bytes=10731520 rss_end_bytes=106201088 rss_max_bytes=106201088 peak_rss_bytes=106512384 heap_start_bytes=1490968 heap_end_bytes=569926088 leaked_leases=0 leaked_gpu=0
+CYCLES_100_FAIL

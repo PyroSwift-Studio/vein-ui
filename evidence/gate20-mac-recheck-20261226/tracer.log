@@ -1,0 +1,142 @@
+Evidence directory: <isolated-root>/repo/build/tracer.8nEGNM
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <isolated-root>/repo/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <isolated-root>/repo/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <isolated-root>/repo/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <isolated-root>/repo/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <isolated-root>/repo/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <isolated-root>/repo/patches/blood-v0.0.22-wheel-residual.patch
+ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
+ok: built vein_ui.tracer.main -> <isolated-root>/repo/build/tracer.8nEGNM/tracer
+commit=0 semantic=OFF, button submit_calls=1 idle_turns=0
+native_window=visible key=1 windowserver_own_onscreen=1 number=170169 layer=CAMetalLayer metal_device=Apple M5 Max drawable=640x400 scale=2.00
+sample=startup mono_ns=1762555479377041 cpu_us=109923 rss_bytes=94158848 footprint_bytes=297927616 peak_rss_bytes=94289920 submit_calls=1 idle_turns=1 key=1
+native_hit=UiMetalView application_active=1 owned_events=3 key=1 responder=UiMetalView logical_x=48.00 logical_y=48.00 window_x=48.00 window_y=152.00
+native_event=mouse_move_down_up logical_x=48.00 logical_y=48.00
+ui metal trace: win=1 seq=1 offscreen=0 n=2 drops=0 present_us=613/1900/1900/1900 permit_us=0/0/0/0 upload_us=19/97/97/97 icon_us=0/1/1/1 glyph_us=98/151/151/151 drawable_us=336/662/662/662 ov_drawable_us=0/0/0/0 encode_commit_us=157/988/988/988 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=2 overlay_cand=0 base_runs=2 overlay_runs=0 emitted_glyphs=5 line_builds=2 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=0 width_miss=2 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+route stage=1 focused=true hovered=true
+commit=1 semantic=ON, button submit_calls=2 idle_turns=7
+native_event=space_down_up application_active=1 key=1 responder=UiMetalView
+commit=2 semantic=OFF, button submit_calls=3 idle_turns=7
+ui metal trace: win=1 seq=2 offscreen=0 n=2 drops=0 present_us=189/322/322/322 permit_us=0/0/0/0 upload_us=1/10/10/10 icon_us=0/3/3/3 glyph_us=9/22/22/22 drawable_us=62/248/248/248 ov_drawable_us=0/0/0/0 encode_commit_us=40/112/112/112 sched_us=0/0/0/0 offscreen_us=0/0/0/0 base_cand=2 overlay_cand=0 base_runs=2 overlay_runs=0 emitted_glyphs=6 line_builds=0 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=1 width_miss=0 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+route stage=2 focused=true hovered=false
+sample=idle_begin mono_ns=1762556285062125 cpu_us=138683 rss_bytes=94863360 footprint_bytes=300909552 peak_rss_bytes=94879744 submit_calls=4 idle_turns=17 key=1
+sample=idle_end mono_ns=1762558787184500 cpu_us=178245 rss_bytes=94863360 footprint_bytes=38421488 peak_rss_bytes=94879744 submit_calls=4 idle_turns=126 key=1
+native_event=perform_close
+closed stage=3 submit_calls=4 idle_turns=126
+{
+  "startup_ms_to_owned_onscreen_witness_after_first_readback": 564.604625,
+  "idle_duration_ms": 2502.122375,
+  "idle_percent_single_core": 1.5811376931553958,
+  "samples": {
+    "startup": {
+      "mono_ns": 1762555479377041,
+      "cpu_us": 109923,
+      "rss_bytes": 94158848,
+      "footprint_bytes": 297927616,
+      "peak_rss_bytes": 94289920,
+      "submit_calls": 1,
+      "idle_turns": 1,
+      "key": 1
+    },
+    "idle_begin": {
+      "mono_ns": 1762556285062125,
+      "cpu_us": 138683,
+      "rss_bytes": 94863360,
+      "footprint_bytes": 300909552,
+      "peak_rss_bytes": 94879744,
+      "submit_calls": 4,
+      "idle_turns": 17,
+      "key": 1
+    },
+    "idle_end": {
+      "mono_ns": 1762558787184500,
+      "cpu_us": 178245,
+      "rss_bytes": 94863360,
+      "footprint_bytes": 38421488,
+      "peak_rss_bytes": 94879744,
+      "submit_calls": 4,
+      "idle_turns": 126,
+      "key": 1
+    }
+  },
+  "renderer_readback": {
+    "off-initial": {
+      "sha256": "1b1068e4e04111811a622bf4fd809e5c3ab03a1ca82c67d9c40c983912cca1d8",
+      "width": 640,
+      "height": 400
+    },
+    "on": {
+      "sha256": "5375617bb6cd909ad1837d52e4a5455f3e1851f7ba539c99a07108c1d65a6dbf",
+      "width": 640,
+      "height": 400
+    },
+    "off-final": {
+      "sha256": "1b1068e4e04111811a622bf4fd809e5c3ab03a1ca82c67d9c40c983912cca1d8",
+      "width": 640,
+      "height": 400
+    }
+  },
+  "onscreen_submits": 4
+}
+PASS: owned AppKit window, Apple Metal onscreen submission, native AppKit input, renderer readback, close
+Interactive entrypoint (no probe): <isolated-root>/repo/build/tracer.8nEGNM/tracer

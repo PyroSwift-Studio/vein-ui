@@ -1,0 +1,5 @@
+SOAK_READY target_seconds=15 rss_start_bytes=97796096 heap_start_bytes=6274204
+SOAK_TICK tick=0 elapsed_s=0 frames=20 rss_bytes=98451456 heap_bytes=11544876 heap_allocs=7615 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=33333292 step_p95_ns=1068209
+SOAK_TICK tick=1 elapsed_s=0 frames=30 rss_bytes=98746368 heap_bytes=14408172 heap_allocs=11320 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=108333125 step_p95_ns=715083
+SOAK_SUMMARY elapsed_ns=855200333 frames=30 gpu_uploads=1 rss_start_bytes=97796096 rss_end_bytes=98746368 rss_max_bytes=98746368 peak_rss_bytes=98746368 heap_start_bytes=6274204 heap_end_bytes=14408748 dt_p50_ns=24999959 dt_p95_ns=41666625 dt_p99_ns=108333125 step_p95_ns=1068209 leaked_leases=0 leaked_gpu=0
+SOAK_FAIL
