@@ -193,7 +193,7 @@ priv fn WinSession.step_and_present_dwrite_with(
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }
     if s.device_gen == 0u64 || s.layer_gen == 0u64 {
-        if !offscreen { s.revoke_native_input() }
+        if !offscreen { s.tree.disable_presentation_input() }
         let empty: [u8; 0] = []
         let _ = if offscreen {
             s.window.flush_offscreen(empty, kind, false)
