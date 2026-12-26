@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../pkg/ui/win/ui_win.h"
+#include "../../pkg/ui/ui_clips.h"
 #define REQUIRE(c) do{if(!(c)){fprintf(stderr,"CPU_SHELL_FAIL %d %s\n",__LINE__,#c);goto done;}}while(0)
 static uint64_t submit(uint64_t host,QuadInst*q,TextRun*r,const uint8_t*t,uint64_t flags){
     return blood_ui_present_frame(host,q,1,NULL,0,NULL,0,r,r?1:0,t,r?2:0,NULL,0,NULL,0,NULL,0,flags,0);
