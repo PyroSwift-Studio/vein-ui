@@ -9,6 +9,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($SoakSeconds -le 0 -or $IdleSeconds -le 0 -or $LiveSeconds -le 0) {
+    throw "Phase durations must be positive"
+}
+if ((Get-Process -Id $PID).SessionId -eq 0) {
+    throw "Native Win32 gate requires an interactive desktop session; no scheduled-task fallback"
+}
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $PinDir = (Resolve-Path $Pin).Path
 
@@ -211,94 +217,100 @@ blood.exe build vein_win_ime_uia.main -o "$GateExe" || exit /b 1
 cmd.exe /c $BuildCmd
 if ($LASTEXITCODE -ne 0) { throw "Build or headless gate tests failed (exit=$LASTEXITCODE)" }
 
-# Session 1 runner via temporary scheduled task (/IT)
-$S1Log = Join-Path $Out "session1_gate.log"
-$S1Done = Join-Path $Out "session1_gate.done"
-$S1Script = Join-Path $Out "session1_gate.ps1"
-$SkipFlag = if ($SkipCycles) { "--skip-cycles" } else { "" }
+# Require an explicit actual desktop session. Do not create a scheduled task
+# to cross a session/permission boundary; a disconnected runner can use the
+# portable fixture tests but cannot score the native desktop gate.
+if ((Get-Process -Id $PID).SessionId -eq 0) {
+    throw "Native Win32 gate requires an interactive desktop session; no scheduled-task fallback"
+}
+$PythonPath = (& python -c 'import sys; print(sys.executable)' | Select-Object -Last 1)
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+    throw "Could not resolve the direct Python interpreter"
+}
+$PythonPath = (Resolve-Path -LiteralPath $PythonPath).Path
+$RunnerLog = Join-Path $Out "native-gate.stdout.log"
+$RunnerErr = Join-Path $Out "native-gate.stderr.log"
+$RunnerArgs = @(
+    "-u", ('"{0}"' -f $RunnerPy), "--exe", ('"{0}"' -f $GateExe),
+    "--dxgi-probe", ('"{0}"' -f $DxgiProbeExe), "--soak-seconds", "$SoakSeconds",
+    "--idle-seconds", "$IdleSeconds", "--live-seconds", "$LiveSeconds",
+    "--json-out", ('"{0}"' -f $JsonReport)
+)
+if ($SkipCycles) { $RunnerArgs += "--skip-cycles" }
 
-$S1Body = @"
-`$ErrorActionPreference = 'Continue'
-`$log = '$S1Log'
-`$doneFile = '$S1Done'
-`$utf8 = New-Object System.Text.UTF8Encoding `$false
-function Log([string]`$msg) {
-    for (`$try = 0; `$try -lt 10; `$try++) {
+# Match the Python phase watchdogs with a finite independent parent bound.
+$TimeoutSec = (
+    240 + [Math]::Max(240, $IdleSeconds + 60) +
+    [Math]::Max(240, $LiveSeconds + 60) + 240 + $SoakSeconds + 180 + 60
+)
+$TimeoutMs = [long]$TimeoutSec * 1000L
+if ($TimeoutMs -le 0 -or $TimeoutMs -gt [int]::MaxValue) { throw "Invalid runner deadline" }
+$Runner = $null
+$RunnerExit = $null
+$ParentRetired = $true
+try {
+    # Bind to the actual interpreter, not a launcher that can spawn an
+    # unconstrained second process. Only this owned Python helper is hidden.
+    $Runner = Start-Process -FilePath $PythonPath -ArgumentList $RunnerArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $RunnerLog -RedirectStandardError $RunnerErr
+    $null = $Runner.Handle
+    if (-not $Runner.WaitForExit([int]$TimeoutMs)) {
+        throw "Native gate runner timed out; owned stderr/stdout retained in $Out"
+    }
+    $RunnerExit = $Runner.ExitCode
+} finally {
+    if ($Runner) {
         try {
-            `$fs = [System.IO.File]::Open(`$log, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
-            try {
-                `$sw = New-Object System.IO.StreamWriter(`$fs, `$utf8)
-                try { `$sw.WriteLine(`$msg) } finally { `$sw.Dispose() }
-            } finally { `$fs.Dispose() }
-            return
-        } catch [System.IO.IOException] {
-            Start-Sleep -Milliseconds 20
+            if (-not $Runner.HasExited) {
+                $Runner.Kill()
+                if (-not $Runner.WaitForExit(10000)) {
+                    $ParentRetired = $false
+                }
+            }
+        } catch {
+            $ParentRetired = $false
+            Write-Warning "Could not retire the owned Python interpreter: $_"
+        } finally {
+            $Runner.Dispose()
+        }
+    }
+    # Stop an exact uniquely staged native child only after its Python owner
+    # has exited (no more child admission). Never terminate by image name.
+    if (-not $ParentRetired) {
+        throw "Owned runner retirement unverified; stage needs manual investigation"
+    }
+    $ExpectedGate = [System.IO.Path]::GetFullPath($GateExe)
+    foreach ($Owned in @(Get-Process -Name "vein_win_gate_native" -ErrorAction SilentlyContinue)) {
+        try {
+            $null = $Owned.Handle
+            if ($Owned.Path -and [string]::Equals($Owned.Path, $ExpectedGate, [StringComparison]::OrdinalIgnoreCase)) {
+                $Owned.Kill()
+                if (-not $Owned.WaitForExit(5000)) {
+                    throw "Owned native child failed to retire"
+                }
+            }
+        } finally {
+            $Owned.Dispose()
         }
     }
 }
-if (Test-Path `$log) { Remove-Item -Force `$log -ErrorAction SilentlyContinue }
-if (Test-Path `$doneFile) { Remove-Item -Force `$doneFile -ErrorAction SilentlyContinue }
-Log '=== SESSION1_GATE_START ==='
-try {
-    & python '$RunnerPy' --exe '$GateExe' --dxgi-probe '$DxgiProbeExe' --soak-seconds $SoakSeconds --idle-seconds $IdleSeconds --live-seconds $LiveSeconds --json-out '$JsonReport' $SkipFlag 2>&1 | ForEach-Object { Log `$_.ToString() }
-    Log "GATE_RUNNER_EXIT=`$LASTEXITCODE"
-} finally {
-    Get-Process -Name 'vein_win_gate_native' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Log '=== SESSION1_GATE_DONE ==='
-    [System.IO.File]::WriteAllText(`$doneFile, 'DONE', `$utf8)
-}
-"@
-[System.IO.File]::WriteAllText($S1Script, $S1Body, $Utf8NoBom)
 
-function Read-SharedUtf8([string]$Path) {
-    if (-not (Test-Path $Path)) { return "" }
-    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-    try {
-        $sr = New-Object System.IO.StreamReader($fs, $Utf8NoBom)
-        try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
-    } finally { $fs.Dispose() }
-}
+Write-Host "=== Native Gate stdout ==="
+if (Test-Path -LiteralPath $RunnerLog) { Get-Content -LiteralPath $RunnerLog }
+Write-Host "=== Native Gate stderr ==="
+if (Test-Path -LiteralPath $RunnerErr) { Get-Content -LiteralPath $RunnerErr }
+Write-Host "GATE_RUNNER_EXIT=$RunnerExit"
 
-$TimeoutSec = [Math]::Max(240, $SoakSeconds + $IdleSeconds + $LiveSeconds + 240)
-$TaskName = "VeinWinGate_$PID`_$([int][double]::Parse((Get-Date -UFormat '%s')))"
-$CreatedTask = $false
-try {
-    $Tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$S1Script`""
-    schtasks /Create /TN $TaskName /TR $Tr /SC ONCE /ST 00:00 /IT /F | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "schtasks /Create failed ($LASTEXITCODE)" }
-    $CreatedTask = $true
-    schtasks /Run /TN $TaskName | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "schtasks /Run failed ($LASTEXITCODE)" }
-
-    $Deadline = (Get-Date).AddSeconds($TimeoutSec)
-    $Done = $false
-    while ((Get-Date) -lt $Deadline) {
-        if (Test-Path $S1Done) {
-            $Done = $true
-            break
-        }
-        Start-Sleep -Milliseconds 500
-    }
-    if (-not $Done) {
-        $Partial = if (Test-Path $S1Log) { Read-SharedUtf8 $S1Log } else { "<no log>" }
-        throw "Session 1 gate timed out after ${TimeoutSec}s. Partial log:`n$Partial"
-    }
-} finally {
-    if ($CreatedTask) {
-        schtasks /Delete /TN $TaskName /F | Out-Null
-    }
-    Get-Process -Name "vein_win_gate_native" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-}
-
-$FullLog = Read-SharedUtf8 $S1Log
-Write-Host "=== Session 1 Gate Log ==="
-Write-Host $FullLog
-
-if (-not $FullLog.Contains("GATE_RUNNER_EXIT=0")) {
-    throw "Windows #20 gate failed (GATE_RUNNER_EXIT != 0)"
-}
-if (-not (Test-Path $JsonReport)) {
+if (-not (Test-Path -LiteralPath $JsonReport)) {
     throw "Missing JSON telemetry report at $JsonReport"
 }
-$SoakLabel = if ($SoakSeconds -ge 7200) { "COMPLETE_2H_SOAK" } else { "PARTIAL_PENDING_2H_SOAK" }
-Write-Host "WIN_GATE_20_OK soak_status=$SoakLabel json=$JsonReport"
+$Report = Get-Content -LiteralPath $JsonReport -Raw -Encoding UTF8 | ConvertFrom-Json
+$SoakLabel = $Report.soak_status
+$ElapsedNs = $Report.verdict.soak_elapsed_ns
+if ($SoakLabel -eq "COMPLETE_2H_SOAK" -and
+    ($ElapsedNs -lt 7200000000000 -or -not $Report.verdict.full_2h_soak_complete)) {
+    throw "Inconsistent measured 2-hour soak receipt"
+}
+if ($RunnerExit -ne 0 -or -not $Report.verdict.strict_scoped_evidence_pass) {
+    throw "Windows #20 scoped gate failed (soak_status=$SoakLabel measured_ns=$ElapsedNs; live_ledger=$($Report.verdict.live_receipt_ledger_verified))"
+}
+Write-Host "WIN_GATE_20_SCOPED_OK soak_status=$SoakLabel measured_ns=$ElapsedNs physical_display=BLOCKED_NO_DXGI_PRESENT_WITNESS json=$JsonReport"
