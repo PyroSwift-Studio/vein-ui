@@ -1,0 +1,23 @@
+CPU_RASTER_PIXELS chart1=1 chart2=1 ink1=179 ink2=716 hash1=13253308624940721120 hash2=15680421059984760967 quads=27 runs=78 strokes=59 access_updates=1
+CPU_RASTER_DRAW count=1 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_MARK tag=1 ns=1767415464319000 cpu_us=103280 rss=117948416 footprint=60146504 valid=1 draws=1
+CPU_RASTER_MARK tag=2 ns=1767421466356000 cpu_us=104466 rss=117833728 footprint=60031816 valid=1 draws=1
+CPU_RASTER_MARK tag=3 ns=1767421466464000 cpu_us=104585 rss=117833728 footprint=60031816 valid=1 draws=1
+CPU_RASTER_DRAW count=2 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=3 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=4 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=5 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=6 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=7 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=8 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=9 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=10 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=11 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=12 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_DRAW count=13 visible=1 screen=1 backing_w=1920 backing_h=1360
+CPU_RASTER_MARK tag=4 ns=1767433558655000 cpu_us=278388 rss=107806720 footprint=223019920 valid=1 draws=13
+CPU_RASTER_MARK tag=5 ns=1767433579803000 cpu_us=299540 rss=118226944 footprint=233440144 valid=1 draws=13
+CPU_RASTER_MARK tag=6 ns=1767439580183000 cpu_us=300051 rss=118177792 footprint=58901392 valid=1 draws=13
+quad kind=0 flags=0 radii=6 border=0 shadow=0
+CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 live_draws=12
+exit=0
