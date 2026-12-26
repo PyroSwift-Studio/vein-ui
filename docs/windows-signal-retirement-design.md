@@ -128,3 +128,51 @@ win-host, win-present-witness and win-input-authority patch Git blobs are
 unchanged across these two heads; the exceptional Signal ownership defect
 and decision fixture still apply. A qualifying actual live/physical ledger
 and integrated exceptional GPU ownership are still not established here.
+## Shared logical ownership prerequisite (opt-in only)
+
+The existing `ResourcePool` now has a strict native-owner mode. A fresh empty
+pool binds one opaque, nonzero, never-reused native queue/fence owner token.
+The host reserves a bounded `GpuFlight` (pool, owner, logical fence, complete
+stamp, submission serial, device/layer generations) **before** executing.
+`gpu_fence_enqueued` records only a successful actual queue Signal, including
+an actual successful bounded rescue; the value must be nonzero, monotonic
+and below the removal sentinel. `gpu_mark_unfenced` seals a failed submission.
+`observe_gpu_retirement` consumes an exact flight once, only on a native
+observation for that owner and actual completed fence value (at least the
+accepted value) or proven genuine device removal. Removed counts as canceled,
+not completed; no status here confers presentation/input authority.
+
+Reserved/unfenced work blocks further logical resource admissions and
+reclamation conservatively. Legacy `submit_frame`, `settle_receipt`, and
+`complete_flight` are refused in strict mode; the legacy recovery API returns
+an empty list without mutation (not an authorization to release anything).
+Strict callers must use typed `recover_gpu_owner`, which refuses until all
+tracked native flights have terminal evidence and requires a newer device
+and different owner after removal. The existing default receipt-based pool
+behavior is unchanged; no host opts into this mode yet.
+
+**Not a Windows runtime fix.** The native adapter must establish the truth of
+these typed observations. A token, enum value, earlier fence, Present result,
+logical zero balance or window closure is not GPU completion. This prerequisite
+has no native queue or resource pointer. Before adopting it, the Windows host
+must unify retirement/drain for every Execute path and pre-execution refusal,
+ring/atlas reuse, upload staging + image descriptors, readback mapping and
+staging, resize/target rebuilding, device recovery, and close/destroy. It must
+reserve bounded ownership before work, retain every outstanding COM/resource
+owner until actual fence completion or genuine removal, explicitly separate a
+pre-Execute cancellation (no work enqueued) from an unfenced post-Execute
+failure, and prevent stale input authority; a complete reviewed teardown
+design with explicit transfer of unresolved owners is still required. Until
+then, none of the production renderer paths may call this strict API or infer
+qualification for #122/#126/#20 from its portable tests.
+
+Portable checks on the pinned Blood v0.0.22 compiler: three strict selected
+cases (exact/early/foreign retirement, unfenced/removal/recovery, bounded
+scratch and foreign pool) passed; the two existing host-independent
+ResourcePool and simulated Tree lifecycle cases also passed. The historical
+#138 C decision fixture independently passed its seven groups. The initial
+file-level red selection also picked the existing headless Metal availability
+case, which failed; it is not a strict-resource result or physical evidence.
+All subsequent commands selected only exact portable test names, never the
+headless Metal case. Native Windows integration and all physical gates
+remain unqualified.
