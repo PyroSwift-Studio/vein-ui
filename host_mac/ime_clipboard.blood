@@ -420,6 +420,7 @@ pub fn MacSession.route_ime_host_event(
     ev: ui.engine.HostEvent,
 ) -> Option<vein_ui_engine.RoutedInput> needs { ui.WindowHost, ui.MacReceiptHost } {
     if ev.kind == ui.engine.EV_QUIT || s.closed || !s.window.is_open() { return .None }
+    s.sync_identity()
     let stamp = s.tree.presented_stamp()
     if ev.kind == ui.engine.EV_PREEDIT {
         let text = ui.field_ime_text(s.host_handle, ev)
@@ -448,7 +449,7 @@ pub fn MacSession.route_ime_host_event(
             }
             let foc = s.tree.focused()
             if !foc.is_none() && (ch == 99u32 || ch == 120u32 || ch == 118u32) {
-                if !s.tree.has_presented() {
+                if !s.tree.display_current() {
                     return .Some(.Rejected { reason: .Unconfirmed })
                 }
                 let ok = if ch == 99u32 {

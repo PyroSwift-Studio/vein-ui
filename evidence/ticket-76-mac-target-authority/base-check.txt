@@ -1,0 +1,3 @@
+[expand] rejected derive_attr: receipt: `FrameReceipt` has no `Show` impl; derive it or write one (Show_for_ReceiptOutcome) (in host_mac/receipt.blood:13:1)
+  hint: from `@derive` on `vein_host_mac.ReceiptOutcome`
+error: 1 definition(s) refused
