@@ -1,0 +1,7 @@
+EXACT_NATIVE_FIXTURE_HASH_AND_STAGE_7_OK
+CPU_ROUNDED_OK scale=1 edge=225 circle=210 squircle=255 indexed_clip=1 corners=1 premul=1 atomic_invalid=1 stroke_zero_clip_refused=1
+CPU_ROUNDED_OK scale=2 edge=189 circle=83 squircle=255 indexed_clip=1 corners=1 premul=1 atomic_invalid=1 stroke_zero_clip_refused=1
+CPU_FAST_QUAD_EQ scale=1 frames=32 bytes=204800
+CPU_FAST_QUAD_EQ scale=2 frames=32 bytes=819200
+CPU_SHELL_OK partial_glyph_refused=1 atomic=1 fence=0 visible=0 paints=0 no_display_authority=1 read_only_ingress=1 reserved_face_refused=1
+{"passed":1,"own_child_exited":1,"timeout":0,"exit_code":0,"rounded1":1,"rounded2":1,"fast_eq1":1,"fast_eq2":1,"shell_headless":1}

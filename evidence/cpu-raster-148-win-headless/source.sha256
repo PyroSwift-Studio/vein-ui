@@ -1,0 +1,5 @@
+db9d1e73680f8150aef82150a1ae8fc6cfd2133e8fd14466cefe8479d65c21b5  fixtures/cpu-raster-core/README.md
+08fcf6fa1ec585936c6fd3bbb1bbfe7940a0e7ecd42562e162f8c8881a01ca3b  fixtures/cpu-raster-core/test.c
+5916ff88fa53e713a87350a094abcc929fb1b08257ffbe8f6793f7cc287ecc43  patches/blood-v0.0.22-win-cpu-tracer.after.sha256
+cfd8a143297aae10e87450dfafb532b95bacc7ec9601c6a5e4b5b3a02f256254  patches/blood-v0.0.22-win-cpu-tracer.patch
+40391e8a737d63022b26f327e7380243317ceb4af3aff2a4d2fd1bdc3c1b9d6d  scripts/cpu-raster-core.sh
