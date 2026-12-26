@@ -1,70 +1,61 @@
 # Vein UI
 
-A thin native retained UI engine contract over Blood's existing `pkg/ui`. The first tracer is a raw keyed text node, not a component kit or a second renderer.
+A thin retained UI engine contract over Blood's `pkg/ui`. The portable core in `engine/` stays host-agnostic and exposes typed keyed identity, layout, routing, overlays, collections, asset adapters, and spatial canvas primitives to platform hosts.
 
-## Run the Mac tracer
+## Platform status
 
-Requirements: Apple Silicon Mac with an active, logged-in AppKit session and Metal GPU; Xcode command-line tools, Git, Bash, Python 3. Obtain the [Blood v0.0.22 release](https://github.com/anomalyco/blood/releases/tag/v0.0.22) archive and SHA256SUMS, and checkout source `0d07ddcf89721ce27cff19f8a346029fc0f28937` separately:
+See [docs/compatibility-matrix.md](docs/compatibility-matrix.md) for full measurements and open limits.
 
-```
-<pin>/blood-0.0.22-macos-arm64.tar.gz
+| Target | Host & renderer | Status |
+| --- | --- | --- |
+| macOS (`arm64`) | AppKit + Metal (`host_mac/`) | Qualified on Apple Silicon; VoiceOver TCC and 2h soak remain open |
+| Windows (`x64`) | Win32/DComp + D3D12 + WARP (`host_win/`) | Qualified on RX 6900 XT + WARP + NVDA; 2h soak remains open |
+| Linux (`x64`) | `wgpu-native` + Wayland/X11/Headless (`host_linux/`) | Qualified on Mesa `llvmpipe` + `fcitx5`/`ibus`/`orca`; physical Vulkan GPU and 2h soak remain open |
+| Web (`wasm32`) | Browser host + Canvas 2D / WebGPU (`web/`) | Qualified across routing, collections, assets, and spatial planes |
+
+## Toolchain pin
+
+Native and Wasm gates build against Blood `v0.0.22` and upstream source commit `0d07ddcf89721ce27cff19f8a346029fc0f28937` (see [docs/release-pin-rollback.md](docs/release-pin-rollback.md) for checksums and rollback steps).
+
+Stage the release archive and clean checkout outside this repository:
+
+```text
+<pin>/blood-0.0.22-<platform>.tar.gz   # or .zip on Windows
 <pin>/SHA256SUMS.txt
-<pin>/source/                  # Blood Git checkout at exact pin
+<pin>/source/                          # Blood git checkout at 0d07ddcf89721ce27cff19f8a346029fc0f28937
 ```
+
+Gate scripts extract into disposable `build/` directories and leave `<pin>/source` untouched.
+
+## Running gates
+
+Static invariants (no Blood pin needed, also enforced by CI):
 
 ```sh
-scripts/tracer.sh /path/to/pin
+./scripts/check-invariants.sh
 ```
 
-The script stages the exact verified archive and the required upstream Git tree into an ignored `build/tracer.*` directory. It runs deterministic replay, builds the same executable you can launch interactively, then opens its own short-lived native window. Leave the fixture's window focused during the automated run. The probe posts only AppKit events to its own window (no system-wide input or unrelated window capture). A failed trial is retained, not overwritten. The output has the interactive binary, raw native/test logs, process timings, metrics and the fixture's own renderer readback images. Launch the printed binary without `VEIN_TRACER_PROBE=1` for manual use: click `OFF`, then press Space, then close the window.
+Portable logical and asset gates:
 
-See [the engine contract](docs/native-tracer-contract.md) and [ticket evidence](evidence/ticket-2/README.md) for scope and limitations. Windows/Linux native proof is not claimed by this tracer.
+```sh
+scripts/identity.sh <pin>
+scripts/framework-exam.sh <pin>
+scripts/render-replay.sh <pin>
+scripts/spatial-paint.sh <pin>
+scripts/spatial-viewport.sh <pin>
+scripts/spatial-pick.sh <pin>
+```
 
-## Upstream WebAssembly preview
+Platform host gates:
 
-Run `scripts/web-preview.sh /path/to/pin` for the pinned Blood browser fixture.
-See [local toolchain and browser qualification](docs/web-preview-tracer.md). This is upstream preview evidence, not Vein browser support.
+- macOS: run onscreen AppKit/WindowServer timing gates serially with `scripts/run-mac-onscreen-gates.sh <pin>`, or run individual tracers such as `scripts/tracer.sh <pin>`.
+- Windows: run `scripts/win-host.ps1`, `scripts/win-ime-uia.ps1`, `scripts/win-gate.ps1`, `scripts/win-rendering.ps1`, and `scripts/framework-exam-win.ps1` with `-Pin <pin>`.
+- Linux: run `scripts/linux-host.sh <pin>`, `scripts/linux-ime-atspi.sh <pin>`, `scripts/linux-gate.sh <pin>`, `scripts/linux-rendering.sh <pin>`, and `scripts/framework-exam-linux.sh <pin>`.
+- Web: run `scripts/web-preview.sh <pin> --vein-tree-full`.
 
-The separate raw Vein Tree tracer runs with `scripts/web-preview.sh /path/to/pin --vein-tree`. See [browser receipt and ownership](docs/web-tree-host.md) for its qualified Canvas 2D subset.
+## Documentation
 
-## Stable identity replay
-
-For the typed keyed declaration, validated ownership permit, owner lifetime, and
-deferred receipt contract, run `scripts/identity.sh /path/to/pin` (arm64 Mac;
-no window required). See [identity contract](docs/identity-contract.md) for the
-supported transaction boundary, pinned upstream callback rollback limitation, and [replay evidence](evidence/ticket-5/README.md).
-
-The engine supports [owned nested declarations](docs/nested-declarations.md)
-through the same linear Permit and retained Scene.
-
-The 0.2.0 pre-release engine uses one retained layout root. Use the canonical
-`vein_ui_engine.group_id` and `vein_ui_engine.node_id` constructors instead of
-computing upstream IDs directly; see the [identity migration](docs/identity-contract.md#keys-generations-revisions).
-
-## Static asset tracer (portable)
-
-`scripts/static-assets.sh /path/to/pin` stages and tests the optional bounded
-PNG / simple SVG consumer, then attempts a genuine Headless offscreen fixture
-(no user-visible window). See [static asset contract](docs/static-assets-contract.md).
-An unavailable Headless device is a blocked lane, not an on-screen proof.
-
-Optional responsive foundations: [constraint sizing and weighted flow](docs/constraint-flow.md) (portable logical evidence, not native qualification).
-
-## Anchored overlays (portable)
-
-`scripts/anchored-overlays.sh /path/to/pinned-blood` exercises the typed
-scroll and root-layer portal seam: same-frame anchors, collision, modal
-routing, dismissal and focus restoration. See [anchored overlays](docs/anchored-overlays.md).
-
-The responsive and planned-grid primitive tracer is documented in
-[responsive containers and planned grids](docs/responsive-grid.md).
-`scripts/responsive-grid.sh` runs the public logical-engine gate and existing
-flow/overlay/layout/identity regression fixtures against the same pinned source.
-
-- [Host-injected environment, logical direction, paint-only palette and device edges](docs/environment.md)
-The [keyed collection contract](docs/keyed-collections.md) binds Blood's
-existing variable-height list and sticky geometry to exact retained frame
-receipts, with a bounded synthetic collection gate.
-
-- [Mixed retained replay and explicit native renderer reporting](docs/render-replay.md) (logical + bounded offscreen; physical adapter qualification remains open).
-- [Bounded retained spatial paint](docs/spatial-paint.md) (portable + Headless Metal tracer; Web parity is separate).
+- Core contracts: [native tracer](docs/native-tracer-contract.md), [identity & ownership](docs/identity-contract.md), [nested declarations](docs/nested-declarations.md), [geometry & input](docs/geometry-input-contract.md), [focus & modal](docs/focus-modal.md), [text & IME](docs/text-ime.md)
+- Layout & collections: [constraint flow](docs/constraint-flow.md), [responsive grid](docs/responsive-grid.md), [anchored overlays](docs/anchored-overlays.md), [keyed collections](docs/keyed-collections.md), [environment](docs/environment.md), [framework exam budgets](docs/framework-exam-budgets.md)
+- Rendering & spatial canvas: [render replay](docs/render-replay.md), [render parity](docs/render-parity.md), [static assets](docs/static-assets-contract.md), [spatial paint](docs/spatial-paint.md), [spatial viewport](docs/spatial-viewport.md), [spatial picking](docs/spatial-pick.md), [web spatial](docs/web-spatial.md)
+- Platform hosts & release: [macOS receipts](docs/mac-receipts.md), [Windows host](docs/win-host.md), [Linux host](docs/linux-host.md), [Web host](docs/web-tree-host.md), [compatibility matrix](docs/compatibility-matrix.md), [pin & rollback](docs/release-pin-rollback.md)
