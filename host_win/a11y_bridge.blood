@@ -19,6 +19,7 @@ pub struct WinA11yBridge {
     priv last_stamp: ui.authority.Stamp
     priv last_snapshot: Option<vein_ui_engine.SemanticSnapshot> = .None
     priv sync_count: u64 = 0u64
+    priv last_token: u64 = 0u64
 }
 
 pub fn WinA11yBridge.new(window_id: u64) -> WinA11yBridge {
@@ -145,6 +146,7 @@ priv fn WinSession.step_and_present_a11y_with(
     if s.pending is .Some(_) { return false }
     let .Some(stamp) = s.tree.prepared_stamp() else { return false }
     if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        s.revoke_native_input()
         let empty: [u8; 0] = []
         let _ = s.window.flush(empty, kind, s.tree.wants_frame_now())
         let rec = vein_ui_engine.FrameReceipt {
@@ -175,6 +177,7 @@ priv fn WinSession.step_and_present_a11y_with(
     }
     let sub = ui.authority.Submission { stamp, device_gen: s.device_gen, fence: serial }
     if !s.tree.submit_present(sub) { return false }
+    s.hold_native_input(serial)
     s.tree.hold_presentation_authority(stamp)
     s.pending = .Some(PendingWinReceipt {
         host_handle: s.host_handle
@@ -269,16 +272,17 @@ priv fn node_flags_byte(st: vein_ui_engine.SemanticState) -> u8 {
 pub fn WinSession.sync_confirmed_a11y(
     s: WinSession,
     mut bridge: WinA11yBridge,
-) -> bool needs { ui.WindowHost } {
+) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
     if s.closed || !s.window.is_open() || s.host_handle == 0u64 { return false }
     if !s.window.has_cap(ui.CAP_A11Y) { return false }
+    if s.input_generation == 0u64 || ui.WinReceiptHost.input_current(s.host_handle) != s.input_generation { return false }
     let .Ok(snap) = s.tree.semantic_snapshot() else { return false }
 
     let removed: Vec<u64> = []
     let focus_changed = true
     if bridge.last_snapshot is .Some(prev) {
         let diff = vein_ui_engine.semantic_diff(prev, snap)
-        if diff.is_empty() && bridge.last_stamp == snap.stamp {
+        if diff.is_empty() && bridge.last_stamp == snap.stamp && bridge.last_token == s.input_generation {
             return true
         }
         for rid in diff.removed { removed.push(rid.bits) }
@@ -326,8 +330,8 @@ pub fn WinSession.sync_confirmed_a11y(
         })
     }
 
-    let ok = ui.WindowHost.a11y_update(
-        s.host_handle,
+    let ok = ui.WinReceiptHost.input_a11y(
+        s.host_handle, s.input_generation,
         nodes.view_of(),
         removed.view_of(),
         bytes.view_of(),
@@ -336,6 +340,7 @@ pub fn WinSession.sync_confirmed_a11y(
     ) == 1u64
     if ok {
         bridge.last_stamp = snap.stamp
+        bridge.last_token = s.input_generation
         bridge.last_snapshot = .Some(move snap)
         bridge.sync_count += 1u64
     }
@@ -347,10 +352,11 @@ pub fn WinSession.sync_confirmed_a11y(
 /// disabled targets without mutating live `Tree` state.
 pub fn WinSession.route_a11y_host_event(
     mut s: WinSession,
-    ev: ui.engine.HostEvent,
-) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> {
+    ev: ui.WinHostEvent,
+) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> needs { ui.WinReceiptHost } {
     if ev.kind != ui.engine.EV_A11Y_ACTION { return .None }
-    let id = ui.engine.a11y_event_id(ev)
+    if !s.accept_native_input(ev) { return .Some(.Err(.Stale)) }
+    let id = ui.engine.a11y_event_id(win_raw_event(ev))
     let act: Option<vein_ui_engine.SemanticActionKind> = if ev.mods == WIN_A11Y_ACT_PRESS {
         .Some(.Press)
     } else if ev.mods == WIN_A11Y_ACT_FOCUS {

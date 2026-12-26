@@ -160,7 +160,7 @@ fn log_line(msg: str) needs { std.sys.Stdio } {
 
 fn pump_until_promoted(
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _tick: u64 in 0u64..180u64 {
         let out = s.poll_receipts()
@@ -177,7 +177,7 @@ fn pump_until_promoted(
 
 fn post_and_route_a11y(
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
     act: u32,
     id: ui.Id,
 ) -> Option<Result<vein_ui_engine.SemanticActionOutcome, vein_ui_engine.SemanticError>> needs { ui.WindowHost, ui.WinReceiptHost } {
@@ -202,7 +202,7 @@ priv fn run_nvda_live_window() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, s
         520.0, 460.0, "Vein NVDA UIA Live Test", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {}, 64u64,
     ) else { return 2u8 }
     let code: u8 = 0u8
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let bridge = vein_host_win.WinA11yBridge.new(s.window_id())
     let grp = vein_ui_engine.group_id("panel")
     let body_id = grp.child("tabpanel")
@@ -284,7 +284,7 @@ priv fn run_native_win_ime_uia() -> u8 needs { ui.WindowHost, ui.WinReceiptHost,
         520.0, 460.0, "Vein Windows IME & UIA Proof", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {}, 64u64,
     ) else { return 2u8 }
     let code: u8 = 0u8
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let bridge = vein_host_win.WinA11yBridge.new(s.window_id())
 
     let grp = vein_ui_engine.group_id("panel")
@@ -445,8 +445,17 @@ priv fn run_native_win_ime_uia() -> u8 needs { ui.WindowHost, ui.WinReceiptHost,
                                         if t2 <= tc { code = 43u8 }
                                         stamp2 = s.presented_stamp()
                                         // Surrogate pair EV_TEXT delivery (😀 = U+1F600)
-                                        let ev_emoji = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0, b: 0x1F600, t_ns: 100u64 }
-                                        if code == 0u8 && !(s.route_ime_host_event(ev_emoji) is .Some(.Delivered { .. })) { code = 44u8 }
+                                        let emoji_ok = s.post_event(ui.engine.EV_TEXT, 0u32, 0, 0x1F600)
+                                        let delivered = false
+                                        if emoji_ok {
+                                            let count = s.poll_events(8u64, mut ev)
+                                            for j in 0u64..count {
+                                                if ev[j].kind == ui.engine.EV_TEXT {
+                                                    delivered = s.route_ime_host_event(ev[j]) is .Some(.Delivered { .. })
+                                                } else { let _ = s.route_host_event(ev[j]) }
+                                            }
+                                        }
+                                        if code == 0u8 && !delivered { code = 44u8 }
                                         if code == 0u8 && s.value_of(field_id) != .Some("Hi 中文 世界😀") { code = 45u8 }
                                         let _ = s.sync_confirmed_a11y(mut bridge)
                                     } else { code = 46u8 }

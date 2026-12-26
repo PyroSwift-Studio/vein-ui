@@ -179,7 +179,7 @@ pub fn WinResourceBridge.sync_session(
         br.lifecycle.mark_device_lost(.DeviceLost)
         retire_pending_for_bridge(mut s)
         s.tree.prepare_surface_recovery()
-        s.tree.revoke_presentation_authority()
+        s.revoke_native_input()
         let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
         for dead in dead_list {
             s.window.release_image(ui.ImageId { raw: dead.slot })
@@ -190,7 +190,7 @@ pub fn WinResourceBridge.sync_session(
     if s.device_gen != br.lifecycle.device_gen {
         retire_pending_for_bridge(mut s)
         s.tree.prepare_surface_recovery()
-        s.tree.revoke_presentation_authority()
+        s.revoke_native_input()
         let dead_list = br.pool.invalidate_for_recovery(s.device_gen, s.layer_gen, true)
         for dead in dead_list {
             s.window.release_image(ui.ImageId { raw: dead.slot })
@@ -482,7 +482,7 @@ pub fn WinResourceBridge.adopt_surface(
         return (move adopted, .Err(err))
     }
     adopted.tree.prepare_surface_recovery()
-    adopted.tree.revoke_presentation_authority()
+    adopted.revoke_native_input()
     let dead_list = br.pool.invalidate_for_recovery(adopted.device_gen, adopted.layer_gen, false)
     for dead in dead_list {
         adopted.window.release_image(ui.ImageId { raw: dead.slot })
@@ -507,7 +507,7 @@ pub fn WinResourceBridge.trigger_real_device_removed(
     br.lifecycle.mark_device_lost(.DeviceLost)
     retire_pending_for_bridge(mut s)
     s.tree.prepare_surface_recovery()
-    s.tree.revoke_presentation_authority()
+    s.revoke_native_input()
     let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in dead_list {
         s.window.release_image(ui.ImageId { raw: dead.slot })
@@ -541,7 +541,7 @@ pub fn WinResourceBridge.recreate_window(
     let WinSession {
         window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
-        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _, input_generation: _, last_input_sequence: _,
     } = move s
     let old_dead = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in old_dead {
@@ -603,7 +603,7 @@ pub fn WinResourceBridge.simulate_device_loss(
     retire_pending_for_bridge(mut s)
     let _ = ui.WinReceiptHost.trigger_device_removed(s.host_handle, 1u64)
     s.tree.prepare_surface_recovery()
-    s.tree.revoke_presentation_authority()
+    s.revoke_native_input()
     let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in dead_list {
         if !s.closed && s.window.is_open() {
@@ -626,7 +626,7 @@ pub fn WinResourceBridge.recover_from_device_loss(
     let WinSession {
         window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
-        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _,
+        closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _, input_generation: _, last_input_sequence: _,
     } = move s
     let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in dead_list {

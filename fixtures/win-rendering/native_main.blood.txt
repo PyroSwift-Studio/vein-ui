@@ -643,7 +643,7 @@ priv fn run_win_parity_replay(mode_label: str) -> WinParityReplay fails { vein_u
 priv fn pump_until_confirmed(
     mut br: vein_host_win.WinResourceBridge,
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _tick in 0u64..180u64 {
         match br.poll_and_settle(mut s) {
@@ -667,7 +667,7 @@ priv fn warmup_until_promoted(
     slots: AssetSlots,
     title: str,
     status_val: str,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _attempt in 0u64..10u64 {
         for _d in 0u64..3u64 {
@@ -804,7 +804,7 @@ priv fn run_parity_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, st
         320.0, 220.0, "Vein Win Parity Windowed", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
     ) else { return 11u8 }
     let br = vein_host_win.WinResourceBridge.open_for(s, 8u64, 4u64, 16u64)
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let code: u8 = 0u8
 
     if !log_adapter("parity_windowed", s) { code = 12u8 }
@@ -1140,7 +1140,7 @@ priv fn run_assets_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, st
     let br = vein_host_win.WinResourceBridge.open_for(
         s, POOL_MAX_TEXTURES, POOL_MAX_FLIGHTS, POOL_MAX_USES,
     )
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let code: u8 = 0u8
     let all_prep_ns: Vec<u64> = []
     let max_cache_bytes: u64 = 0u64

@@ -85,6 +85,7 @@ foreach ($p in @("flow", "anchors", "planned-grid", "composite", "environment", 
 }
 if (Test-Path (Join-Path $Repo "patches\blood-v0.0.22-win-uia-ime.patch")) {
     Apply-VerifiedPatch -PatchName "win-uia-ime"
+    Apply-VerifiedPatch -PatchName "win-input-authority"
 }
 
 Copy-Item -Recurse -Force (Join-Path $Repo "engine") (Join-Path $Ws "engine")

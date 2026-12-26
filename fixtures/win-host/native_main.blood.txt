@@ -139,7 +139,7 @@ fn log_adapter(mode: str, s: vein_host_win.WinSession) -> bool needs { ui.WinRec
 fn pump_until_confirmed(
     mut br: vein_host_win.WinResourceBridge,
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _tick: u64 in 0u64..180u64 {
         match br.poll_and_settle(mut s) {
@@ -161,7 +161,7 @@ fn pump_after_layer_change(
     mut s: vein_host_win.WinSession,
     leases: [vein_ui_engine.ResourceLease],
     old_stamp: ui.authority.Stamp,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost, std.sys.Stdio } {
     if pump_until_confirmed(mut br, mut s, mut ev) is .Some(rec) { return .Some(rec) }
     // A terminal Unknown/Drop on the new layer is not displayed. Retry one
@@ -182,7 +182,7 @@ fn warmup_until_promoted(
     with_modal: bool,
     swapped: bool,
     include_c: bool,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
 ) -> Option<vein_ui_engine.FrameReceipt> needs { ui.WindowHost, ui.WinReceiptHost } {
     for _attempt: u64 in 0u64..10u64 {
         for _d: u64 in 0u64..3u64 {
@@ -207,7 +207,7 @@ fn warmup_until_promoted(
 
 fn drain_one_posted_displayed(
     mut s: vein_host_win.WinSession,
-    mut ev: [ui.engine.HostEvent; 32],
+    mut ev: [ui.WinHostEvent; 32],
     kind: u32,
     mods: u32,
     a: i32,
@@ -270,7 +270,7 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
         360.0, 280.0, "Vein Win Host Native Proof", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, 64u64,
     ) else { return 2u8 }
     let br = vein_host_win.WinResourceBridge.open_for(s, 8u64, 4u64, 16u64)
-    let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
+    let ev = [vein_host_win.empty_win_host_event(); 32]
     let code: u8 = 0u8
 
     let h_id = vein_ui_engine.node_id("panel", "header")
