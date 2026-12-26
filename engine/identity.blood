@@ -364,6 +364,8 @@ pub linear struct Tree {
     priv scopes: ui.FocusScopeStack = ui.FocusScopeStack.new()
     priv saved_scopes: Vec<ScopeRestore> = []
     priv outside_consumed: bool = false
+    priv witness_held: bool = false
+    priv witness_retry_used: bool = false
     priv env_pending: bool = false
     priv env_stamp: Option<ui.authority.Stamp> = .None
     priv pending_backing: Option<BackingRequest> = .None
@@ -801,6 +803,7 @@ pub fn Tree.accept<S: ui.engine.Backend,T: ui.engine.TextSystem>(mut t: Tree, mo
     let Permit { nodes, window, revision } = move permit
     if window != t.window || revision != t.model.rev { fail KeyError.Stale }
     t.model.nodes = move nodes
+    t.witness_retry_used = false
     t.scene.invalidate()
     let _ = t.step_frame(mut shell, text)
     t.model.rev = t.model.rev + 1u64
@@ -839,6 +842,7 @@ pub fn Tree.observe_backing(mut t: Tree, request: BackingRequest, backing: Backi
 priv fn Tree.apply_environment(mut t: Tree, env: Environment, force: bool) -> bool {
     let old = t.model.environment
     if env == old && !force { return true }
+    t.witness_retry_used = false
     if (old.visible && !env.visible) || old.backing != env.backing || old.backing_scale != env.backing_scale {
         t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
         t.outside_consumed = false
@@ -1037,6 +1041,7 @@ pub fn Tree.submit_present(mut t: Tree, receipt: ui.authority.Submission) -> boo
 /// An onscreen host has submitted a frame but cannot yet identify what is displayed.
 /// Hold displayed input routes until the matching existing submission is confirmed.
 pub fn Tree.hold_presentation_authority(mut t: Tree, stamp: ui.authority.Stamp) {
+    t.witness_held = true
     t.env_pending = true
     t.env_stamp = .Some(stamp)
 }
@@ -1044,6 +1049,16 @@ pub fn Tree.hold_presentation_authority(mut t: Tree, stamp: ui.authority.Stamp) 
 /// The host cannot identify the displayed frame. Drop transient input authority,
 /// retain logical state, and request a fresh frame without hiding the surface.
 pub fn Tree.revoke_presentation_authority(mut t: Tree) {
+    t.witness_retry_used = false
+    t.witness_held = true
+    t.cancel_held_gesture()
+    t.env_pending = true
+    t.env_stamp = .None
+    t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>())
+}
+
+/// Cancel only transient input; logical state and other windows stay intact.
+fn Tree.cancel_held_gesture(mut t: Tree) {
     t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
     if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
     t.capture = .None
@@ -1051,9 +1066,20 @@ pub fn Tree.revoke_presentation_authority(mut t: Tree) {
     t.outside_consumed = false
     t.model.delivered = .None
     t.model.semantic = .None
+}
+
+/// A terminal unwitnessed onscreen submission retires its logical flight,
+/// but cannot endlessly invalidate itself on an unsupported statistics lane.
+pub fn Tree.settle_unwitnessed_present(mut t: Tree, receipt: ui.authority.Submission) {
+    let _ = t.confirm_present(receipt, .Dropped)
+    t.cancel_held_gesture()
+    t.witness_held = true
     t.env_pending = true
     t.env_stamp = .None
-    t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>())
+    if !t.witness_retry_used && t.model.environment.visible {
+        t.witness_retry_used = true
+        t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>())
+    }
 }
 
 pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool {
@@ -1064,7 +1090,7 @@ pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, resul
         t.snapshots.drop_submitted(receipt.stamp)
         if t.env_pending && t.env_stamp == .Some(receipt.stamp) {
             t.env_stamp = .None
-            if t.model.environment.visible { t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>()) }
+            if t.model.environment.visible && !t.witness_held { t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>()) }
         }
         return true
     }
@@ -1074,6 +1100,8 @@ pub fn Tree.confirm_present(mut t: Tree, receipt: ui.authority.Submission, resul
     if t.env_pending {
         if t.env_stamp != .Some(receipt.stamp) { return ok }
         t.env_pending = false
+        t.witness_held = false
+        t.witness_retry_used = false
     }
     let count = t.scene.overlay_scope_count()
     let common: u64 = 0u64
@@ -1159,6 +1187,7 @@ pub fn Tree.input(mut t: Tree, ev: ui.Input) {
         }
         if t.backing_generation < std.u64.MAX { t.backing_generation += 1u64 }
         t.pending_backing = .Some(BackingRequest { window: t.window, generation: t.backing_generation, width, height })
+        t.witness_retry_used = false
         t.env_pending = true
         t.env_stamp = .None
         return

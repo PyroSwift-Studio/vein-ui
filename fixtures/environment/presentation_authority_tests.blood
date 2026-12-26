@@ -35,8 +35,7 @@ test "unwitnessed onscreen replacement blocks only its Tree until exact fresh co
     assert t.control(id) is .None && sibling.control(id) is .Some(_)
     assert !t.display_current() && t.presented_stamp() == first
     assert t.route_input(first, .Key { key: .Tab, mods: ui.Mods {} }) is .Rejected { .. }
-    assert t.confirm_present(uncertain, .Dropped)
-    t.revoke_presentation_authority()
+    t.settle_unwitnessed_present(uncertain)
     assert t.control(id) is .None && t.wants_frame_now()
     assert t.take_action() is .None && t.take_semantic_action() is .None
 
@@ -50,4 +49,66 @@ test "unwitnessed onscreen replacement blocks only its Tree until exact fresh co
     assert t.confirm_present(recovered, .Displayed)
     assert t.control(id) is .Some(_) && sibling.control(id) is .Some(_)
     assert t.display_current()
+}
+
+
+test "repeat unwitnessed frames settle idle until external model change" {
+    let t = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let id = vein_ui_engine.group_id("b")
+    t.commit_nodes(0u64, witness_nodes("Old"), mut shell, ui.OutlineText {})?
+    let .Some(first) = t.prepared_stamp() else { assert false; return }
+    let initial = ui.authority.Submission { stamp: first, device_gen: 1u64, fence: 1u64 }
+    assert t.submit_present(initial) && t.confirm_present(initial, .Displayed)
+    t.commit_nodes(t.revision(), witness_nodes("New"), mut shell, ui.OutlineText {})?
+    let serial: u64 = 2u64
+    while serial <= 3u64 {
+        let .Some(stamp) = t.prepared_stamp() else { assert false; return }
+        let sub = ui.authority.Submission { stamp, device_gen: 1u64, fence: serial }
+        assert t.submit_present(sub)
+        t.hold_presentation_authority(stamp)
+        t.settle_unwitnessed_present(sub)
+        assert !t.display_current() && t.control(id) is .None
+        if serial == 2u64 {
+            assert t.wants_frame_now()
+            assert !(t.step_frame(mut shell, ui.OutlineText {}) is .Idle)
+        }
+        serial += 1u64
+    }
+    assert !t.wants_frame_now()
+    assert t.step_frame(mut shell, ui.OutlineText {}) is .Idle
+    assert t.route_input(first, .Key { key: .Tab, mods: ui.Mods {} }) is .Rejected { .. }
+    t.commit_nodes(t.revision(), witness_nodes("External"), mut shell, ui.OutlineText {})?
+    let .Some(fresh) = t.prepared_stamp() else { assert false; return }
+    let sub = ui.authority.Submission { stamp: fresh, device_gen: 1u64, fence: 4u64 }
+    assert t.submit_present(sub)
+    t.hold_presentation_authority(fresh)
+    assert t.confirm_present(sub, .Displayed)
+    assert t.display_current() && t.control(id) is .Some(_)
+}
+
+test "release rejected during witness hold cannot complete an obsolete gesture after recovery" {
+    let t = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    t.commit_nodes(0u64, witness_nodes("Button"), mut shell, ui.OutlineText {})?
+    let .Some(first) = t.prepared_stamp() else { assert false; return }
+    let initial = ui.authority.Submission { stamp: first, device_gen: 1u64, fence: 1u64 }
+    assert t.submit_present(initial) && t.confirm_present(initial, .Displayed)
+    let .Some(r) = t.presented_rect_of(vein_ui_engine.group_id("b")) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    assert t.route_input(first, .PointerDown { x, y }) is .Delivered { .. }
+    assert t.capture_owner() is .Some(_)
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let .Some(next) = t.prepared_stamp() else { assert false; return }
+    let sub = ui.authority.Submission { stamp: next, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(sub)
+    t.hold_presentation_authority(next)
+    assert t.route_input(first, .PointerUp { x, y }) is .Rejected { .. }
+    assert t.capture_owner() is .None
+    assert t.confirm_present(sub, .Displayed)
+    let _ = t.route_input(next, .PointerUp { x, y })
+    assert t.take_action() is .None
 }
