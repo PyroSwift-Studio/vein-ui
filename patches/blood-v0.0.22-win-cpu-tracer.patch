@@ -751,7 +751,7 @@ index d1e0ae4..101f77f 100644
      return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
  }
 diff --git a/pkg/ui/win/text_win.c b/pkg/ui/win/text_win.c
-index aa87c84..de12b3c 100644
+index aa87c84..ce67ce0 100644
 --- a/pkg/ui/win/text_win.c
 +++ b/pkg/ui/win/text_win.c
 @@ -44,6 +44,8 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
@@ -1165,16 +1165,27 @@ index aa87c84..de12b3c 100644
                  ref_clip = clips[ref_ix];
                  if (!isfinite(ref_clip.rect[0]) || !isfinite(ref_clip.rect[1]) ||
                      !isfinite(ref_clip.rect[2]) || !isfinite(ref_clip.rect[3])) continue;
-@@ -1322,7 +1448,7 @@ static uint32_t text_shape_impl(
+@@ -1320,9 +1446,17 @@ static uint32_t text_shape_impl(
+             float x1 = fminf(cx + cw, tr->clip[0] + tr->clip[2]), y1 = fminf(cy + ch, tr->clip[1] + tr->clip[3]);
+             cx = x0; cy = y0; cw = fmaxf(0.0f, x1 - x0); ch = fmaxf(0.0f, y1 - y0);
          }
-         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
+-        if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
++        if (!isfinite(cx) || !isfinite(cy) || !isfinite(cw) || !isfinite(ch)) {
++            t->strict_failed = true; continue;
++        }
++        if (!(cw > 0.5f) || !(ch > 0.5f)) {
++            // Zero area is fully clipped. Positive sub-threshold area may
++            // still cover backing pixels (e.g. 0.5pt at 2x), so refuse CPU.
++            if (cw > 0.0f && ch > 0.0f) t->strict_failed = true;
++            continue;
++        }
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
 -        if (!clips || !clip_count || *clip_count >= clip_cap) continue;
 +        if (!clips || !clip_count || *clip_count >= clip_cap) { t->strict_failed = true; continue; }
          uint32_t slot = (*clip_count)++;
          float clip_y = cy, clip_h = ch;
          uint32_t clip_ix = slot;
-@@ -1373,6 +1499,11 @@ static uint32_t text_shape_impl(
+@@ -1373,6 +1507,11 @@ static uint32_t text_shape_impl(
      return em.n - start;
  }
  

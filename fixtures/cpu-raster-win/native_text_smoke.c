@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ui_win.h"
+#include "../../pkg/ui/ui_clips.h"
 
 enum { W=320, H=96, WORDS=W*H };
 static TextRun run(const char *s,uint32_t face,float width) {
@@ -91,6 +92,19 @@ int main(void) {
     ui_text_test_fail_raster(t,2);
     refused(c,"Failed second glyph",1,UI_CPU_UNSUPPORTED,old);
     positive(c,"Fresh recovery",1,260,"fresh-recovery");
+    ui_cpu_destroy(c);
+    // Same physical dimensions at 2x: a 0.5pt effective clip can cover 1px.
+    c=ui_cpu_create(NULL,t,W/2,H/2,2.0f);assert(c);
+    positive(c,"Previous",0,100,"retained-2x");
+    read_pixels(c,old);
+    TextRun thin=run("Visible",0,100);
+    thin.clip=(blood_f32x4){8,8,.5f,24};
+    assert(paint(c,"Visible",thin)==UI_CPU_UNSUPPORTED);
+    read_pixels(c,px);assert(!memcmp(px,old,sizeof(px)));
+    thin.clip=(blood_f32x4){130,8,1,24};
+    assert(paint(c,"Visible",thin)==UI_CPU_PACKET_ACCEPTED);
+    read_pixels(c,px);assert(ink_pixels(px)==0);
+    puts("POSITIVE_SUBPIXEL_CLIP_ATOMIC_REFUSAL_2X_OK");
     ui_cpu_destroy(c);ui_text_destroy(t);
     puts("WIN_CPU_STRICT_TEXT_OK");return 0;
 }
