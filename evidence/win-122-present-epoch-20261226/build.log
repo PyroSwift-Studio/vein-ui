@@ -17,4 +17,4 @@ EXACT_NATIVE_BINARY=<isolated-stage>\build\win-host-20261226_104500\vein_win_hos
 
 Algorithm       Hash                                                                   Path
 ---------       ----                                                                   ----
-SHA256          E6BA4A54C2CE8127B4620E6F4A746CC3555E8CA41857A5569425C829A50B5DE0       C:\Users\tiany\AppData\Local\Te��
+SHA256          E6BA4A54C2CE8127B4620E6F4A746CC3555E8CA41857A5569425C829A50B5DE0       <isolated-stage>��
