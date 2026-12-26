@@ -470,9 +470,11 @@ test "exact surface notification with unchanged logical viewport gates old input
     t.commit_nodes(0u64, backing_nodes(), mut shell, ui.OutlineText {})?
     confirm(mut t, 1u64)
     let .Some(old) = t.control(id) else { assert false; return }
-    t.input(.Down { x: 10.0, y: 10.0 })
+    assert t.route_input(old.stamp, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+    assert t.capture_owner() is .Some(_)
     // AppKit's same-logical-size backing-property callback may signal DPI change.
     t.input(.Resize { width: 101.0, height: 103.0 })
+    assert t.capture_owner() is .None
     assert t.pixel_rect(id) is .None && t.pixel_to_logical(old.stamp, 10.0, 10.0) is .None
     assert !t.wants_frame_now() && t.next_deadline_ns() is .None
     assert t.step_frame(mut shell, ui.OutlineText {}) == .Idle
@@ -489,6 +491,8 @@ test "exact surface notification with unchanged logical viewport gates old input
     assert t.take_action() is .None
     let .Some(fresh) = t.control(id) else { assert false; return }
     assert fresh.target.owner == old.target.owner
+    assert t.route_input(fresh.stamp, .PointerUp { x: 10.0, y: 10.0, button: .Left }) == .Rejected { reason: .CaptureRevoked }
+    assert t.take_action() is .None
     assert t.pixel_to_logical(old.stamp, 10.0, 10.0) is .None
     assert t.pixel_to_logical(fresh.stamp, 10.0, 10.0) == .Some(ui.canvas.Pt { x: 5.0, y: 5.0 })
 }
@@ -716,4 +720,72 @@ test "same exact size still requires fresh owner-scoped observation and fresh fr
     assert a.pixel_to_logical(old.stamp, 126.0, 129.0) is .None
     assert a.pixel_to_logical(fresh.stamp, 126.0, 129.0) == .Some(ui.canvas.Pt { x: 101.0, y: 103.0 })
     assert b.backing_request() == .Some(foreign) && !b.wants_frame_now()
+}
+
+test "capture survives paint-only epochs but not 200 percent reflow or backing-scale changes" {
+    let t = vein_ui_engine.Tree.open(32, 101.0, 103.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let id = vein_ui_engine.group_id("panel").child("b")
+    assert t.set_environment(backing_env(1.25, 126u32, 129u32))
+    t.commit_nodes(0u64, backing_nodes(), mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(old) = t.control(id) else { assert false; return }
+    assert t.route_input(old.stamp, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+    assert t.set_environment(t.environment())
+    assert t.capture_owner() is .Some(_)
+    assert t.set_environment(vein_ui_engine.Environment { theme: .Light, ..t.environment() })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut t, 2u64)
+    let .Some(paint) = t.control(id) else { assert false; return }
+    assert t.capture_owner() is .Some(_)
+    assert t.route_input(paint.stamp, .PointerMove { x: 10.0, y: 10.0 }) is .Delivered { outcome } && outcome.capture_active
+    let fence = 3u64
+    for env in [
+        vein_ui_engine.Environment { font_scale: 2.0, ..t.environment() },
+        vein_ui_engine.Environment { font_scale: 2.0, direction: .Rtl, ..t.environment() },
+        vein_ui_engine.Environment { font_scale: 2.0, direction: .Rtl, ..backing_env(2.0, 202u32, 206u32) }
+    ] {
+        assert t.set_environment(env)
+        assert t.capture_owner() is .None
+        let _ = t.step_frame(mut shell, ui.OutlineText {})
+        confirm(mut t, fence)
+        fence += 1u64
+        let .Some(next) = t.control(id) else { assert false; return }
+        assert next.target.owner == old.target.owner
+        assert t.route_input(next.stamp, .PointerMove { x: 10.0, y: 10.0 }) == .Rejected { reason: .CaptureRevoked }
+        assert t.route_input(next.stamp, .PointerUp { x: 10.0, y: 10.0, button: .Left }) == .Rejected { reason: .CaptureRevoked }
+        assert t.take_action() is .None
+        assert t.route_input(next.stamp, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+        assert t.capture_owner() is .Some(_)
+    }
+    let .Some(fresh) = t.control(id) else { assert false; return }
+    assert t.route_input(fresh.stamp, .PointerUp { x: 10.0, y: 10.0, button: .Left }) is .Delivered { outcome } && outcome.action == .Some(10u64)
+}
+
+test "nominal resize and hide retire capture; redundant nominal size does not" {
+    let t = vein_ui_engine.Tree.open(32, 101.0, 103.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let id = vein_ui_engine.group_id("panel").child("b")
+    t.commit_nodes(0u64, backing_nodes(), mut shell, ui.OutlineText {})?
+    confirm(mut t, 1u64)
+    let .Some(old) = t.control(id) else { assert false; return }
+    assert t.route_input(old.stamp, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+    t.input(.Resize { width: 101.0, height: 103.0 })
+    assert t.capture_owner() is .Some(_)
+    t.input(.Resize { width: 120.0, height: 110.0 })
+    assert t.capture_owner() is .None
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut t, 2u64)
+    let .Some(next) = t.control(id) else { assert false; return }
+    assert t.route_input(next.stamp, .PointerUp { x: 10.0, y: 10.0, button: .Left }) == .Rejected { reason: .CaptureRevoked }
+    assert t.route_input(next.stamp, .PointerDown { x: 10.0, y: 10.0, button: .Left }) is .Delivered { .. }
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, ..t.environment() })
+    assert t.set_environment(vein_ui_engine.Environment { visible: true, ..t.environment() })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    confirm(mut t, 3u64)
+    let .Some(fresh) = t.control(id) else { assert false; return }
+    assert t.route_input(fresh.stamp, .PointerUp { x: 10.0, y: 10.0, button: .Left }) == .Rejected { reason: .CaptureRevoked }
+    assert t.take_action() is .None
 }

@@ -1,0 +1,10 @@
+query-v2 test scope=reaching
+vein_environment.capture survives paint-only epochs but not 200 percent reflow or backing-scale changes (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_environment_replay:vein_environment.capture survives paint-only epochs but not 200 percent reflow or backing-scale changes#e8f8f12a3e0e (fixtures/environment/environment_tests.blood:750)
+
+  rerun: blood test 'vein_environment.capture survives paint-only epochs but not 200 percent reflow or backing-scale changes' --engine native
+vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in vein_environment_replay:vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed#9136e806c097 (fixtures/environment/environment_tests.blood:477)
+
+  rerun: blood test 'vein_environment.exact surface notification with unchanged logical viewport gates old input until refreshed' --engine native
+listed=0 picked=20 executed=20 passed=18 failed=2 skipped=0 refused=0
