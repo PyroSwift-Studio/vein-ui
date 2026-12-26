@@ -62,7 +62,11 @@ static bool rounded_tests(unsigned scale){
     CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
     q.radii=ui_f16x4(6,6,6,6);q.flags|=16u;CHECK(!render_quad(g,&q,&c)&&ui_gpu_cpu_status(g)==UI_CPU_UNSUPPORTED);
     CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
-    fprintf(stderr,"CPU_ROUNDED_OK scale=%u edge=%u circle=%u squircle=%u indexed_clip=1 corners=1 premul=1 atomic_invalid=1\n",scale,edge,circle,squircle);
+    q.flags=UI_FLAG_CLIP_INDEX;c.rect=(blood_f32x4){0,0,0,0};
+    StrokeInst line={.ctrl={4,12,10,12},.end_w={16,12,1,12},.arc=ui_f16x4(0,1,0,0),.ink=ui_f16x4(1,1,1,1),.meta={0,255,1,0}};
+    CHECK(!ui_gpu_render(g,&q,1,NULL,0,NULL,0,NULL,0,&line,1,NULL,0,&c,1,0,UI_PRESENT_OFFSCREEN)&&ui_gpu_cpu_status(g)==UI_CPU_UNSUPPORTED);
+    CHECK(ui_gpu_read_pixels(g,buf,n)==n&&!memcmp(buf,saved,n));
+    fprintf(stderr,"CPU_ROUNDED_OK scale=%u edge=%u circle=%u squircle=%u indexed_clip=1 corners=1 premul=1 atomic_invalid=1 stroke_zero_clip_refused=1\n",scale,edge,circle,squircle);
     ok=true;
 done_quad:
     if(g)ui_gpu_destroy(g);free(buf);free(saved);return ok;

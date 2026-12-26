@@ -13,10 +13,10 @@ index ce00934..82fe22e 100644
              libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..aca7601
+index 0000000..a22ea1b
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,289 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -227,6 +227,8 @@ index 0000000..aca7601
 +        if(a->meta[3]!=0||a->meta[1]!=255||(a->meta[2]&~(1u|UI_STROKE_OVERLAY|UI_STROKE_BAND_MASK))||a->arc[0]!=0||a->arc[2]!=0||a->arc[3]!=0||a->arc[1]!=1)return UI_CPU_UNSUPPORTED;
 +        if(!finite4(a->ctrl)||!finite4(a->end_w)||a->end_w[2]<=0||!inkok(a->ink))return UI_CPU_MALFORMED;
 +        if(!goodclip(a->meta[0],clips,cn))return UI_CPU_UNSUPPORTED;
++        // Current stroke raster does not implement the shader all-zero indexed sentinel.
++        if(a->meta[0]!=UI_NO_CLIP&&zero4(clips[a->meta[0]].rect))return UI_CPU_UNSUPPORTED;
 +    }
 +    ClipRect *cs=calloc(RASTER_CLIPS,sizeof(*cs));GlyphInst *gs=calloc(GLYPH_CAP,sizeof(*gs));
 +    Bitmap out={.w=cpu->w,.h=cpu->h};

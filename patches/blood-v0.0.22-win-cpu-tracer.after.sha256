@@ -3,4 +3,4 @@
 c41d835b8b81df217613b3b48770172f09681b1abb40c334a56542d1ba9001fc  pkg/ui/win/shell_win.c
 787a71c5101e5c89b7dc6e06add252dcc0fa7a91e9e39f69427184c070bca63a  pkg/ui/win/text_win.c
 6edbafca6370e286a60af13789440d947c123656bbf04edd413c945c067bea89  pkg/ui/win/ui_win.h
-5711ae582efa1d7aaa8c739e1d994b3f77ce4696da18c7873c0278ae556af9ef  pkg/ui/win/cpu_win.c
+742b9b07812669779f71b8b679870dd8bd9bd84a40cfe602ead4f04ea33af840  pkg/ui/win/cpu_win.c
