@@ -1,0 +1,7 @@
+5733ce009a1d7381af4419152b90b430d1184981e12d578e89d56aff523bcfa6  fixtures/mac-native-text-layout/probe.m
+b42c7e51b5910225e906b956d6910582ecbafb0ef9e8b5337cda4d7c10c17c21  fixtures/mac-native-text-layout/stock_layout_oracle.py
+3d6222a3ebd07816b62a182ead736f2fe3e45fb45d45b7b8d1d7475b445edb89  patches/blood-v0.0.22-native-layout.patch
+fc1b9d273ec8798ca6cf6d29d00cd4001b07e77ba70e8767e05d505bb0af9bca  patches/blood-v0.0.22-native-layout.before.sha256
+e7ce09456eb2f27e27069b1e5581b69c178af279befd0a752761aa0d9da9a909  patches/blood-v0.0.22-native-layout.after.sha256
+94de68d3a7c0bba4d3194b2436d1f8a31945788acc4e07d2b3b9ed021861c40f  scripts/mac-native-text-layout.sh
+aa3c6274a6e4a09db76ffd019ea9be63729f8fce0745fb8d6aa6ca467a76141e  scripts/stage-mac-native-layout.sh

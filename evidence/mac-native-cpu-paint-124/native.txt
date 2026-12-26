@@ -1,0 +1,22 @@
+HOST_STATE accepted=0 refused=0 painted=0 gen=1 last=0 backing=0x0 no_metal=1 installed=0
+PAINT frame=0 gen=0 accepted=0 current_gen=1
+HOST_STATE accepted=0 refused=1 painted=0 gen=1 last=2 backing=0x0 no_metal=1 installed=0
+PAINT frame=0 gen=0 accepted=0 current_gen=1
+HOST_STATE accepted=1 refused=1 painted=1 gen=1 last=1 backing=1920x1360 no_metal=1 installed=1
+PAINT frame=1 gen=1 accepted=1 current_gen=1
+HOST_PIXELS blend=80007fff transparent=0 border=ffffffff text_ink=1251
+HOST_STATE accepted=1 refused=2 painted=1 gen=1 last=2 backing=1920x1360 no_metal=1 installed=1
+PAINT frame=1 gen=1 accepted=1 current_gen=1
+HOST_METRIC tag=1 ns=1769543344840000 cpu_us=98007 rss=121602048 footprint=57279400
+HOST_METRIC tag=2 ns=1769545352991000 cpu_us=110580 rss=121831424 footprint=57525184
+HOST_STATE accepted=1 refused=2 painted=1 gen=1 last=2 backing=1920x1360 no_metal=1 installed=1
+PAINT frame=1 gen=1 accepted=1 current_gen=1
+HOST_METRIC tag=3 ns=1769545353035000 cpu_us=110624 rss=121831424 footprint=57525184
+HOST_METRIC tag=4 ns=1769550456037000 cpu_us=302910 rss=121815040 footprint=57508824
+HOST_STATE accepted=6 refused=2 painted=6 gen=1 last=1 backing=1920x1360 no_metal=1 installed=6
+PAINT frame=6 gen=1 accepted=6 current_gen=1
+HOST_STATE accepted=6 refused=2 painted=6 gen=2 last=0 backing=0x0 no_metal=1 installed=6
+PAINT frame=0 gen=0 accepted=6 current_gen=2
+HOST_STATE accepted=7 refused=2 painted=7 gen=2 last=1 backing=2000x1440 no_metal=1 installed=7
+PAINT frame=7 gen=2 accepted=7 current_gen=2
+MAC_CPU_HOST_OK accepted_bitmap_not_receipt read_only no_metal native_close
