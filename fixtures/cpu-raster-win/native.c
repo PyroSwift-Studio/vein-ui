@@ -115,7 +115,7 @@ static LRESULT CALLBACK window_proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
             BITMAPINFO bi={0};bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bi.bmiHeader.biWidth=front.w;bi.bmiHeader.biHeight=-front.h;
             bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32;bi.bmiHeader.biCompression=BI_RGB;
             int rc=StretchDIBits(dc,0,0,r.right,r.bottom,0,0,front.w,front.h,front.dib,&bi,DIB_RGB_COLORS,SRCCOPY);
-            paint_ok=rc!=GDI_ERROR&&rc>0;if(paint_ok){draws++;fprintf(stderr,"CPU_RASTER_DRAW count=%llu visible=%d bitmap_w=%d bitmap_h=%d client_w=%ld client_h=%ld dpi=%u\n",(unsigned long long)draws,IsWindowVisible(w),front.w,front.h,r.right,r.bottom,GetDpiForWindow(w));}
+            paint_ok=rc>0;if(paint_ok){draws++;fprintf(stderr,"CPU_RASTER_DRAW count=%llu visible=%d bitmap_w=%d bitmap_h=%d client_w=%ld client_h=%ld dpi=%u\n",(unsigned long long)draws,IsWindowVisible(w),front.w,front.h,r.right,r.bottom,GetDpiForWindow(w));}
         }
         EndPaint(w,&ps);return 0;
     }
