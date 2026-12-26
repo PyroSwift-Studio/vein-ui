@@ -157,8 +157,34 @@ static void close_is_reserved_before_work_and_copy_rejected(void) {
     destroy(slot,key,&gpu);
     puts("PRE_RESERVED_CLOSE_AND_NONCOPYABLE_TRACKER_OK");
 }
+static void finalizer_refusal_restores_same_owner(void) {
+    UiWinRetireKey key={8,11}, foreign={8,12};MockGpu gpu,other;
+    init(&gpu,key);init(&other,foreign);
+    UiWinCloseSlot slots[1]={0};void *owner=&gpu;
+    UiWinCloseSlot *slot=ui_win_close_reserve(slots,1,key,&gpu.retirement,owner);
+    assert(slot);
+    start(&gpu,key,UI_WIN_WORK_UPLOAD,0);signal_ok(&gpu,key);
+    assert(ui_win_retire_observe_completed(&gpu.retirement,key,1));
+    assert(ui_win_close_transfer(slot,key,&gpu.retirement,&owner) && !owner);
+    void *taken=ui_win_close_take_ready(slot,key);
+    assert(taken==&gpu && slot->phase==UI_WIN_CLOSE_RELEASING);
+    assert(!ui_win_close_reserve(slots,1,foreign,&other.retirement,&other));
+    assert(!ui_win_close_restore(slot,foreign,&gpu.retirement,taken));
+    assert(!ui_win_close_restore(slot,key,&other.retirement,taken));
+    assert(!ui_win_close_restore(slot,key,&gpu.retirement,&other));
+    UiWinRetirement copied=gpu.retirement;
+    assert(!ui_win_close_restore(slot,key,&copied,taken));
+    assert(ui_win_close_restore(slot,key,&gpu.retirement,taken));
+    assert(slot->phase==UI_WIN_CLOSE_OWNED && slot->payload==&gpu && gpu.destroy_calls==0);
+    assert(!ui_win_close_finish(slot,key));
+    assert(!ui_win_close_reserve(slots,1,foreign,&other.retirement,&other));
+    assert(!ui_win_close_restore(slot,key,&gpu.retirement,taken));
+    destroy(slot,key,&gpu);
+    assert(gpu.destroy_calls==1 && slot->phase==UI_WIN_CLOSE_FREE);
+    puts("SHELL_FINALIZER_REFUSAL_RETAINS_EXACT_OWNER_AND_CAPACITY_OK");
+}
 int main(void) {
     three_paths_double_failure();rescue_pending_and_close();independent_window_fences();pre_execute_cancel_pipeline_and_wrap();
-    close_is_reserved_before_work_and_copy_rejected();
+    close_is_reserved_before_work_and_copy_rejected();finalizer_refusal_restores_same_owner();
     return 0;
 }
