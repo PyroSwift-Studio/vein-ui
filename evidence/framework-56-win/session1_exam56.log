@@ -1,0 +1,29 @@
+=== SESSION1_EXAM56_START ===
+=== WIN_UIA_EXAM_CLIENT ===
+WIN_UIA_EXAM_OK
+UIA_CLIENT_EXIT=0
+=== WIN_EXAM_NATIVE_PROOF ===
+WIN_ADAPTER_DESC lane=exam_win desc=AMD Radeon RX 6900 XT vendor=4098 device=29631 flags=0 warp=false dgen=1 lgen=1 scgen=1 removed=0
+COLD_1 cold_ns=111729700 presented_ns=32506595996000 count=100000 realized=10 wide=1 card_a_w=100 card_b_w=260 card_c_w=520
+NEGATIVES_2 unconfirmed_rejected=1 foreign_rejected=1 dropped_rejected=1 cyclic_rejected=1 stale_rejected=1 presented_ns=32506619587300
+RESPONSIVE_3 width_compact=420 width_wide=900 retired_rejected=1 presented_ns=32506732561800
+LIST_4 count=100000 realized=11 measured=12 selected=55555 offscreen_absent=1 presented_ns=32506749507800
+PORTALS_5 popup_tracked=1 modal_isolated=1 nested_choice=16 focus_restored=1 presented_ns=32506766788600
+IME_A11Y_6 preedit_cancelled=1 pasted_ok=1 coherence_ok=1 stale_edit_rejected=1 range_val=10 stale_sem_rejected=1 announced=1 a11y_syncs=2 presented_ns=32506799815300
+ENV_RECOVER_7 palette_zero_layout=1 rtl_mirrored=1 scale_125_px=1125 native_scale=1.0 native_px=900x640 suspended_zero_submits=1 adopted_preserved=1 device_removed_recovered=1 leaked_leases=0 leaked_gpu=0 presented_ns=32506847670500
+IDLE_8 idle_ticks=60 idle_submits_delta=0 idle_encodes_delta=0
+METRICS input_trials=6 input_p50_ns=8201700 input_p95_ns=70154500 input_max_ns=70154500 peak_realized=12 peak_hits=67 peak_quads=19 peak_runs=31 heap_bytes=55997156
+FRAMEWORK_EXAM_WIN_OK
+PROOF_MEM peak_ws=141291520 peak_priv=158498816 wall_ns=485000000
+PROOF_EXIT=0
+=== NVDA_LIVE_SESSION1 ===
+NVDA_LOG_STARTED=True
+UIA_CLIENTS_LISTENING=1
+NVDA_CLIENTS_EXIT=0
+UIA_OUTPROC_EXAM hr=0x00000000 count=14 field=1 alert=1 range=1/1
+UIA_OUTPROC_EXIT=0
+WIN_ADAPTER_DESC lane=exam_win_nvda desc=AMD Radeon RX 6900 XT vendor=4098 device=29631 flags=0 warp=false dgen=1 lgen=1 scgen=1 removed=0
+WIN_EXAM_NVDA_DONE syncs=10 actions=2 range_val=10
+NVDA_NATIVE_EXIT=0
+NVDA_PAIR_EXIT=0
+=== SESSION1_DONE ===

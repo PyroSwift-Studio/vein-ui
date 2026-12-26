@@ -1,0 +1,139 @@
+{
+  "platform": "windows-x86_64-d3d12",
+  "adapter": {
+    "description": "AMD Radeon RX 6900 XT",
+    "vendor_id": "0x1002",
+    "device_id": "0x73bf",
+    "flags": 0,
+    "is_warp": false,
+    "device_gen": 1,
+    "layer_gen": 1,
+    "swapchain_gen": 1,
+    "device_removed_count": 0
+  },
+  "ceilings": {
+    "cold_p95_ms": 1000.0,
+    "input_p95_ms": 100.0,
+    "max_rss_mib": 512.0,
+    "max_realized_rows": 32,
+    "max_hits": 128,
+    "max_quads": 512,
+    "max_runs": 128
+  },
+  "measurements": {
+    "cold_ms": 111.73,
+    "input_p50_ms": 8.202,
+    "input_p95_ms": 70.154,
+    "peak_working_set_bytes": 141291520,
+    "peak_working_set_mib": 134.75,
+    "peak_private_bytes": 158498816,
+    "peak_private_mib": 151.16,
+    "peak_realized": 12,
+    "peak_hits": 67,
+    "peak_quads": 19,
+    "peak_runs": 31,
+    "leaked_leases": 0,
+    "leaked_gpu": 0,
+    "presented_ns": [
+      32506595996000,
+      32506619587300,
+      32506732561800,
+      32506749507800,
+      32506766788600,
+      32506799815300,
+      32506847670500
+    ],
+    "wall_ms": 485.0
+  },
+  "stages": {
+    "COLD_1": {
+      "cold_ns": "111729700",
+      "presented_ns": "32506595996000",
+      "count": "100000",
+      "realized": "10",
+      "wide": "1",
+      "card_a_w": "100",
+      "card_b_w": "260",
+      "card_c_w": "520"
+    },
+    "NEGATIVES_2": {
+      "unconfirmed_rejected": "1",
+      "foreign_rejected": "1",
+      "dropped_rejected": "1",
+      "cyclic_rejected": "1",
+      "stale_rejected": "1",
+      "presented_ns": "32506619587300"
+    },
+    "RESPONSIVE_3": {
+      "width_compact": "420",
+      "width_wide": "900",
+      "retired_rejected": "1",
+      "presented_ns": "32506732561800"
+    },
+    "LIST_4": {
+      "count": "100000",
+      "realized": "11",
+      "measured": "12",
+      "selected": "55555",
+      "offscreen_absent": "1",
+      "presented_ns": "32506749507800"
+    },
+    "PORTALS_5": {
+      "popup_tracked": "1",
+      "modal_isolated": "1",
+      "nested_choice": "16",
+      "focus_restored": "1",
+      "presented_ns": "32506766788600"
+    },
+    "IME_A11Y_6": {
+      "preedit_cancelled": "1",
+      "pasted_ok": "1",
+      "coherence_ok": "1",
+      "stale_edit_rejected": "1",
+      "range_val": "10",
+      "stale_sem_rejected": "1",
+      "announced": "1",
+      "a11y_syncs": "2",
+      "presented_ns": "32506799815300"
+    },
+    "ENV_RECOVER_7": {
+      "palette_zero_layout": "1",
+      "rtl_mirrored": "1",
+      "scale_125_px": "1125",
+      "native_scale": "1.0",
+      "native_px": "900x640",
+      "suspended_zero_submits": "1",
+      "adopted_preserved": "1",
+      "device_removed_recovered": "1",
+      "leaked_leases": "0",
+      "leaked_gpu": "0",
+      "presented_ns": "32506847670500"
+    },
+    "IDLE_8": {
+      "idle_ticks": "60",
+      "idle_submits_delta": "0",
+      "idle_encodes_delta": "0"
+    },
+    "METRICS": {
+      "input_trials": "6",
+      "input_p50_ns": "8201700",
+      "input_p95_ns": "70154500",
+      "input_max_ns": "70154500",
+      "peak_realized": "12",
+      "peak_hits": "67",
+      "peak_quads": "19",
+      "peak_runs": "31",
+      "heap_bytes": "55997156"
+    },
+    "PROOF_MEM": {
+      "peak_ws": "141291520",
+      "peak_priv": "158498816",
+      "wall_ns": "485000000"
+    }
+  },
+  "nvda_live": {
+    "uia_clients_listening": true,
+    "outproc_uia_attach": true,
+    "nvda_log_bytes": 31899
+  }
+}
