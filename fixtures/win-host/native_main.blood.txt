@@ -371,13 +371,33 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
     let stamp2 = stamp1
     let gh2_w: f32 = 0.0
     let px2_w: i64 = 0i64
+    let queued_old = vein_host_win.empty_win_host_event()
+    let queued_held = vein_host_win.empty_win_host_event()
     if code == 0u8 {
+        // Drain a tag while frame A is current, retain it without routing, then
+        // enqueue another event under the held frame before promotion of B.
+        if !s.post_event(ui.engine.EV_MOVE, 0u32, 20 * 16, 20 * 16) { code = 94u8 }
+        let n_old = s.poll_events(8u64, mut ev)
+        for i: u64 in 0u64..n_old {
+            if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation != 0u64 { queued_old = ev[i] }
+            else { let _ = s.route_host_event(ev[i]) }
+        }
+        if queued_old.generation == 0u64 { code = 94u8 }
         if !commit_ok(mut s, native_nodes(l1.slot, s.value_of(note_id) ?? "", "Stage 2 Pre-Replace", false, false, true)) { code = 24u8 }
         if code == 0u8 && !(br.step_and_present_with(mut s, [l1]) is .Ok(_)) { code = 25u8 }
         if code == 0u8 {
             if s.control(a_id) is .Some(_) || s.route_normalized(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .Unconfirmed }) {
                 code = 25u8
             } else { log_line("PRESENT_AUTHORITY_PENDING_OK") }
+        }
+        if code == 0u8 {
+            if !s.post_event(ui.engine.EV_MOVE, 0u32, 40 * 16, 40 * 16) { code = 95u8 }
+            let n_held = s.poll_events(0u64, mut ev)
+            for i: u64 in 0u64..n_held {
+                if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation == 0u64 { queued_held = ev[i] }
+                else { let _ = s.route_host_event(ev[i]) }
+            }
+            if queued_held.sequence == 0u64 { code = 95u8 }
         }
         let img2 = rgba_checker(32u64, 32u64, 40u8, 200u8, 90u8, 20u8, 50u8, 30u8)
         if code == 0u8 {
@@ -393,6 +413,21 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
             if s.control(a_id) is .None || s.route_normalized(stamp1, .PointerMove { x: 20.0, y: 20.0 }) != (.Rejected { reason: .StaleEpoch }) {
                 code = 29u8
             } else { log_line("PRESENT_AUTHORITY_RECOVERY_OK") }
+            if s.route_host_event_displayed(queued_old) != .Some(.Rejected { reason: .Unconfirmed }) ||
+                s.route_host_event_displayed(queued_held) != .Some(.Rejected { reason: .Unconfirmed }) { code = 96u8 }
+            if code == 0u8 && s.post_event(ui.engine.EV_MOVE, 0u32, 20 * 16, 20 * 16) {
+                let n_fresh = s.poll_events(8u64, mut ev)
+                let saw_fresh = false
+                for i: u64 in 0u64..n_fresh {
+                    if ev[i].kind == ui.engine.EV_MOVE && ev[i].generation != 0u64 && ev[i].generation != queued_old.generation {
+                        let once = s.route_host_event_displayed(ev[i])
+                        let twice = s.route_host_event_displayed(ev[i])
+                        if once is .Some(_) && once != .Some(.Rejected { reason: .Unconfirmed }) &&
+                            twice == .Some(.Rejected { reason: .Unconfirmed }) { saw_fresh = true }
+                    } else { let _ = s.route_host_event(ev[i]) }
+                }
+                if !saw_fresh { code = 97u8 } else { log_line("WIN_INPUT_PRODUCER_RACE_OK") }
+            } else { code = 97u8 }
         }
 
         if code == 0u8 && !(br.begin_resize(mut s, 520u32, 340u32) is .Ok(_)) { code = 30u8 }
