@@ -693,3 +693,42 @@ pub fn WinResourceBridge.teardown(
     }
     br.lifecycle.mark_closed()
 }
+
+/// Strict image identity comes from the native owner, not logical slot IDs.
+/// This service is unsupported by stock desktop hosts. Adapters must reserve
+/// capacity before native allocation and claim immediately after upload.
+pub fn WinSession.claim_native_image(s: WinSession, image: ui.ImageId)
+    -> Option<vein_ui_engine.NativeImageKey> needs { ui.WinReceiptHost } {
+    if s.closed || image.is_none() { return .None }
+    let out: [u64; 4] = [0u64,0u64,0u64,0u64]
+    if ui.WinReceiptHost.native_image_claim(s.host_handle,image.raw.to_u64(),mut out) != 4u64
+        || out[0] == 0u64 || out[1] != s.device_gen || out[2] != image.raw.to_u64()
+        || out[3] == 0u64 { return .None }
+    .Some(vein_ui_engine.NativeImageKey {
+        owner: out[0]
+        device_gen: out[1]
+        slot: image.raw
+        incarnation: out[3]
+    })
+}
+
+/// Exact native retirement ACK consumes one logical reservation only when
+/// the native host reports release of that exact slot incarnation. Pending,
+/// unsupported, stale, or lost ACK leaves the same reservation for retry.
+pub fn WinSession.release_native_image(mut s: WinSession, mut p: vein_ui_engine.NativeResourcePool)
+    -> vein_ui_engine.NativeReleaseStatus needs { ui.WinReceiptHost } {
+    if s.closed { return .Unsupported }
+    let .Some(ticket)=p.peek_release() else { return .Pending }
+    let key=ticket.key
+    let status: vein_ui_engine.NativeReleaseStatus = match ui.WinReceiptHost.native_image_release(s.host_handle,key.owner,key.device_gen,key.slot.to_u64(),key.incarnation) {
+        1u64 => .Released
+        2u64 => .Pending
+        3u64 => .Stale
+        4u64 => .AlreadyReleased
+        _ => .Unsupported
+    }
+    if status is .Released || status is .AlreadyReleased {
+        if !p.ack_release(ticket,key,status) { return .Stale }
+    }
+    status
+}

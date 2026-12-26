@@ -1,3 +1,4 @@
-c5fb2e75c75d03633a6aa81a376fd29dc6544790a6449a74fdb79cac145cb89e  pkg/ui/win/d3d12_win.c
+c237b237bdd34dd880c99c48c9c14ae83621b3083e678f7a1e5665e8cc07a225  pkg/ui/win/d3d12_win.c
 c94ae744617c5f2f3754f929871553d7bc3797433a5e3b1e1f1072b788f6a15d  pkg/ui/win/present_witness.h
 7cad0752674b7eddedf074167ce2f288e4a5579e0341a12548760b90f052bf95  pkg/ui/win/retirement_owner.h
+2fdbe0b54910c5a731ae6898cc9d152c121b90b474c97324b53b2ed2f85e3a2d  pkg/ui/win/native_image_ack.h

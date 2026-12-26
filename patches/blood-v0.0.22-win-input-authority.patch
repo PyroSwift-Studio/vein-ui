@@ -1,5 +1,5 @@
 diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
-index 07b902e..3a1f1d1 100644
+index 07b902e..a11a8ba 100644
 --- a/pkg/ui/host/abi.blood
 +++ b/pkg/ui/host/abi.blood
 @@ -568,6 +568,19 @@ pub struct WinAdapterInfo {
@@ -22,7 +22,7 @@ index 07b902e..3a1f1d1 100644
  /// Windows-only native presentation receipt and DXGI adapter service (`blood_ui_win_*` in `pkg/ui/win/{shell_win,d3d12_win}.c`).
  @derive(abi.C)
  pub extern service WinReceiptHost {
-@@ -587,6 +600,12 @@ pub extern service WinReceiptHost {
+@@ -587,6 +600,15 @@ pub extern service WinReceiptHost {
      ) -> u64 = "blood_ui_win_receipt_test_inject"
      fn adapter_info(host: u64, mut desc_utf8: [u8], mut out: [ui.WinAdapterInfo]) -> u64 = "blood_ui_win_adapter_info"
      fn trigger_device_removed(host: u64, mode: u64) -> u64 = "blood_ui_win_trigger_device_removed"
@@ -32,22 +32,26 @@ index 07b902e..3a1f1d1 100644
 +    fn input_current(host: u64) -> u64 = "blood_ui_win_input_current"
 +    fn input_ime(host: u64, generation: u64, sequence: u64, kind: u32, mut out: [u8]) -> u64 = "blood_ui_win_input_ime"
 +    fn input_a11y(host: u64, token: u64, nodes: [ui.engine.A11yNode], removed: [u64], text: [u8], focus: u64, focus_changed: u64) -> u64 = "blood_ui_win_input_a11y"
++    // Native retirement ACK is separate from the legacy release and display receipt.
++    fn native_image_claim(host: u64, image: u64, mut out: [u64]) -> u64 = "blood_ui_win_native_image_claim"
++    fn native_image_release(host: u64, owner: u64, device_gen: u64, image: u64, incarnation: u64) -> u64 = "blood_ui_win_native_image_release"
  }
  
  /// Queries the linked platform host's capability bitmask without opening a window.
 diff --git a/pkg/ui/win/shell_win.c b/pkg/ui/win/shell_win.c
-index 638b0e0..96b73e8 100644
+index 638b0e0..0f073ad 100644
 --- a/pkg/ui/win/shell_win.c
 +++ b/pkg/ui/win/shell_win.c
-@@ -41,6 +41,7 @@
+@@ -41,6 +41,8 @@
  #include "../ui_inbox.h"
  #include "../ui_clips.h"
  #include "ui_win.h"
++#include "native_image_ack.h"
 +#include "win_input_authority.h"
  
  // -----------------------------------------------------------------------------
  // Constants & fallback SDK definitions
-@@ -337,6 +338,14 @@ typedef struct WinShell {
+@@ -337,6 +339,14 @@ typedef struct WinShell {
  
      // Event inbox (coalescing ring)
      HostEvent         inbox[INBOX_CAP];
@@ -62,7 +66,7 @@ index 638b0e0..96b73e8 100644
      uint32_t          head;
      uint32_t          tail;
      bool              quit_pending;
-@@ -393,6 +402,8 @@ static void win_live_leave(uint64_t host) {
+@@ -393,6 +403,8 @@ static void win_live_leave(uint64_t host) {
  }
  
  static _Thread_local bool          tl_win_in_live_cb = false;
@@ -71,7 +75,7 @@ index 638b0e0..96b73e8 100644
  static _Thread_local UiLiveEventFn tl_win_live_fn = NULL;
  static _Thread_local uint64_t      tl_win_live_ctx = 0uLL;
  
-@@ -422,7 +433,52 @@ static float clamp_min_dim_pt(float v) {
+@@ -422,7 +434,52 @@ static float clamp_min_dim_pt(float v) {
      return v > 16384.0f ? 16384.0f : v;
  }
  
@@ -124,7 +128,7 @@ index 638b0e0..96b73e8 100644
      if (s->head != s->tail) {
          uint32_t last = (s->tail + INBOX_CAP - 1u) % INBOX_CAP;
          HostEvent *prev = &s->inbox[last];
-@@ -433,10 +489,11 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
+@@ -433,10 +490,11 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
              if (ev.mods == 0u) s->queued_resize_synthetic = false;
              return true;
          }
@@ -137,7 +141,7 @@ index 638b0e0..96b73e8 100644
              return true;
          }
          if (ev.kind == EV_TICK
-@@ -449,10 +506,16 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
+@@ -449,10 +507,16 @@ static bool push_core_locked(WinShell *s, HostEvent ev) {
      if (next == s->head) {
          if (ev.kind == EV_QUIT) return false;
          if (!ui_inbox_is_never_drop(ev.kind)) return false;
@@ -155,7 +159,7 @@ index 638b0e0..96b73e8 100644
      s->tail = next;
      if (ev.kind == EV_RESIZE && ev.mods == 0u) s->queued_resize_synthetic = false;
      return true;
-@@ -496,7 +559,11 @@ static void inbox_drop_resize_locked(WinShell *s) {
+@@ -496,7 +560,11 @@ static void inbox_drop_resize_locked(WinShell *s) {
              if (s->inbox[src].mods == 0u) s->queued_resize_synthetic = false;
              continue;
          }
@@ -168,7 +172,7 @@ index 638b0e0..96b73e8 100644
          dst = (dst + 1u) % INBOX_CAP;
      }
      s->tail = dst;
-@@ -535,9 +602,9 @@ static void wake_shell_for_close(void *ptr) {
+@@ -535,9 +603,9 @@ static void wake_shell_for_close(void *ptr) {
      if (s->hwnd) (void)PostMessageW(s->hwnd, WM_APP_WAKE, 0u, 0);
  }
  
@@ -180,7 +184,7 @@ index 638b0e0..96b73e8 100644
      HostEvent ev = {
          .kind = UI_EV_A11Y_ACTION,
          .mods = action,
-@@ -546,10 +613,16 @@ static void on_a11y_action(void *ctx, uint32_t action, uint64_t node_id) {
+@@ -546,10 +614,16 @@ static void on_a11y_action(void *ctx, uint32_t action, uint64_t node_id) {
          .t_ns = mono_ns(),
      };
      AcquireSRWLockExclusive(&s->mu);
@@ -198,7 +202,7 @@ index 638b0e0..96b73e8 100644
  }
  
  // -----------------------------------------------------------------------------
-@@ -829,7 +902,10 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+@@ -829,7 +903,10 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
                              if (n8 > 0) {
                                  AcquireSRWLockExclusive(&s->mu);
                                  bool composed = s->ime_preedit_len > 0u;
@@ -210,7 +214,7 @@ index 638b0e0..96b73e8 100644
                                  if (queued > 0u) {
                                      int32_t first = (int32_t)ui_utf8_first_scalar(u8, queued);
                                      if (!push_locked(s, (HostEvent){
-@@ -840,8 +916,15 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+@@ -840,8 +917,15 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
                                          .t_ns = ts,
                                      })) {
                                          ui_ime_commit_queue_unpush(&s->ime_commits);
@@ -226,7 +230,7 @@ index 638b0e0..96b73e8 100644
                                  s->ime_preedit_len = 0u;
                                  s->ime_preedit[0] = '\0';
                                  ReleaseSRWLockExclusive(&s->mu);
-@@ -876,6 +959,7 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+@@ -876,6 +960,7 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
                                  AcquireSRWLockExclusive(&s->mu);
                                  if (clamped > 0u) memcpy(s->ime_preedit, u8, clamped);
                                  s->ime_preedit[clamped] = '\0';
@@ -234,7 +238,7 @@ index 638b0e0..96b73e8 100644
                                  s->ime_preedit_len = (uint32_t)clamped;
                                  pre_len = s->ime_preedit_len;
                                  ReleaseSRWLockExclusive(&s->mu);
-@@ -901,21 +985,30 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+@@ -901,21 +986,30 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
              }
          } else {
              AcquireSRWLockExclusive(&s->mu);
@@ -266,7 +270,7 @@ index 638b0e0..96b73e8 100644
              s->ime_preedit_len = 0u;
              s->ime_preedit[0] = '\0';
              had_preedit = true;
-@@ -1112,6 +1205,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1112,6 +1206,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
          }
  
          case WM_DPICHANGED: {
@@ -274,7 +278,7 @@ index 638b0e0..96b73e8 100644
              UINT new_dpi = HIWORD(wp);
              if (new_dpi >= 48u) s->scale = (float)new_dpi / 96.0f;
              AcquireSRWLockShared(&s->a11y_mu);
-@@ -1151,7 +1245,12 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1151,7 +1246,12 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return 0;
          }
  
@@ -287,7 +291,7 @@ index 638b0e0..96b73e8 100644
              if (wp == SIZE_MINIMIZED) return 0;
              uint32_t px_w = (uint32_t)LOWORD(lp);
              uint32_t px_h = (uint32_t)HIWORD(lp);
-@@ -1215,7 +1314,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1215,7 +1315,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return 0;
  
          case WM_KILLFOCUS:
@@ -304,7 +308,7 @@ index 638b0e0..96b73e8 100644
              if (s->focused) {
                  s->focused = false;
                  (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = mono_ns() });
-@@ -1430,6 +1538,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1430,6 +1539,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              return 0;
  
          case WM_IME_STARTCOMPOSITION:
@@ -314,7 +318,7 @@ index 638b0e0..96b73e8 100644
              sync_ime_windows(s);
              return 0;
  
-@@ -1442,13 +1553,13 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1442,13 +1554,13 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
              bool had_preedit = false;
              AcquireSRWLockExclusive(&s->mu);
              if (s->ime_preedit_len > 0u) {
@@ -330,7 +334,7 @@ index 638b0e0..96b73e8 100644
                      .kind = UI_EV_PREEDIT,
                      .mods = 0u,
                      .a = 0,
-@@ -1456,6 +1567,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+@@ -1456,6 +1568,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                      .t_ns = mono_ns(),
                  });
              }
@@ -339,7 +343,7 @@ index 638b0e0..96b73e8 100644
              return 0;
          }
  
-@@ -1914,17 +2027,23 @@ static DWORD ms_until(uint64_t when, uint64_t now) {
+@@ -1914,17 +2028,23 @@ static DWORD ms_until(uint64_t when, uint64_t now) {
      return ms > 2000uLL ? 2000u : (DWORD)ms;
  }
  
@@ -364,7 +368,7 @@ index 638b0e0..96b73e8 100644
      if (s->quit_pending) (void)flush_quit_locked(s);
      ReleaseSRWLockExclusive(&s->mu);
      return written;
-@@ -1984,8 +2103,24 @@ static void pump_win_messages(void) {
+@@ -1984,8 +2104,24 @@ static void pump_win_messages(void) {
              }
              ui_host_borrow_end(&wb);
          }
@@ -389,7 +393,7 @@ index 638b0e0..96b73e8 100644
      }
  }
  
-@@ -2118,7 +2253,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
+@@ -2118,7 +2254,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
          return 0uLL;
      }
  
@@ -398,7 +402,7 @@ index 638b0e0..96b73e8 100644
  
      WinShell *prev_creating_shell = tl_win_creating_shell;
      HWND prev_creating_hwnd = tl_win_creating_hwnd;
-@@ -2250,7 +2385,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
+@@ -2250,7 +2386,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
      HCURSOR prev_cursor = s->hcursor;
      s->hcursor = arrow;
      if (!s->headless && s->hwnd && s->hcursor != prev_cursor) SetCursor(arrow);
@@ -407,7 +411,7 @@ index 638b0e0..96b73e8 100644
      AcquireSRWLockExclusive(&s->a11y_mu);
      AcquireSRWLockExclusive(&s->mu);
      if (ui_shell_core_is_closing(&s->core) ||
-@@ -2290,9 +2425,11 @@ uint64_t blood_ui_adopt(uint64_t host) {
+@@ -2290,9 +2426,11 @@ uint64_t blood_ui_adopt(uint64_t host) {
          return 0uLL;
      }
      if (s->headless) s->custom_headless = true;
@@ -419,7 +423,7 @@ index 638b0e0..96b73e8 100644
      s->ime_preedit_len = 0u;
      s->ime_preedit[0] = '\0';
      s->ime_commits = (UiImeCommitQueue){ 0 };
-@@ -2344,6 +2481,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
+@@ -2344,6 +2482,7 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
      if (!s || s->headless || !s->hwnd) return 0uLL;
      bool want_hidden = (visible == 0uLL);
      if (s->hidden == want_hidden) return 0uLL;
@@ -427,7 +431,7 @@ index 638b0e0..96b73e8 100644
      s->hidden = want_hidden;
      if (want_hidden) {
          ShowWindow(s->hwnd, SW_HIDE);
-@@ -2498,7 +2636,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
+@@ -2498,7 +2637,7 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
  }
  
  // 10. blood_ui_poll
@@ -436,7 +440,7 @@ index 638b0e0..96b73e8 100644
      BORROW_SHELL(s, host);
      if (!s || !ev_buf || ev_cap == 0uLL) return 0uLL;
  
-@@ -2510,13 +2648,17 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -2510,13 +2649,17 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
          s->wake_signaled = false;
          if (empty && !explicit_wake && s->wake_event) (void)ResetEvent(s->wake_event);
          ReleaseSRWLockExclusive(&s->mu);
@@ -456,7 +460,7 @@ index 638b0e0..96b73e8 100644
      }
  
      if (ui_shell_core_is_closing(&s->core)) return 0uLL;
-@@ -2578,12 +2720,66 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+@@ -2578,12 +2721,66 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
          (void)push_event_shell(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
          s->next_tick_ns = now + TICK_NS;
      }
@@ -525,7 +529,7 @@ index 638b0e0..96b73e8 100644
  }
  
  // 11. blood_ui_poll_live
-@@ -2598,7 +2794,7 @@ uint64_t blood_ui_poll_live(
+@@ -2598,7 +2795,7 @@ uint64_t blood_ui_poll_live(
      uint64_t prev_ctx = tl_win_live_ctx;
      tl_win_live_fn = on_live;
      tl_win_live_ctx = ctx;
@@ -534,7 +538,33 @@ index 638b0e0..96b73e8 100644
      tl_win_live_fn = prev_fn;
      tl_win_live_ctx = prev_ctx;
  
-@@ -3573,6 +3769,25 @@ uint64_t blood_ui_a11y_update(
+@@ -3311,6 +3508,25 @@ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) {
+     return 1uLL;
+ }
+ 
++/* Strict diagnostic ACK service deliberately not the legacy image ABI.
++ * Exact owner thread serializes claim/release with other native effects. */
++uint64_t blood_ui_win_native_image_claim(uint64_t host, uint64_t image, uint64_t *out, uint64_t cap) {
++    BORROW_SHELL(s,host);
++    if (!s || !s->gpu || s->owner_tid!=GetCurrentThreadId() || !out || cap<4uLL || image>UINT32_MAX)
++        return 0uLL;
++    UiWinNativeImageKey key={0};
++    if (!ui_gpu_native_image_claim(s->gpu,(uint32_t)image,&key)) return 0uLL;
++    out[0]=key.owner;out[1]=key.device_gen;out[2]=key.slot;out[3]=key.incarnation;
++    return 4uLL;
++}
++uint64_t blood_ui_win_native_image_release(uint64_t host,uint64_t owner,uint64_t device_gen,uint64_t image,uint64_t incarnation) {
++    BORROW_SHELL(s,host);
++    if (!s || !s->gpu || s->owner_tid!=GetCurrentThreadId() || image>UINT32_MAX)
++        return UI_WIN_NATIVE_RELEASE_UNSUPPORTED;
++    UiWinNativeImageKey key={.owner=owner,.device_gen=device_gen,.slot=(uint32_t)image,.incarnation=incarnation};
++    return (uint64_t)ui_gpu_native_image_release(s->gpu,key);
++}
++
+ // 17. blood_ui_screenshot
+ uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     BORROW_SHELL(s, host);
+@@ -3573,6 +3789,25 @@ uint64_t blood_ui_a11y_update(
      return ok;
  }
  
@@ -560,7 +590,7 @@ index 638b0e0..96b73e8 100644
  // 40. blood_ui_a11y_announce
  uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
      BORROW_SHELL(s, host);
-@@ -3594,6 +3809,9 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+@@ -3594,6 +3829,9 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
      deactivated = (s->ime_cursor.active != 0u && next.active == 0u);
      s->ime_cursor = next;
      if (next.active == 0u) {
@@ -570,7 +600,7 @@ index 638b0e0..96b73e8 100644
          s->ime_preedit_len = 0u;
          s->ime_preedit[0] = '\0';
      }
-@@ -3641,6 +3859,28 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+@@ -3641,6 +3879,28 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
      return n;
  }
  
