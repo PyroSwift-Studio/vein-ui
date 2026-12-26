@@ -1,0 +1,1 @@
+ok: built vein_spatial_paint.main -> /tmp/vein-spatial92/build/spatial-paint.fN2vss/spatial-paint

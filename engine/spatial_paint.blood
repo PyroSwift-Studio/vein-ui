@@ -1,0 +1,126 @@
+namespace vein_ui_engine
+
+/// Static, straight-alpha ink in Blood's linear color space. No callback, time,
+/// shader, driver handle, or caller-provided clip index is part of this value.
+@derive(Copy)
+pub struct SpatialInk { color: ui.Color, width: f32 }
+
+@derive(Copy)
+pub enum SpatialStroke {
+    Line { a: ui.canvas.Pt, b: ui.canvas.Pt, ink: SpatialInk }
+    Quadratic { a: ui.canvas.Pt, control: ui.canvas.Pt, b: ui.canvas.Pt, ink: SpatialInk }
+    Cubic { a: ui.canvas.Pt, control1: ui.canvas.Pt, control2: ui.canvas.Pt, b: ui.canvas.Pt, ink: SpatialInk }
+    Arc { center: ui.canvas.Pt, radius: f32, start: f32, end: f32, ink: SpatialInk }
+}
+
+@derive(Copy)
+pub struct SpatialTriangle {
+    a: ui.canvas.Pt
+    b: ui.canvas.Pt
+    c: ui.canvas.Pt
+    ink_a: ui.Color
+    ink_b: ui.Color
+    ink_c: ui.Color
+    // Explicit top-left ownership for an internal mesh edge. External edges
+    // default to anti-aliasing; no arbitrary renderer flags escape this value.
+    sharp_ab: bool = false
+    sharp_bc: bool = false
+    sharp_ca: bool = false
+}
+
+/// Draw order is Blood's existing plane order: triangles then strokes within
+/// the canvas's band, not arbitrary interleaving. Labels/actions are separate Nodes.
+pub struct SpatialPaint {
+    strokes: Vec<SpatialStroke> = []
+    triangles: Vec<SpatialTriangle> = []
+}
+
+@derive(Copy)
+pub struct SpatialShadow { blur: f32, dy: f32 = 0.0, alpha: f32 }
+
+pub const MAX_SPATIAL_STROKES: u64 = 512u64
+pub const MAX_SPATIAL_TRIANGLES: u64 = 256u64
+
+priv fn spatial_point(p: ui.canvas.Pt) fails { KeyError } {
+    validate_points(p.x.abs())?
+    validate_points(p.y.abs())?
+}
+
+priv fn spatial_ink(i: SpatialInk) fails { KeyError } {
+    validate_color(.Some(i.color))?
+    if !std.f32.is_finite(i.width) || !(i.width > 0.0) || i.width > 4096.0 { fail KeyError.Invalid }
+}
+
+/// Conservative bound on Blood's static cubic lowering, before any clipping.
+/// The pinned kernel uses at most 16 quadratics and documents a .25pt error
+/// bound only through err=6912. Count the worst case, reject beyond that range.
+priv fn spatial_cubic(a: ui.canvas.Pt,c1: ui.canvas.Pt,c2: ui.canvas.Pt,b: ui.canvas.Pt) fails { KeyError } {
+    let x = b.x - 3.0 * c2.x + 3.0 * c1.x - a.x
+    let y = b.y - 3.0 * c2.y + 3.0 * c1.y - a.y
+    let err = std.f32.sqrt(x*x+y*y)
+    if !std.f32.is_finite(err) || err > 6912.0 { fail KeyError.Invalid }
+}
+
+priv fn spatial_validate(paint: SpatialPaint) -> (u64,u64) fails { KeyError } {
+    if paint.strokes.len() > ui.canvas.CTX_STROKES || paint.triangles.len() > ui.canvas.CTX_TRIS { fail KeyError.Invalid }
+    let count = 0u64
+    for stroke in paint.strokes {
+        let budget = match stroke {
+            .Line { a,b,ink } => {
+                spatial_point(a)?; spatial_point(b)?; spatial_ink(ink)?
+                if a.x == b.x && a.y == b.y { fail KeyError.Invalid }
+                1u64
+            }
+            .Quadratic {a,control,b,ink} => {
+                spatial_point(a)?; spatial_point(control)?; spatial_point(b)?; spatial_ink(ink)?
+                if a.x == b.x && a.y == b.y && a.x == control.x && a.y == control.y { fail KeyError.Invalid }
+                1u64
+            }
+            .Cubic {a,control1,control2,b,ink} => {
+                spatial_point(a)?; spatial_point(control1)?; spatial_point(control2)?; spatial_point(b)?; spatial_ink(ink)?
+                if a == b && a == control1 && a == control2 { fail KeyError.Invalid }
+                spatial_cubic(a,control1,control2,b)?
+                16u64
+            }
+            .Arc {center,radius,start,end,ink} => {
+                spatial_point(center)?; spatial_ink(ink)?; validate_points(radius)?
+                if radius <= 0.0 || !std.f32.is_finite(start) || !std.f32.is_finite(end) ||
+                    start.abs() > 6.283186 || end.abs() > 6.283186 ||
+                    (end-start).abs() <= 0.0 || (end-start).abs() > 6.283186 { fail KeyError.Invalid }
+                1u64
+            }
+        }
+        if budget > ui.canvas.CTX_STROKES - count { fail KeyError.Invalid }
+        count += budget
+    }
+    for tri in paint.triangles {
+        spatial_point(tri.a)?; spatial_point(tri.b)?; spatial_point(tri.c)?
+        validate_color(.Some(tri.ink_a))?; validate_color(.Some(tri.ink_b))?; validate_color(.Some(tri.ink_c))?
+        let area = (tri.b.x.to_f64()-tri.a.x.to_f64())*(tri.c.y.to_f64()-tri.a.y.to_f64()) -
+                   (tri.b.y.to_f64()-tri.a.y.to_f64())*(tri.c.x.to_f64()-tri.a.x.to_f64())
+        if area == 0.0 { fail KeyError.Invalid }
+    }
+    (count,paint.triangles.len())
+}
+priv fn spatial_style(i: SpatialInk) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { ink:i.color,width:i.width,caps:ui.CAP_ROUND }
+}
+priv fn spatial_draw(paint: SpatialPaint, mut ctx: ui.canvas.Ctx) {
+    ctx.set_clip(ctx.bounds)
+    for tri in paint.triangles {
+        if tri.ink_a.a > 0.0 || tri.ink_b.a > 0.0 || tri.ink_c.a > 0.0 {
+            let flags = (if tri.sharp_ab { ui.engine.TRI_SHARP_AB } else { 0u32 }) |
+                        (if tri.sharp_bc { ui.engine.TRI_SHARP_BC } else { 0u32 }) |
+                        (if tri.sharp_ca { ui.engine.TRI_SHARP_CA } else { 0u32 })
+            ctx.tri(tri.a,tri.b,tri.c,tri.ink_a,tri.ink_b,tri.ink_c,flags)
+        }
+    }
+    for stroke in paint.strokes {
+        match stroke {
+            .Line {a,b,ink} => ctx.line(a,b,spatial_style(ink))
+            .Quadratic {a,control,b,ink} => ctx.quad_bezier(a,control,b,spatial_style(ink))
+            .Cubic {a,control1,control2,b,ink} => ctx.cubic_bezier(a,control1,control2,b,spatial_style(ink))
+            .Arc {center,radius,start,end,ink} => ctx.arc(center,radius,start,end,spatial_style(ink))
+        }
+    }
+}

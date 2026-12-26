@@ -1,0 +1,4 @@
+mesh interiors rgba=188,0,0,128 edge=188,0,0,128 other=188,0,0,128
+ui metal trace: win=1 seq=1 offscreen=1 n=1 drops=0 present_us=10890/10890/10890/10890 permit_us=0/0/0/0 upload_us=86/86/86/86 icon_us=0/0/0/0 glyph_us=3200/3200/3200/3200 drawable_us=18/18/18/18 ov_drawable_us=0/0/0/0 encode_commit_us=869/869/869/869 sched_us=0/0/0/0 offscreen_us=6716/6716/6716/6716 base_cand=1 overlay_cand=0 base_runs=1 overlay_runs=0 emitted_glyphs=12 line_builds=1 frame_builds=0 sync_tx=0 sync_flush=0 sync_reasons=0/0/0/0/0 sync_tx_us=0/0/0/0 width_hit=0 width_miss=0 width_bypass_len_97_192=0 width_bypass_len_193_plus=0 width_bypass_family=0
+PASS native_offscreen Metal 160x160 BGRA: red triangle, overlaid blue stroke, clip, gradient direction, shared edge/translucent mesh; no displayed authority
+native_exit=0 elapsed_s=0.047760 peak_process_rss_bytes=30048256

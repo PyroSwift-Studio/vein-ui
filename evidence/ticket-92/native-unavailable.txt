@@ -1,0 +1,2 @@
+BLOCKED native_offscreen unavailable; no pixel evidence
+native_exit=10 elapsed_s=0.427822 peak_process_rss_bytes=14581760
