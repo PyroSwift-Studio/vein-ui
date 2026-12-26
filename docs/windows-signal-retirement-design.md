@@ -342,3 +342,57 @@ timeout, double signal failure, exact removal, quarantine-cap exhaustion
 and cleanup. Then integrate the full shell ownership transfer, release and
 retirement acknowledgments, input gating, and Blood owner pre-admission
 before considering any production opt-in. #122, #126 and #20 stay open.
+
+## Actual-callsite fault fixture (compile/source stage only)
+
+The next narrow test seam adds a third macro,
+`UI_WIN_RETIREMENT_FAULT_TEST`, requiring both prior diagnostic macros.
+It is absent from all stock/desktop builds and even the normal strict
+headless test build. It is deliberately a denial-of-evidence seam:
+the white-box fixture arms one exact work kind, then skips **one** native
+Queue::Signal call (returns E_FAIL locally), lets the real queue perform
+its bounded same-fence rescue Signal, and withholds completion observation
+until released. No success/rescue/completion value or actual-removal
+HRESULT is injected. The bounded deterministic wait branch represents a
+timeout/refusal; it does not claim the native event itself timed out.
+Genuine native removal is checked before the hold and is not masked.
+No fake GPU error, forced removal, CPU fence Signal, driver change, or
+GPU-backed double-fault injection is used.
+
+`fixtures/win-host/retirement_native_fault_test.c` includes the actual staged
+`d3d12_win.c` as one translation unit, so no public test FFI or second
+native owner is introduced. These three scenarios are intentionally small:
+
+1. Render: actual submitted command list, omitted first Signal, actual
+   rescue; verify exact ring fence and counters, no further work or resize
+   on pending evidence. Release the hold, observe the real fence, read.
+2. Readback: same actual rescue, no bytes changed in a sentinel-filled
+   CPU destination; pending resize preserves readback allocation and
+   candidate count. Only real same-fence completion permits subsequent
+   mapping/readback.
+3. Existing-image replacement upload + close: withhold completion and
+   verify both retained new upload references, old image and no release
+   while held. Close moves the **same** owner to its pre-reserved table slot.
+   A same-device peer has a distinct fence token, and its completion does
+   not advance the held owner. Release the hold, wait for the actual old
+   owner's fence, reap; require every close slot free.
+
+The fixture does not run a real double Signal failure: without a genuine
+removal that would intentionally leave GPU work unfenced and quarantined.
+The existing portable five-group owner fixture covers no-reuse/no-release
+on two failures, old/foreign/sentinel values, removal proof predicate,
+and bounded close-table exhaustion. No claim of real native double-fault
+cleanup follows from that portable coverage.
+
+For a future **compile-only** Windows check, after exact pinned staging,
+compile the fixture as an object, not another copy of d3d12_win.c:
+
+```text
+clang.exe -std=c23 -O1 -Wall -Wextra -Wshadow -Werror -Wstrict-prototypes --target=x86_64-pc-windows-msvc -DUI_WIN_TEST -DUI_WIN_RETIREMENT_HEADLESS_TEST -DUI_WIN_RETIREMENT_FAULT_TEST -Ipkg/ui -Ipkg/ui/win -Ipkg/ui/mac -c fixtures/win-host/retirement_native_fault_test.c -o retirement_fault_test.obj
+```
+
+The source fixture uses only 17×13 headless WARP textures and explicitly
+checks WARP identity, no HWND or app/device data. Native execution is a
+separate, owner-approved, bounded operation; this change does **not** run
+it. Any unexpected rescue failure or remaining close slot is a NO-GO,
+not a reason to force cleanup, repeat or promote desktop routing.

@@ -1,8 +1,8 @@
 diff --git a/pkg/ui/win/d3d12_win.c b/pkg/ui/win/d3d12_win.c
-index 1bb79dd..cc335d0 100644
+index 1bb79dd..5e7437d 100644
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
-@@ -92,15 +92,25 @@ static uint64_t now_us(void) {
+@@ -92,15 +92,28 @@ static uint64_t now_us(void) {
  // -----------------------------------------------------------------------------
  // Process-wide refcounted generation-based ID3D12Device + Root Signature + 6 PSOs
  // -----------------------------------------------------------------------------
@@ -17,6 +17,9 @@ index 1bb79dd..cc335d0 100644
 + * WinShell close transfer and Blood retirement acknowledgements are wired. */
 +#if defined(UI_WIN_RETIREMENT_HEADLESS_TEST) && !defined(UI_WIN_TEST)
 +#error UI_WIN_RETIREMENT_HEADLESS_TEST requires UI_WIN_TEST
++#endif
++#if defined(UI_WIN_RETIREMENT_FAULT_TEST) && !defined(UI_WIN_RETIREMENT_HEADLESS_TEST)
++#error UI_WIN_RETIREMENT_FAULT_TEST requires UI_WIN_RETIREMENT_HEADLESS_TEST
 +#endif
 +
 +static uint64_t qpc_to_ns(LARGE_INTEGER ctr) {
@@ -35,7 +38,7 @@ index 1bb79dd..cc335d0 100644
  }
  
  typedef struct UiWinShared {
-@@ -505,6 +515,7 @@ typedef struct {
+@@ -505,6 +518,7 @@ typedef struct {
      uint64_t window_id;
      uint64_t stamp_rev;
      uint64_t d3d_fence;
@@ -43,7 +46,7 @@ index 1bb79dd..cc335d0 100644
  } UiWinReceiptInflight;
  
  typedef struct {
-@@ -537,6 +548,7 @@ struct UiGpu {
+@@ -537,6 +551,7 @@ struct UiGpu {
      uint64_t                    receipt_host_handle;
      uint64_t                    receipt_next_serial;
      uint64_t                    receipt_last_ns;
@@ -51,7 +54,7 @@ index 1bb79dd..cc335d0 100644
      UiWinArmedReceipt           armed_receipt;
      UiWinReceiptInflight        receipt_inflight[UI_WIN_RECEIPT_INFLIGHT_CAP];
      UiWinReceipt                receipt_queue[UI_WIN_RECEIPT_MAILBOX_CAP];
-@@ -559,6 +571,12 @@ struct UiGpu {
+@@ -559,6 +574,24 @@ struct UiGpu {
      uint64_t                    ring_fence[RING_COUNT];
      uint64_t                    atlas_fence;
      uint32_t                    ring_ix;
@@ -61,10 +64,22 @@ index 1bb79dd..cc335d0 100644
 +     * either until exact completion, and never overwrite on failed drain. */
 +    ID3D12Resource             *retirement_upload_stage;
 +    ID3D12Resource             *retirement_upload_tex;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* White-box fixture only: deny evidence, never fabricate success/removal.
++     * Arm one exact work kind; skip at most its first queue Signal and hold
++     * the post-execution completion observation until explicitly released. */
++    bool                        fault_armed;
++    UiWinWorkKind               fault_kind;
++    bool                        fault_skip_first_signal;
++    bool                        fault_hold_completion;
++    uint64_t                    fault_executions;
++    uint64_t                    fault_signals_skipped;
++    uint64_t                    fault_real_signals;
++#endif
  
      // Persistent triple-buffered UPLOAD ring + atlas upload buffer.
      ID3D12Resource             *ring_buf;
-@@ -605,6 +623,104 @@ struct UiGpu {
+@@ -605,6 +638,135 @@ struct UiGpu {
      uint32_t                    icon_run_prefix;
  };
  
@@ -95,6 +110,12 @@ index 1bb79dd..cc335d0 100644
 +    if (strict_removed(g)) return UI_WIN_RETIRE_REMOVED;
 +    if (!g->retirement_slot || !g->fence || !g->shared ||
 +        g->dev_gen != g->shared->generation) return UI_WIN_RETIRE_UNFENCED;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* Hold only an actually post-execution observation. The tracker still
++     * owns every resource and retains the real last successful enqueue.
++     * Genuine device removal (checked above) cannot be masked. */
++    if (g->fault_hold_completion) return ui_win_retire_status(&g->retirement);
++#endif
 +    uint64_t done=ID3D12Fence_GetCompletedValue(g->fence);
 +    if (!ui_win_retire_observe_completed(&g->retirement,g->retirement.key,done))
 +        return UI_WIN_RETIRE_UNFENCED;
@@ -104,6 +125,11 @@ index 1bb79dd..cc335d0 100644
 +    UiWinRetireStatus status=strict_observe(g);
 +    if (status != UI_WIN_RETIRE_PENDING || value > g->retirement.last_queued ||
 +        value <= g->retirement.completed) return status;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    /* Deterministic timeout/denied observation, not a simulated successful
++     * wait and not a measurement of real WaitForSingleObject latency. */
++    if (g->fault_hold_completion) return status;
++#endif
 +    if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(g->fence,value,g->fence_ev)))
 +        (void)WaitForSingleObject(g->fence_ev,STRICT_WAIT_MS);
 +    /* Wake/timeout/failed registration is never completion proof. */
@@ -147,13 +173,33 @@ index 1bb79dd..cc335d0 100644
 +        (void)ui_win_retire_cancel(&g->retirement,g->retirement.key,g->retirement.candidate);
 +        return false;
 +    }
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++    g->fault_executions++;
++    if (g->fault_armed && g->fault_kind==kind) {
++        g->fault_armed=false;
++        g->fault_skip_first_signal=true;
++        g->fault_hold_completion=true;
++    }
++#endif
 +    return true;
 +}
 +static uint64_t strict_signal_executed(UiGpu *g) {
 +    if (strict_removed(g)) return 0uLL;
 +    for (unsigned i=0;i<2u;i++) {
 +        uint64_t value=g->retirement.candidate;
-+        HRESULT hr=ID3D12CommandQueue_Signal(g->shared->queue,g->fence,value);
++        HRESULT hr;
++#ifdef UI_WIN_RETIREMENT_FAULT_TEST
++        if (g->fault_skip_first_signal) {
++            g->fault_skip_first_signal=false;
++            g->fault_signals_skipped++;
++            hr=E_FAIL; /* no native Signal attempt; charge one real rescue */
++        } else {
++            g->fault_real_signals++;
++            hr=ID3D12CommandQueue_Signal(g->shared->queue,g->fence,value);
++        }
++#else
++        hr=ID3D12CommandQueue_Signal(g->shared->queue,g->fence,value);
++#endif
 +        if (!ui_win_retire_signal_result(&g->retirement,g->retirement.key,value,SUCCEEDED(hr)))
 +            return 0uLL;
 +        if (SUCCEEDED(hr)) {
@@ -169,7 +215,7 @@ index 1bb79dd..cc335d0 100644
  static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
      D3D12_CPU_DESCRIPTOR_HANDLE h;
      ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(g->srv_heap, &h);
-@@ -814,7 +930,9 @@ static bool configure_targets(UiGpu *g) {
+@@ -814,7 +976,9 @@ static bool configure_targets(UiGpu *g) {
      bool have_target = g->headless ? (g->target_tex != NULL) : (g->swapchain != NULL && g->sc_bufs[0] != NULL);
      if (have_target && g->px_w == pw && g->px_h == ph) return true;
  
@@ -180,7 +226,7 @@ index 1bb79dd..cc335d0 100644
      drop_targets(g);
      if (!g->shared || !g->shared->device) return false;
      g->px_w = pw;
-@@ -943,7 +1061,12 @@ static bool upload_rgba_to_tex(
+@@ -943,7 +1107,12 @@ static bool upload_rgba_to_tex(
      ID3D12Resource_Unmap(stage, 0u, NULL);
  
      // Wait for GPU idle and execute a quick copy+transition using ring slot 0 allocator.
@@ -194,7 +240,7 @@ index 1bb79dd..cc335d0 100644
      ID3D12CommandAllocator *alloc = g->allocs[0];
      if (FAILED(ID3D12CommandAllocator_Reset(alloc)) || FAILED(ID3D12GraphicsCommandList_Reset(g->cmd, alloc, NULL))) {
          COM_RELEASE(stage);
-@@ -977,15 +1100,32 @@ static bool upload_rgba_to_tex(
+@@ -977,15 +1146,32 @@ static bool upload_rgba_to_tex(
          return false;
      }
      ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
@@ -229,7 +275,7 @@ index 1bb79dd..cc335d0 100644
      drop_targets(g);
      release_swapchain(g);
      for (uint32_t i = 0u; i < MAX_IMAGES; i++) {
-@@ -1040,6 +1180,7 @@ static bool create_gpu_objects(UiGpu *g) {
+@@ -1040,6 +1226,7 @@ static bool create_gpu_objects(UiGpu *g) {
  
      // 2. Fence + command allocators + graphics command list.
      if (FAILED(ID3D12Device_CreateFence(dev, 0uLL, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&g->fence))) return false;
@@ -237,7 +283,7 @@ index 1bb79dd..cc335d0 100644
      g->fence_next = 0uLL;
      g->atlas_fence = 0uLL;
      memset(g->ring_fence, 0, sizeof(g->ring_fence));
-@@ -1096,7 +1237,12 @@ static bool create_gpu_objects(UiGpu *g) {
+@@ -1096,7 +1283,12 @@ static bool create_gpu_objects(UiGpu *g) {
      return configure_targets(g);
  }
  
@@ -250,7 +296,7 @@ index 1bb79dd..cc335d0 100644
      UiGpu *g = calloc(1, sizeof(UiGpu));
      if (!g) return NULL;
      InitializeSRWLock(&g->receipt_lock);
-@@ -1126,8 +1272,9 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+@@ -1126,8 +1318,9 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
      return g;
  }
  
@@ -262,7 +308,7 @@ index 1bb79dd..cc335d0 100644
      release_gpu_objects(g, false);
      if (g->shared) {
          shared_release(g->shared, g->surf.prefer_warp);
-@@ -1150,8 +1297,55 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -1150,8 +1343,55 @@ void ui_gpu_destroy(UiGpu *g) {
      free(g);
  }
  
@@ -319,7 +365,7 @@ index 1bb79dd..cc335d0 100644
      g->width_pt = width_pt > 0u ? width_pt : 1u;
      g->height_pt = height_pt > 0u ? height_pt : 1u;
      if (isfinite(scale) && scale >= 0.5f) {
-@@ -1184,6 +1378,9 @@ static void win_receipt_retire_inflight_dropped(UiGpu *g);
+@@ -1184,6 +1424,9 @@ static void win_receipt_retire_inflight_dropped(UiGpu *g);
  
  bool ui_gpu_recover_device_removed(UiGpu *g) {
      if (!g) return false;
@@ -329,7 +375,7 @@ index 1bb79dd..cc335d0 100644
      g->device_removed_count++;
      g->healthy_presents = 0u;
      UiWinShared *old_shared = g->shared;
-@@ -1485,7 +1682,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
+@@ -1485,7 +1728,7 @@ static void finish_win_armed_immediate(UiGpu *g, UiWinArmedReceipt *armed, uint3
      ReleaseSRWLockExclusive(&g->receipt_lock);
  }
  
@@ -338,7 +384,7 @@ index 1bb79dd..cc335d0 100644
      if (!g || !armed.active || armed.submit_serial == 0uLL || d3d_fence == 0uLL) return false;
      bool ok = false;
      AcquireSRWLockExclusive(&g->receipt_lock);
-@@ -1507,6 +1704,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
+@@ -1507,6 +1750,7 @@ static bool win_receipt_register_inflight(UiGpu *g, UiWinArmedReceipt armed, uin
                      .window_id = armed.window_id,
                      .stamp_rev = armed.stamp_rev,
                      .d3d_fence = d3d_fence,
@@ -346,7 +392,7 @@ index 1bb79dd..cc335d0 100644
                  };
                  ok = true;
                  break;
-@@ -1578,6 +1776,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
+@@ -1578,6 +1822,14 @@ uint64_t ui_gpu_receipt_arm(UiGpu *g, uint64_t host_handle, uint64_t window_id,
          ReleaseSRWLockExclusive(&g->receipt_lock);
          return 0uLL;
      }
@@ -361,7 +407,7 @@ index 1bb79dd..cc335d0 100644
      uint64_t serial = ++g->receipt_next_serial;
      if (serial == 0uLL) serial = ++g->receipt_next_serial;
      g->armed_receipt = (UiWinArmedReceipt){
-@@ -1621,10 +1827,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1621,10 +1873,18 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .flags = 0u,
              });
              e->used = false;
@@ -384,7 +430,7 @@ index 1bb79dd..cc335d0 100644
              win_receipt_push_locked(g, (UiWinReceipt){
                  .host_handle = e->host_handle,
                  .device_gen = e->device_gen,
-@@ -1632,9 +1846,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
+@@ -1632,9 +1892,9 @@ uint64_t ui_gpu_receipt_poll(UiGpu *g, UiWinReceipt *out, uint64_t out_cap) {
                  .window_id = e->window_id,
                  .stamp_rev = e->stamp_rev,
                  .submit_serial = e->submit_serial,
@@ -397,7 +443,7 @@ index 1bb79dd..cc335d0 100644
              });
              e->used = false;
          }
-@@ -1749,11 +1963,19 @@ uint64_t ui_gpu_render(
+@@ -1749,11 +2009,19 @@ uint64_t ui_gpu_render(
      uint32_t ic_prefix = g->icon_run_prefix;
      g->icon_run_prefix = 0u;
      if (ic_prefix > run_count) ic_prefix = run_count;
@@ -418,7 +464,7 @@ index 1bb79dd..cc335d0 100644
      if (use_offscreen && armed.active) {
          finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_UNKNOWN, UI_WIN_RECEIPT_FLAG_NON_ATOMIC);
      }
-@@ -1902,7 +2124,12 @@ uint64_t ui_gpu_render(
+@@ -1902,7 +2170,12 @@ uint64_t ui_gpu_render(
      uint64_t t0 = now_us();
      uint32_t ri = g->ring_ix;
      g->ring_ix = (g->ring_ix + 1u) % RING_COUNT;
@@ -432,7 +478,7 @@ index 1bb79dd..cc335d0 100644
  
      // Copy frame data directly into the persistently mapped UPLOAD ring slot.
      uint8_t *slot_cpu = g->ring_ptr + (size_t)ri * (size_t)g->ring_slot_bytes;
-@@ -1961,7 +2188,7 @@ uint64_t ui_gpu_render(
+@@ -1961,7 +2234,7 @@ uint64_t ui_gpu_render(
          rt_res = g->target_tex;
          rtv = rtv_cpu(g, RTV_SLOT_HEADLESS);
          barrier_transition(g->cmd, rt_res, g->target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -441,7 +487,7 @@ index 1bb79dd..cc335d0 100644
      } else {
          if (!g->swapchain) {
              (void)ID3D12GraphicsCommandList_Close(g->cmd);
-@@ -1983,7 +2210,14 @@ uint64_t ui_gpu_render(
+@@ -1983,7 +2256,14 @@ uint64_t ui_gpu_render(
      uint32_t dy0 = 0u, dy1 = 0u;
      bool atlas_dirty = ui_text_take_dirty(g->text, &dy0, &dy1);
      if (atlas_dirty && dy1 > dy0) {
@@ -457,7 +503,7 @@ index 1bb79dd..cc335d0 100644
          uint32_t rows = dy1 - dy0;
          memcpy(g->atlas_upload_ptr + (size_t)dy0 * UI_ATLAS_DIM, ui_text_atlas(g->text) + (size_t)dy0 * UI_ATLAS_DIM, (size_t)rows * UI_ATLAS_DIM);
          barrier_transition(g->cmd, g->atlas_tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-@@ -2061,24 +2295,47 @@ uint64_t ui_gpu_render(
+@@ -2061,24 +2341,47 @@ uint64_t ui_gpu_render(
          return 0uLL;
      }
      ID3D12CommandList *lists[1] = { (ID3D12CommandList *)g->cmd };
@@ -515,7 +561,7 @@ index 1bb79dd..cc335d0 100644
      if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET || FAILED(shr)) {
          if (shr == DXGI_ERROR_DEVICE_REMOVED || shr == DXGI_ERROR_DEVICE_RESET) {
              g->device_lost = true;
-@@ -2090,7 +2347,7 @@ uint64_t ui_gpu_render(
+@@ -2090,7 +2393,7 @@ uint64_t ui_gpu_render(
      g->ring_fence[ri] = sig;
      if (atlas_dirty) g->atlas_fence = sig;
      if (armed.active && !use_offscreen && g->swapchain) {
@@ -524,7 +570,7 @@ index 1bb79dd..cc335d0 100644
              finish_win_armed_immediate(g, &armed, UI_WIN_RECEIPT_DROPPED, 0u);
          } else {
              armed.active = false;
-@@ -2099,7 +2356,11 @@ uint64_t ui_gpu_render(
+@@ -2099,7 +2402,11 @@ uint64_t ui_gpu_render(
  
  
      uint64_t t1 = now_us();
@@ -537,7 +583,7 @@ index 1bb79dd..cc335d0 100644
      if (g->recover_backoff_us != 0uLL) {
          g->healthy_presents++;
          if (g->healthy_presents >= RECOVER_HEALTHY_PRESENTS) {
-@@ -2145,7 +2406,9 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
+@@ -2145,7 +2452,9 @@ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint
  
  void ui_gpu_release_image(UiGpu *g, uint32_t image) {
      if (!g || image == 0u || image > MAX_IMAGES) return;
@@ -548,7 +594,7 @@ index 1bb79dd..cc335d0 100644
      COM_RELEASE(g->images[image - 1u].tex);
      memset(&g->images[image - 1u], 0, sizeof(g->images[image - 1u]));
  }
-@@ -2172,7 +2435,9 @@ bool ui_gpu_upload_external_pixels(
+@@ -2172,7 +2481,9 @@ bool ui_gpu_upload_external_pixels(
  
  bool ui_gpu_clear_external_texture(UiGpu *g, uint32_t slot) {
      if (!g || slot == 0u || slot > UI_MAX_EXTERNAL) return false;
@@ -559,7 +605,7 @@ index 1bb79dd..cc335d0 100644
      COM_RELEASE(g->externals[slot - 1u].tex);
      memset(&g->externals[slot - 1u], 0, sizeof(g->externals[slot - 1u]));
      return true;
-@@ -2197,6 +2462,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2197,6 +2508,7 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
      uint64_t stage_total = (uint64_t)aligned_bpr * (uint64_t)g->px_h;
      if (stage_total > (uint64_t)SIZE_MAX) return 0uLL;
  
@@ -567,7 +613,7 @@ index 1bb79dd..cc335d0 100644
      if (!g->readback_buf || g->readback_cap < stage_total) {
          COM_RELEASE(g->readback_buf);
          g->readback_cap = 0uLL;
-@@ -2205,13 +2471,13 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2205,13 +2517,13 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
          g->readback_cap = stage_total;
      }
  
@@ -583,7 +629,7 @@ index 1bb79dd..cc335d0 100644
  
      D3D12_TEXTURE_COPY_LOCATION src_loc = {
          .pResource = g->target_tex,
-@@ -2234,12 +2500,17 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
+@@ -2234,12 +2546,17 @@ uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
      };
      ID3D12GraphicsCommandList_CopyTextureRegion(g->cmd, &dst_loc, 0u, 0u, 0u, &src_loc, NULL);
      barrier_transition(g->cmd, g->target_tex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
