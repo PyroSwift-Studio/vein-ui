@@ -1,0 +1,241 @@
+Evidence directory: <isolated-root>/repo/build/framework-exam-native.4qArxD
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <isolated-root>/repo/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <isolated-root>/repo/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <isolated-root>/repo/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <isolated-root>/repo/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <isolated-root>/repo/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <isolated-root>/repo/patches/blood-v0.0.22-wheel-residual.patch
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  <isolated-root>/repo/patches/blood-v0.0.22-mac-receipts.patch
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+42367c10d3125921bea28b092baacd18b1f91b5c1482ae5a923e75f58eba5e4d  <isolated-root>/repo/patches/blood-v0.0.22-mac-input.patch
+pkg/ui/mac/a11y_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/mac/a11y_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+0e11b4141a59f2705c033a7d4c8731086e01ad26f20c66c1d9116c4d9c380295  <isolated-root>/repo/patches/blood-v0.0.22-mac-a11y.patch
+ee364d6e5f1d61e4232167b77f22ec129d02120d1e992927883d1beeae352944  engine/collection.blood
+b2ce96142d1793bac613ddce41e94108a66c0286e16165cc13603e4103956751  engine/environment.blood
+160a4355a5664a393906c6ebfb6cfb07c4570261151fefba497d8d7fa6a37cf8  engine/focus_modal.blood
+434ca5ec628a87bb636a4fd10a0a0cab0307f1e9a585844375f369d038b3096d  engine/geometry.blood
+44f948e1801f0b0f3986ce50826d510e7dd2a5f412117e030a6dc784a719f513  engine/identity.blood
+cdf4f9cb52b51efa1b520157692f14bc1e46dc7173b3e76c265e59ca04970dbe  engine/input.blood
+1ff9bef7c34ae26555c2fbd78792592ca352c21a298a5e40ef7e3c97be3f35ea  engine/pacing.blood
+e0af6cdf2d495337e6a3b4797f59b6a2e28d3078b038038a85dc106c839ef88d  engine/package.blood
+bd7faad73284e346561b880423644762e5122a80135ab6b95424a361c354e6ff  engine/presented.blood
+032f51cb4657ec0dbdc5dd06637a3c49027bec18086368a63c9ff8191d98f8b4  engine/render_mode.blood
+2768924332e1b91bb865b25c954bbcee858b3b50c5d33aceca8cb0883f6574a5  engine/resources.blood
+35cffb31fa1fd91af2a3260d63c2a0a55150b4a5e9e919a827743a04b5c91975  engine/semantics.blood
+0fb53d4454bb720000bddfaecfb6384e5190de3c9448cd621186332815941fe2  engine/spatial_paint.blood
+cc0645f47f57bf36b1ab73ccb3d7f38a552506e6e82ccea5b2a06394680696d7  engine/spatial_pick.blood
+c36dc47fc2a52336f9239d2d99ec395ff20cce3bb9ae88cf49f2e69727842ac4  engine/spatial_viewport.blood
+143a9a537e0d21aec1f4db025e25c424a1f96574e58b6dd24239a28796f95cc1  engine/text_ime.blood
+e5d221659ad0dec8b691ffb360e2d2b248292daaba72b912449dc6ec9461a4c8  host_mac/a11y_bridge.blood
+8df16a216e34b8b3ea32acf4db80ec56d995bc8317849ca32ef85cb67ffd88c3  host_mac/ime_clipboard.blood
+755ffeb3ff75b9b02da6c9a059a1afb644d216917030207ca3063effb9a59224  host_mac/input_bridge.blood
+c47b114c2489fa53c8fe3c9a3330120d290a5702f8fb952c03c100d6069bef99  host_mac/package.blood
+1fd75178098255fab403646d52b87e698debef7c0dc541750beeb2611dad0f00  host_mac/receipt.blood
+1bff28343c17c957e92e091aa3833533e9988040674ee4659831ea5d503369c8  host_mac/resource_bridge.blood
+67c7f49195ec88ac8e6bf81f6b75f18d26d3c1d4e7adc2d4ba5d6bec6839a606  fixtures/framework-exam/dashboard.blood
+b29a281911d76ab0d030277440dea96520dca60e4c6e69300854b636ee06789d  fixtures/framework-exam/exam.blood
+e26b7e7b6135ae80e36a8f5dedf6ad5e734cc252bd526390ba05c051e7fbc5a7  fixtures/framework-exam/exam_tests.blood
+072c747a09b1806546b9abeb0e837ced15d0c61838e66b9dd8ce7932b5bf1802  fixtures/framework-exam/main.blood
+1744c771e3ef2c5a570aa83096d6ff039f89f709d53d5779bedaa4b7d514ae7c  fixtures/framework-exam/package.blood
+4ceeb296a8cc84d89705876eb4daef2831b120f1356e01f9ed98d1f88cc8c7e1  fixtures/framework-exam/native_main.blood.txt
+cdef5cfd9e72d329477b964fb03f0616f56f5461ca9c7f7245b38cc50d36ad17  fixtures/framework-exam/native_probe.py
+4535321cc66f425864edb0a38af89365ada66fe60a779770de029263d70c38a8  docs/framework-exam-budgets.md
+82419bb46794f596f853217fc16d53ef863825f410bafeea7f8ab614e2992824  patches/blood-v0.0.22-flow.after.sha256
+f7cd6b08638166144f0351cd23dfa5d29e8ef52dcbbb1ff9422abc379af064e5  patches/blood-v0.0.22-flow.before.sha256
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  patches/blood-v0.0.22-flow.patch
+deea7bebee8c808dcce0ab43143cc7bf2ba0bd265d6b5e7be43548408aecb4d7  patches/blood-v0.0.22-anchors.after.sha256
+a4910b48d63594502a1dcd17943df71a2460ac3714854ca7528cddcee2fa6b41  patches/blood-v0.0.22-anchors.before.sha256
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  patches/blood-v0.0.22-anchors.patch
+2146cf49517decb4866c32ce3421fa845436a4f60c8873cb407a96e45141d0c0  patches/blood-v0.0.22-composite.after.sha256
+1c5bebb7d4d6902b4a4810873e38fd5be62f3b75b8aae5179e18dcc6e176edc4  patches/blood-v0.0.22-composite.before.sha256
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  patches/blood-v0.0.22-composite.patch
+0037aa195091f0c489708c407d18d0d34bf4b5a93cb7c59d05b9e6fd6843952d  patches/blood-v0.0.22-planned-grid.after.sha256
+7947c43647086f7f69d4d78cb0145311d8332b5099c81292f58db8ff2d99a3da  patches/blood-v0.0.22-planned-grid.before.sha256
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  patches/blood-v0.0.22-planned-grid.patch
+9bcfae42b33f2742f8fd787641ff79d6821a4ebbb2275ab460a746b2f8c1ee43  patches/blood-v0.0.22-environment.after.sha256
+06dca0a9d1cdcd483bbda2dc10ac72a6443115fccee03f50a3baca1b98e57420  patches/blood-v0.0.22-environment.before.sha256
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  patches/blood-v0.0.22-environment.patch
+0e675e7c9c1e5296bad396a46b817f3dc23b65698f87218638aa9df655327b35  patches/blood-v0.0.22-mac-receipts.after.sha256
+cb34ffca77dc3f9ef9b1bffbe5e27b617657019b4294d76ca00eeba7061762e1  patches/blood-v0.0.22-mac-receipts.before.sha256
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  patches/blood-v0.0.22-mac-receipts.patch
+5a29c8bbfb03b90d050f6c39fe9ddcdbbaec6671efc3c122567a568a2ec9e4d4  patches/blood-v0.0.22-mac-input.after.sha256
+806fc9050f909387c8ba47d2fdf41cd0250d44ee8caad6e060b98e0b6455ff34  patches/blood-v0.0.22-mac-input.before.sha256
+42367c10d3125921bea28b092baacd18b1f91b5c1482ae5a923e75f58eba5e4d  patches/blood-v0.0.22-mac-input.patch
+671cf422e46dd76937f4a780560c991f28ffc8b037ad5af01832d3939d3fe259  patches/blood-v0.0.22-mac-a11y.after.sha256
+4afffd39fe66e18c9c146236f7dab1bc89ecb686a305df017f9289db1b41e9d7  patches/blood-v0.0.22-mac-a11y.before.sha256
+0e11b4141a59f2705c033a7d4c8731086e01ad26f20c66c1d9116c4d9c380295  patches/blood-v0.0.22-mac-a11y.patch
+2e7e75b8a78bd2ec93435812a4cb34968f8b6da70d2a8e0b8f183ad91a521848  scripts/stage-constraint-flow.sh
+0c3d2aba8a8de84ef6976d977e241b12f5c36097dcbb1eed75818df08e255ef5  scripts/stage-overlay-anchors.sh
+56eb1506c20cfdde5a15103419a22930ab517311096d42bae8549fbb45f60223  scripts/stage-planned-grid.sh
+2c5ced2d1f68afd3d9c392daf3f65102efec54ee557856bbb273cdb2599f9226  scripts/stage-composite-semantics.sh
+654eb5958498179b93beccec2aa8a45aa6b6abea1bedf8ac20fb28b6feffee40  scripts/stage-environment.sh
+ca516b0de475dca1421682d004762cd71d35bb5e2a384425f790e16352c2aca2  scripts/stage-mac-receipts.sh
+2768ffcf1fb2320e86ad16c040bd47273dc7d6f2fcf48120637ff24941baac96  scripts/stage-mac-input.sh
+e352fb737070484766f78787a04a6942e117a8c871b856d178dedec57b2d17cd  scripts/stage-mac-a11y.sh
+954de9b3aff1549793bfcc2444a96b49794e4f1c130ccada30757ee1baa16f32  scripts/framework-exam-native.sh
+ff174dbbb31ec7efff048f1656d2e83216effca5
+5a23748bbe648c4c848aad1dd86b738aaddd8832
+ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0
+ok: built vein_framework_exam_native.main -> <isolated-root>/repo/build/framework-exam-native.4qArxD/framework_exam_native
+2026-12-26 09:28:08.494 framework_exam_native[2604:50955014] error messaging the mach port for IMKCFRunLoopWakeUpReliable
+
+VOICEOVER_TCC ax_trusted=0
+NSACCESSIBILITY_EXAM_OK
+VOICEOVER_PROCESS running=0
+COLD_1 cold_ns=243140000 presented_ns=1612441214885209 count=100000 realized=10 wide=1 card_a_w=100 card_b_w=260 card_c_w=520
+NEGATIVES_2 unconfirmed_rejected=1 foreign_rejected=1 dropped_rejected=1 cyclic_rejected=1 stale_rejected=1 presented_ns=1612441239885084
+RESPONSIVE_3 width_compact=420 width_wide=900 retired_rejected=1 presented_ns=1612441339885084
+LIST_4 count=100000 realized=12 measured=12 selected=55555 offscreen_absent=1 presented_ns=1612441389885042
+PORTALS_5 popup_tracked=1 modal_isolated=1 nested_choice=16 focus_restored=1 presented_ns=1612441489884959
+IME_A11Y_6 preedit_cancelled=1 pasted_ok=1 coherence_ok=1 stale_edit_rejected=1 range_val=10 stale_sem_rejected=1 announced=1 a11y_syncs=2 presented_ns=1612441589884917
+ENV_RECOVER_7 palette_zero_layout=1 rtl_mirrored=1 scale_125_px=1125 native_scale=2.0 native_px=1800x1280 suspended_zero_submits=1 adopted_preserved=1 leaked_leases=0 presented_ns=1612441714884834
+IDLE_8 idle_ticks=60 idle_submits_delta=0 idle_encodes_delta=0
+METRICS input_trials=6 input_p50_ns=26848208 input_p95_ns=52214375 input_max_ns=52214375 peak_realized=12 peak_hits=70 peak_quads=19 peak_runs=33 heap_bytes=56597788
+FRAMEWORK_EXAM_NATIVE_OK
+
+=== #56 NATIVE MAC METAL PROBE SUMMARY ===
+Cold Start             : 243.14 ms (ceiling <= 1000.0 ms)
+Input-to-Visible p95   : 52.21 ms (ceiling <= 100.0 ms)
+Peak Realized / Bounds : rows=12/32 hits=70/128 quads=19/512 runs=33/128
+Peak Process RSS       : 110.95 MiB (ceiling <= 512.0 MiB)
+Metal UMA (footprint)  : dirty=22.09 MiB clean=0.00 MiB reclaimable=0.00 MiB
+#27 Receipts           : 7 strictly monotonic presented_ns > 0
+VoiceOver / TCC Lane   : BLOCKED (ax_trusted=0, voiceover_running=0; no unauthorized TCC/VoiceOver daemon toggle)
+Windows (#14) / Linux (#15): BLOCKED (external physical OS/GPU/AT hosts unavailable)
+engine/collection.blood: OK
+engine/environment.blood: OK
+engine/focus_modal.blood: OK
+engine/geometry.blood: OK
+engine/identity.blood: OK
+engine/input.blood: OK
+engine/pacing.blood: OK
+engine/package.blood: OK
+engine/presented.blood: OK
+engine/render_mode.blood: OK
+engine/resources.blood: OK
+engine/semantics.blood: OK
+engine/spatial_paint.blood: OK
+engine/spatial_pick.blood: OK
+engine/spatial_viewport.blood: OK
+engine/text_ime.blood: OK
+host_mac/a11y_bridge.blood: OK
+host_mac/ime_clipboard.blood: OK
+host_mac/input_bridge.blood: OK
+host_mac/package.blood: OK
+host_mac/receipt.blood: OK
+host_mac/resource_bridge.blood: OK
+fixtures/framework-exam/dashboard.blood: OK
+fixtures/framework-exam/exam.blood: OK
+fixtures/framework-exam/exam_tests.blood: OK
+fixtures/framework-exam/main.blood: OK
+fixtures/framework-exam/package.blood: OK
+fixtures/framework-exam/native_main.blood.txt: OK
+fixtures/framework-exam/native_probe.py: OK
+docs/framework-exam-budgets.md: OK
+patches/blood-v0.0.22-flow.after.sha256: OK
+patches/blood-v0.0.22-flow.before.sha256: OK
+patches/blood-v0.0.22-flow.patch: OK
+patches/blood-v0.0.22-anchors.after.sha256: OK
+patches/blood-v0.0.22-anchors.before.sha256: OK
+patches/blood-v0.0.22-anchors.patch: OK
+patches/blood-v0.0.22-composite.after.sha256: OK
+patches/blood-v0.0.22-composite.before.sha256: OK
+patches/blood-v0.0.22-composite.patch: OK
+patches/blood-v0.0.22-planned-grid.after.sha256: OK
+patches/blood-v0.0.22-planned-grid.before.sha256: OK
+patches/blood-v0.0.22-planned-grid.patch: OK
+patches/blood-v0.0.22-environment.after.sha256: OK
+patches/blood-v0.0.22-environment.before.sha256: OK
+patches/blood-v0.0.22-environment.patch: OK
+patches/blood-v0.0.22-mac-receipts.after.sha256: OK
+patches/blood-v0.0.22-mac-receipts.before.sha256: OK
+patches/blood-v0.0.22-mac-receipts.patch: OK
+patches/blood-v0.0.22-mac-input.after.sha256: OK
+patches/blood-v0.0.22-mac-input.before.sha256: OK
+patches/blood-v0.0.22-mac-input.patch: OK
+patches/blood-v0.0.22-mac-a11y.after.sha256: OK
+patches/blood-v0.0.22-mac-a11y.before.sha256: OK
+patches/blood-v0.0.22-mac-a11y.patch: OK
+scripts/stage-constraint-flow.sh: OK
+scripts/stage-overlay-anchors.sh: OK
+scripts/stage-planned-grid.sh: OK
+scripts/stage-composite-semantics.sh: OK
+scripts/stage-environment.sh: OK
+scripts/stage-mac-receipts.sh: OK
+scripts/stage-mac-input.sh: OK
+scripts/stage-mac-a11y.sh: OK
+scripts/framework-exam-native.sh: OK

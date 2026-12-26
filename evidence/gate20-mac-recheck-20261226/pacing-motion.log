@@ -1,0 +1,100 @@
+Evidence directory: <isolated-root>/repo/build/pacing-motion.oqZ360
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <isolated-root>/repo/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <isolated-root>/repo/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <isolated-root>/repo/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <isolated-root>/repo/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <isolated-root>/repo/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <isolated-root>/repo/patches/blood-v0.0.22-wheel-residual.patch
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  <isolated-root>/repo/patches/blood-v0.0.22-mac-receipts.patch
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+ok: built vein_pacing_motion.main -> <isolated-root>/repo/build/pacing-motion.oqZ360/pacing_motion_native
+FULL_MOTION_1 frames=21 min_dt_ns=33333249 max_dt_ns=41666709 last_presented_ns=1612426164894375 x=140.0
+IDLE_SETTLE_2 ticks_during_idle=0 submits_delta=0 encodes_delta=0
+HIDDEN_DISARM_3 dl_ticks=0 submits_delta=0 encodes_delta=0
+REDUCED_MOTION_4 snapped_x=140.0 fade_frames=2 last_presented_ns=1612426773227334 idle_submits_delta=0
+PACING_MOTION_NATIVE_OK
+VERIFIED native Mac pacing & motion: full_frames=21 dt_ns=[33333249, 41666709] presented_ns=[1612426164894375, 1612426773227334]
+e0af6cdf2d495337e6a3b4797f59b6a2e28d3078b038038a85dc106c839ef88d  engine/package.blood
+44f948e1801f0b0f3986ce50826d510e7dd2a5f412117e030a6dc784a719f513  engine/identity.blood
+bd7faad73284e346561b880423644762e5122a80135ab6b95424a361c354e6ff  engine/presented.blood
+434ca5ec628a87bb636a4fd10a0a0cab0307f1e9a585844375f369d038b3096d  engine/geometry.blood
+1ff9bef7c34ae26555c2fbd78792592ca352c21a298a5e40ef7e3c97be3f35ea  engine/pacing.blood
+1a83da18375bbaa4b1e54bd1e0058552a080245463e4024be1cfac27c210b25c  fixtures/pacing-motion/package.blood
+126efa709167894132d98f8a876567fe9e68fb62b48bdd3479983861b2db6198  fixtures/pacing-motion/pacing_tests.blood
+84848efcd97315f92686f12a9fb19b398886641f34f721475d399dd4a61c8a77  fixtures/pacing-motion/native_main.blood
+engine/package.blood: OK
+engine/identity.blood: OK
+engine/presented.blood: OK
+engine/geometry.blood: OK
+engine/pacing.blood: OK
+fixtures/pacing-motion/package.blood: OK
+fixtures/pacing-motion/pacing_tests.blood: OK
+fixtures/pacing-motion/native_main.blood: OK

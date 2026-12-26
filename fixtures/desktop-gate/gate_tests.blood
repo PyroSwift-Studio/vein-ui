@@ -157,3 +157,19 @@ test "frozen 10k chart bars and ui.canvas Ctx reuse stay within bounds without s
     }
     assert std.perf.heap_allocs() == a0
 }
+
+test "Mac pipeline samples exact matching terminal receipt once and preserves dropped evidence" {
+    let ident = ui.MacReceiptIdentity { host_handle: 8u64, device_gen: 2u64, layer_gen: 3u64 }
+    let pending: Vec<PipeSubmit> = [PipeSubmit { serial: 14u64, revision: 7u64 }, PipeSubmit { serial: 15u64, revision: 8u64 }]
+    let times: Vec<u64> = []
+    let valid = ui.MacReceiptRecord { host_handle: 8u64, device_gen: 2u64, layer_gen: 3u64, window_id: 1u64, stamp_rev: 7u64, submit_serial: 14u64, status: ui.MAC_RECEIPT_DISPLAYED, presented_ns: 42u64, flags: ui.MAC_RECEIPT_FLAG_PRESENTED_TIME }
+    assert !accept_pipe_receipt(mut pending, mut times, ident, ui.MacReceiptRecord { stamp_rev: 999u64, ..valid })
+    assert !accept_pipe_receipt(mut pending, mut times, ident, ui.MacReceiptRecord { layer_gen: 999u64, ..valid })
+    assert !accept_pipe_receipt(mut pending, mut times, ident, ui.MacReceiptRecord { status: ui.MAC_RECEIPT_PENDING, ..valid })
+    assert pending.len() == 2u64 && times.len() == 0u64
+    assert accept_pipe_receipt(mut pending, mut times, ident, valid)
+    assert pending.len() == 1u64 && times.len() == 1u64 && times[0u64] == 42u64
+    assert !accept_pipe_receipt(mut pending, mut times, ident, valid)
+    assert accept_pipe_receipt(mut pending, mut times, ident, ui.MacReceiptRecord { stamp_rev: 8u64, submit_serial: 15u64, status: ui.MAC_RECEIPT_DROPPED, presented_ns: 0u64, flags: 0u32, ..valid })
+    assert pending.len() == 0u64 && times.len() == 1u64
+}

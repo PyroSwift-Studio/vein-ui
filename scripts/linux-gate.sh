@@ -1,7 +1,7 @@
 #!/bin/bash
 # Bounded Linux #20 Workload v1 gate (10,240 records, seed 0x5EED0018, 64x64 texture, §3.1 ceilings)
 # across isolated Wayland (Weston headless) & X11 (Xvfb) under Mesa llvmpipe.
-# Usage: scripts/linux-gate.sh <Blood-v0.0.22-directory> [--soak-seconds N]
+# Usage: scripts/linux-gate.sh <Blood-v0.0.22-directory> [--soak-seconds N] [--lane wayland|x11|both]
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 if [[ $# -lt 1 ]]; then echo "usage: $0 <Blood-v0.0.22-directory> [--soak-seconds N]" >&2; exit 2; fi
@@ -9,10 +9,15 @@ pin=$(cd "$1" && pwd)
 shift
 
 soak_seconds=15
+lane=both
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --soak-seconds)
             soak_seconds=${2:-15}
+            shift 2
+            ;;
+        --lane)
+            lane=${2:-both}
             shift 2
             ;;
         *)
@@ -21,6 +26,8 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+case "$lane" in wayland|x11|both) ;; *) echo "invalid lane: $lane" >&2; exit 2 ;; esac
+[[ "$soak_seconds" =~ ^[1-9][0-9]*$ && "$soak_seconds" -le 7200 ]] || { echo "soak seconds must be 1..7200" >&2; exit 2; }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'BLOCKED: linux-gate requires x86_64 Linux' >&2; exit 2; }
 
@@ -92,14 +99,13 @@ cat > "$out/ws/workspace.blood" <<'WORKSPACE'
 Workspace { members: ["pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/abi", "pkg/verify", "engine", "host_linux", "fixtures/linux-ime-atspi"] }
 WORKSPACE
 
+python3 -m unittest discover -s "$repo/fixtures/linux-ime-atspi" -p test_linux_cycle_soak.py 2>&1 | tee "$out/harness_tests.txt"
+
 cd "$out/ws"
 env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$out/rt" \
     "$blood" --db "$out/db" test fixtures/linux-ime-atspi/gate_tests.blood | tee "$out/gate_tests.txt"
 
 "$blood" --db "$out/db" build vein_linux_ime_atspi.main -o "$out/linux_gate_native" | tee "$out/native_build.txt"
-
-python3 "$repo/fixtures/linux-ime-atspi/linux_cycle_soak.py" \
-    "$out/linux_gate_native" "$out" --cycles 100 --soak-seconds "$soak_seconds" | tee "$out/linux_gate_summary.txt"
 
 (
     cd "$repo"
@@ -107,6 +113,15 @@ python3 "$repo/fixtures/linux-ime-atspi/linux_cycle_soak.py" \
         fixtures/linux-ime-atspi/gate_tests.blood \
         fixtures/linux-ime-atspi/native_main.blood.txt \
         fixtures/linux-ime-atspi/linux_cycle_soak.py \
+        fixtures/linux-ime-atspi/test_linux_cycle_soak.py \
+        scripts/linux-gate.sh \
         patches/blood-v0.0.22-linux-ime-atspi.patch
 ) | tee "$out/sources.sha256"
 (cd "$repo" && sha256_check "$out/sources.sha256")
+(cd "$out" && sha256_list linux_gate_native) > "$out/binary.sha256"
+gate_rc=0
+python3 "$repo/fixtures/linux-ime-atspi/linux_cycle_soak.py" \
+    "$out/linux_gate_native" "$out" --cycles 100 --soak-seconds "$soak_seconds" --lane "$lane" | tee "$out/linux_gate_summary.txt" || gate_rc=$?
+(cd "$repo" && sha256_check "$out/sources.sha256")
+(cd "$out" && sha256_check "$out/binary.sha256")
+exit "$gate_rc"

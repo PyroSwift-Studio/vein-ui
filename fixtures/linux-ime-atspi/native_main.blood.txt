@@ -564,6 +564,10 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
     let max_input_ns: u64 = 0u64
     let last_backend = "Headless"
     let last_adapter = ""
+    let last_adapter_class = ""
+    let last_adapter_type: u32 = 0u32
+    let last_vendor_id: u32 = 0u32
+    let last_device_id: u32 = 0u32
     let is_llvmpipe = true
 
     for c in 0u64..cycles {
@@ -575,6 +579,10 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
         let info = s.adapter_info()
         last_backend = "${info.backend_kind}"
         last_adapter = info.name.clone()
+        last_adapter_class = "${info.classification}"
+        last_adapter_type = info.adapter_type
+        last_vendor_id = info.vendor_id
+        last_device_id = info.device_id
         is_llvmpipe = info.classification == .SoftwareLavapipe
         let ev = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }; 32]
 
@@ -629,7 +637,7 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
         let t3 = ui.WindowHost.now_ns()
         let in_dt = if t3 > t2 { t3 - t2 } else { 0u64 }
         if in_dt > max_input_ns { max_input_ns = in_dt }
-        log_out("GATE_CYCLE idx=${c} cold_ns=${cold_dt} input_ns=${in_dt}")
+        log_out("GATE_CYCLE idx=${c} cold_ns=${cold_dt} input_ns=${in_dt} backend=${last_backend} adapter=${last_adapter} classification=${last_adapter_class} adapter_type=${last_adapter_type} vendor_id=${last_vendor_id} device_id=${last_device_id} is_llvmpipe=${is_llvmpipe}")
 
         vein_ui_engine.KeyedList.close(move l)
         br.teardown(mut s)
@@ -664,22 +672,42 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
         let ch0 = native_compute_chart(base, .None)
         let init_nodes = native_gate_nodes(ch0, .None, 1u64, NATIVE_LIST_WIDTH, lease.slot)
         init_nodes.push(l.node())
-        if commit_session_nodes(mut s, move init_nodes) {
-            if br.step_and_present_with(mut s, [lease]) is .Ok(_) {
-                let _ = pump_bridge_promoted(mut br, mut s, mut ev, 40u64)
-            }
+        if !commit_session_nodes(mut s, move init_nodes) || !(br.step_and_present_with(mut s, [lease]) is .Ok(_)) || pump_bridge_promoted(mut br, mut s, mut ev, 40u64) is .None {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 71u8
+        }
+        let soak_info = s.adapter_info()
+        if "${soak_info.backend_kind}" != last_backend || soak_info.name != last_adapter || "${soak_info.classification}" != last_adapter_class || soak_info.adapter_type != last_adapter_type || soak_info.vendor_id != last_vendor_id || soak_info.device_id != last_device_id {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 72u8
         }
         let idle_t0 = ui.WindowHost.now_ns()
+        let idle_armed0 = s.stats().armed
         log_out("GATE_IDLE_BEGIN t_ns=${idle_t0}")
-        for _iw in 0u64..40u64 {
+        while ui.WindowHost.now_ns() < idle_t0 + 2_000_000_000u64 {
             let _ = s.poll_events(50u64, mut ev)
         }
         let idle_t1 = ui.WindowHost.now_ns()
-        log_out("GATE_IDLE_END t_ns=${idle_t1} elapsed_ns=${if idle_t1 > idle_t0 { idle_t1 - idle_t0 } else { 0u64 }}")
+        let idle_armed1 = s.stats().armed
+        let idle_quiet = idle_armed0 == idle_armed1
+        log_out("GATE_IDLE_END t_ns=${idle_t1} elapsed_ns=${if idle_t1 > idle_t0 { idle_t1 - idle_t0 } else { 0u64 }} quiet=${idle_quiet}")
+        if !idle_quiet {
+            vein_ui_engine.KeyedList.close(move l)
+            br.teardown(mut s)
+            vein_host_linux.LinuxSession.close(move s)
+            return 74u8
+        }
 
-        let end_ns = ui.WindowHost.now_ns() + soak_secs * 1_000_000_000u64
+        let soak_t0 = ui.WindowHost.now_ns()
+        let end_ns = soak_t0 + soak_secs * 1_000_000_000u64
+        log_out("GATE_SOAK_BEGIN t_ns=${soak_t0} backend=${soak_info.backend_kind} adapter=${soak_info.name} classification=${soak_info.classification} adapter_type=${soak_info.adapter_type} vendor_id=${soak_info.vendor_id} device_id=${soak_info.device_id} is_llvmpipe=${is_llvmpipe}")
         let step_idx: u64 = 0u64
         let prev_present_ns: u64 = 0u64
+        let soak_ok = true
         while ui.WindowHost.now_ns() < end_ns {
             let b_sel = (step_idx % NATIVE_CHART_BUCKETS).to_u8()
             let ch = native_compute_chart(base, .Some(b_sel))
@@ -687,20 +715,33 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
             let _ = l.select(sel)
             let nodes = native_gate_nodes(ch, .Some(sel), step_idx + 1u64, NATIVE_LIST_WIDTH, lease.slot)
             nodes.push(l.node())
-            if !commit_session_nodes(mut s, move nodes) { break }
-            let ft0 = ui.WindowHost.now_ns()
-            if br.step_and_present_with(mut s, [lease]) is .Ok(_) {
-                if pump_bridge_promoted(mut br, mut s, mut ev, 40u64) is .Some(rec) {
-                    let ft1 = ui.WindowHost.now_ns()
-                    let dt = if ft1 > ft0 { ft1 - ft0 } else { 0u64 }
-                    let p_ns = rec.presented_ns() ?? 0u64
-                    let idt = if prev_present_ns > 0u64 && p_ns > prev_present_ns { p_ns - prev_present_ns } else { dt }
-                    prev_present_ns = p_ns
-                    log_out("GATE_SOAK_FRAME idx=${step_idx} sync_dt_ns=${dt} present_dt_ns=${idt}")
-                }
+            if !commit_session_nodes(mut s, move nodes) {
+                soak_ok = false
+                break
             }
+            let ft0 = ui.WindowHost.now_ns()
+            if !(br.step_and_present_with(mut s, [lease]) is .Ok(_)) {
+                soak_ok = false
+                break
+            }
+            let .Some(rec) = pump_bridge_promoted(mut br, mut s, mut ev, 40u64) else {
+                soak_ok = false
+                break
+            }
+            let ft1 = ui.WindowHost.now_ns()
+            let dt = if ft1 > ft0 { ft1 - ft0 } else { 0u64 }
+            let p_ns = rec.presented_ns() ?? 0u64
+            if p_ns == 0u64 || (prev_present_ns > 0u64 && p_ns <= prev_present_ns) {
+                soak_ok = false
+                break
+            }
+            let idt = if prev_present_ns > 0u64 { p_ns - prev_present_ns } else { dt }
+            prev_present_ns = p_ns
+            log_out("GATE_SOAK_FRAME idx=${step_idx} sync_dt_ns=${dt} present_dt_ns=${idt} presented_ns=${p_ns}")
             step_idx += 1u64
         }
+        let soak_t1 = ui.WindowHost.now_ns()
+        log_out("GATE_SOAK_END t_ns=${soak_t1} elapsed_ns=${if soak_t1 > soak_t0 { soak_t1 - soak_t0 } else { 0u64 }} frames=${step_idx} ok=${soak_ok}")
         vein_ui_engine.KeyedList.close(move l)
         br.teardown(mut s)
         let st = br.stats()
@@ -709,9 +750,10 @@ priv fn run_gate_cycles() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Std
         total_gpu_up += st.gpu_uploads
         total_gpu_rel += st.reclaimed_gpu_textures
         vein_host_linux.LinuxSession.close(move s)
+        if !soak_ok || step_idx == 0u64 || soak_t1 < end_ns { return 73u8 }
     }
 
-    log_out("GATE_SUMMARY backend=${last_backend} adapter=${last_adapter} is_llvmpipe=${is_llvmpipe} cycles=${cycles} cycles_ok=${cycles_ok} alloc=${total_alloc} reclaim=${total_reclaim} gpu_up=${total_gpu_up} gpu_rel=${total_gpu_rel} max_cold_ns=${max_cold_ns} max_input_ns=${max_input_ns}")
+    log_out("GATE_SUMMARY backend=${last_backend} adapter=${last_adapter} classification=${last_adapter_class} adapter_type=${last_adapter_type} vendor_id=${last_vendor_id} device_id=${last_device_id} is_llvmpipe=${is_llvmpipe} cycles=${cycles} cycles_ok=${cycles_ok} alloc=${total_alloc} reclaim=${total_reclaim} gpu_up=${total_gpu_up} gpu_rel=${total_gpu_rel} max_cold_ns=${max_cold_ns} max_input_ns=${max_input_ns}")
     if cycles_ok == cycles && total_alloc == total_reclaim && total_gpu_up == total_gpu_rel { 0u8 } else { 70u8 }
 }
 

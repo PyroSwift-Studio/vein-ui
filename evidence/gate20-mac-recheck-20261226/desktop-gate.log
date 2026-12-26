@@ -1,0 +1,166 @@
+Evidence directory: <isolated-root>/repo/build/desktop-gate.WdFTZy
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <isolated-root>/repo/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <isolated-root>/repo/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <isolated-root>/repo/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <isolated-root>/repo/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <isolated-root>/repo/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <isolated-root>/repo/patches/blood-v0.0.22-wheel-residual.patch
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  <isolated-root>/repo/patches/blood-v0.0.22-mac-receipts.patch
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+42367c10d3125921bea28b092baacd18b1f91b5c1482ae5a923e75f58eba5e4d  <isolated-root>/repo/patches/blood-v0.0.22-mac-input.patch
+ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0
+ok: built vein_desktop_gate.main -> <isolated-root>/repo/build/desktop-gate.WdFTZy/desktop_gate_native
+=== [1/5] Benchmark Phase (Cold Start 10x, Input-to-Visible 20x, Sync & Pipelined 60Hz) ===
+COLD_TRIAL idx=0 ns=352261458 ok=1
+COLD_TRIAL idx=1 ns=102040792 ok=1
+COLD_TRIAL idx=2 ns=79249834 ok=1
+COLD_TRIAL idx=3 ns=60577291 ok=1
+COLD_TRIAL idx=4 ns=56892292 ok=1
+COLD_TRIAL idx=5 ns=80401583 ok=1
+COLD_TRIAL idx=6 ns=55640041 ok=1
+COLD_TRIAL idx=7 ns=74546958 ok=1
+COLD_TRIAL idx=8 ns=52728458 ok=1
+COLD_TRIAL idx=9 ns=71464625 ok=1
+COLD_SUMMARY trials=10 passed=10 failed=0 p50_ns=71464625 p95_ns=352261458 p99_ns=352261458 max_ns=352261458
+INPUT_TRIAL idx=0 ns=25635584 ok=1
+INPUT_TRIAL idx=1 ns=30616625 ok=1
+INPUT_TRIAL idx=2 ns=18972333 ok=1
+INPUT_TRIAL idx=3 ns=25882083 ok=1
+INPUT_TRIAL idx=4 ns=24687875 ok=1
+INPUT_TRIAL idx=5 ns=25736375 ok=1
+INPUT_TRIAL idx=6 ns=23400292 ok=1
+INPUT_TRIAL idx=7 ns=26706125 ok=1
+INPUT_TRIAL idx=8 ns=23758250 ok=1
+INPUT_TRIAL idx=9 ns=25987542 ok=1
+INPUT_TRIAL idx=10 ns=23494000 ok=1
+INPUT_TRIAL idx=11 ns=26008334 ok=1
+INPUT_TRIAL idx=12 ns=24010500 ok=1
+INPUT_TRIAL idx=13 ns=26240417 ok=1
+INPUT_TRIAL idx=14 ns=24513375 ok=1
+INPUT_TRIAL idx=15 ns=26207542 ok=1
+INPUT_TRIAL idx=16 ns=23654000 ok=1
+INPUT_TRIAL idx=17 ns=26020833 ok=1
+INPUT_TRIAL idx=18 ns=24168250 ok=1
+INPUT_TRIAL idx=19 ns=23991542 ok=1
+INPUT_SUMMARY trials=20 passed=20 failed=0 p50_ns=24687875 p95_ns=26706125 p99_ns=30616625 max_ns=30616625
+SYNC_BURST frames=60 failed=0 peak_realized=17 dt_p50_ns=24999959 dt_p95_ns=25000042 dt_p99_ns=91666584 dt_max_ns=91666584 jank_16_7ms=60 jank_33_3ms=1 step_p50_ns=1000625 step_p95_ns=1297625 step_p99_ns=3284000 step_max_ns=3284000
+PIPE_BURST frames=60 receipts=18 intervals=17 dt_p50_ns=16666666 dt_p95_ns=41666667 dt_p99_ns=41666667 dt_max_ns=41666667 jank_16_7ms=4 jank_33_3ms=2 step_p50_ns=168000 step_p95_ns=298250 step_p99_ns=9722333 step_max_ns=9722333
+BENCH_MEM rss_bytes=100990976 peak_rss_bytes=106692608 heap_bytes=86357104 heap_allocs=38371 live_gpu_bytes=16384 leaked_leases=0 leaked_gpu=0
+BENCH_OK
+
+=== [2/5] Idle Disarm & CPU% Probe (4s) ===
+IDLE_READY submits0=6 encodes0=6
+IDLE_DONE wall_ns=4000448667 submits_delta=0 encodes_delta=0 disarmed=1 rss_bytes=97943552 leaked_leases=0 leaked_gpu=0
+IDLE_CPU_TELEMETRY idle_single_core_pct=0.942% ceiling=1.0% footprint={'footprint_bytes': 47185920, 'uma_gpu_dirty_bytes': 7684096, 'uma_gpu_clean_bytes': 0, 'uma_gpu_reclaimable_bytes': 2342912, 'uma_categories': {'IOSurface': 5701632, 'IOAccelerator (graphics)': 1490944, 'CoreAnimation': 425984, 'IOAccelerator': 65536}}
+
+=== [3/5] Live 60Hz CPU% & Metal UMA Probe (3s) ===
+LIVE_READY target_frames=180
+LIVE_DONE wall_ns=3098570291 frames=180 receipts=95 intervals=94 dt_p50_ns=16666666 dt_p95_ns=16666750 dt_p99_ns=83333250 jank_16_7ms=3 step_p95_ns=259542 rss_bytes=94470144
+LIVE_CPU_TELEMETRY live_single_core_pct=4.930% ceiling=5.0% footprint={'footprint_bytes': 198180864, 'uma_gpu_dirty_bytes': 11501568, 'uma_gpu_clean_bytes': 0, 'uma_gpu_reclaimable_bytes': 0, 'uma_categories': {'IOSurface': 7208960, 'IOAccelerator (graphics)': 3801088, 'CoreAnimation': 425984, 'IOAccelerator': 65536}}
+
+=== [4/5] 100 Real NSWindow Open/Present/Close Cycles ===
+CYCLE_SAMPLE cycle=1 ok=1 cold_ns=318620208 cycle_ns=348784458 rss_bytes=98549760 heap_bytes=7687292 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=10 ok=1 cold_ns=72770583 cycle_ns=100287875 rss_bytes=103415808 heap_bytes=58642872 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=20 ok=1 cold_ns=72173042 cycle_ns=99416334 rss_bytes=104267776 heap_bytes=115024912 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=30 ok=1 cold_ns=57061125 cycle_ns=80797667 rss_bytes=104529920 heap_bytes=171791568 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=40 ok=1 cold_ns=103549625 cycle_ns=130519292 rss_bytes=105005056 heap_bytes=228366304 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=50 ok=1 cold_ns=77302167 cycle_ns=99654042 rss_bytes=105644032 heap_bytes=285325400 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=60 ok=1 cold_ns=74432334 cycle_ns=100112000 rss_bytes=105775104 heap_bytes=342669376 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=70 ok=1 cold_ns=85880750 cycle_ns=108259500 rss_bytes=106004480 heap_bytes=399821944 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=80 ok=1 cold_ns=72560584 cycle_ns=99999875 rss_bytes=106627072 heap_bytes=456588600 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=90 ok=1 cold_ns=85156917 cycle_ns=107951459 rss_bytes=106790912 heap_bytes=515083256 leaked_leases=0 leaked_gpu=0
+CYCLE_SAMPLE cycle=100 ok=0 cold_ns=0 cycle_ns=407106416 rss_bytes=111411200 heap_bytes=573193032 leaked_leases=0 leaked_gpu=0
+CYCLES_SUMMARY completed=97 target=100 failed=3 total_ns=10690566042 cold_p50_ns=72560584 cold_p95_ns=93572417 cold_p99_ns=318620208 cold_max_ns=318620208 rss_start_bytes=10780672 rss_end_bytes=111411200 rss_max_bytes=111591424 peak_rss_bytes=111902720 heap_start_bytes=1490968 heap_end_bytes=573193336 leaked_leases=0 leaked_gpu=0
+CYCLES_100_FAIL
+
+=== [5/5] Wall-Clock Soak Phase (15s; full 2h = 7200s) ===
+SOAK_READY target_seconds=15 rss_start_bytes=102252544 heap_start_bytes=6274204
+SOAK_TICK tick=0 elapsed_s=0 frames=20 rss_bytes=102907904 heap_bytes=11544876 heap_allocs=7615 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000083 step_p95_ns=769958
+SOAK_TICK tick=1 elapsed_s=1 frames=40 rss_bytes=103038976 heap_bytes=16791196 heap_allocs=14412 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000042 step_p95_ns=977542
+SOAK_TICK tick=2 elapsed_s=1 frames=59 rss_bytes=103268352 heap_bytes=22068324 heap_allocs=21244 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=83333208 step_p95_ns=1119416
+SOAK_SUMMARY elapsed_ns=1590209667 frames=59 gpu_uploads=1 rss_start_bytes=102252544 rss_end_bytes=103268352 rss_max_bytes=103268352 peak_rss_bytes=103284736 heap_start_bytes=6274204 heap_end_bytes=22068900 dt_p50_ns=24999959 dt_p95_ns=33333291 dt_p99_ns=83333208 step_p95_ns=1064375 leaked_leases=0 leaked_gpu=0
+SOAK_FAIL
+
+=== #20 MAC DESKTOP GATE SUMMARY ===
+Cold Start p95         : 352.26 ms (ceiling <= 1000.0 ms) -> PASS
+Input-to-Visible p95   : 26.71 ms (ceiling <= 100.0 ms) -> PASS
+Idle Single-Core CPU   : 0.942% (ceiling <= 1.0%) -> PASS
+Live 60Hz CPU          : 4.930% (ceiling <= 5.0%) -> PASS
+Sync Ping-Pong dt p95  : 25.00 ms (target <= 16.7 ms) -> EXCEEDS_TARGET_SYNC_PINGPONG
+Pipelined 60Hz dt p95  : 41.67 ms (target <= 16.7 ms) -> FAIL
+100 NSWindow Cycles    : 97/100 (leaked_leases=0, leaked_gpu=0) -> FAIL
+Peak Process RSS       : 106.72 MiB (ceiling <= 512.0 MiB) -> PASS
+Soak Status            : PARTIAL_PENDING_2H_SOAK (ran 15s / 7200s)
+Cross-OS Status        : Windows D3D12 (#3/#10/#14) BLOCKED; Linux Vulkan (#4/#11/#15) BLOCKED
+JSON telemetry written : <isolated-root>/repo/build/desktop-gate.WdFTZy/telemetry.json

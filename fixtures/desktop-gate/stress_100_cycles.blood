@@ -774,7 +774,7 @@ priv fn MacGateHost.step_and_present(
 }
 
 // Returns: 0 = pending/none, 1 = promoted, 2 = dropped/zero/unknown, 3 = error
-priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost, ui.MacReceiptHost } {
+priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
     let empty_rec = ui.MacReceiptRecord.default()
     let buf: [ui.MacReceiptRecord; 64] = [empty_rec; 64]
     let n = ui.MacReceiptHost.poll(s.host_handle, mut buf)
@@ -815,6 +815,7 @@ priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost
                 s.promoted_count += 1u64
                 result = 1u8
             } else {
+                log_out("GATE_RECEIPT_REJECTED serial=${rec.submit_serial} stamp_rev=${rec.stamp_rev} presented_ns=${rec.presented_ns} status=${rec.status} flags=${rec.flags}")
                 let _ = s.pool.settle_receipt(vein_ui_engine.FrameReceipt {
                     status: .Dropped
                     ..fr
@@ -835,6 +836,7 @@ priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost
             })
             s.reclaim_retired()
             s.dropped_count += 1u64
+            log_out("GATE_RECEIPT_DROPPED serial=${rec.submit_serial} stamp_rev=${rec.stamp_rev} status=${rec.status} flags=${rec.flags} presented_ns=${rec.presented_ns}")
             if result == 0u8 { result = 2u8 }
         }
     }
@@ -844,17 +846,18 @@ priv fn MacGateHost.poll_receipt(mut s: MacGateHost) -> u8 needs { ui.WindowHost
 priv fn pump_until_promoted(
     mut s: MacGateHost,
     mut ev: [ui.engine.HostEvent; 32],
-) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost } {
+) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
     for _tick in 0u64..900u64 {
         let r = s.poll_receipt()
         if r == 1u8 { return .Some(s.last_presented_ns) }
-        if r == 2u8 || r == 3u8 { return .None }
+        if r == 2u8 || r == 3u8 { log_out("GATE_PUMP_FAILED result=$r submits=${s.cmd_submits} promoted=${s.promoted_count} dropped=${s.dropped_count}"); return .None }
         let n = s.window.poll(2u64, mut ev)
         for i in 0u64..n {
             if ev[i].kind == ui.engine.EV_QUIT { return .None }
             if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
         }
     }
+    log_out("GATE_PUMP_TIMEOUT submits=${s.cmd_submits} promoted=${s.promoted_count} dropped=${s.dropped_count}")
     .None
 }
 
@@ -864,11 +867,11 @@ priv fn warmup_host(
     chart0: ChartSummary,
     lease: vein_ui_engine.ResourceLease,
     mut ev: [ui.engine.HostEvent; 32],
-) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost } {
+) -> Option<u64> needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } {
     let _ = s.sync_backing()
     for _map in 0u64..12u64 {
-        if !s.commit_inspector(mut l, "", .KeyAsc, .All, chart0, 0u64, LIST_WIDTH, .Some(lease.slot)) { return .None }
-        if !s.step_and_present([lease]) { return .None }
+        if !s.commit_inspector(mut l, "", .KeyAsc, .All, chart0, 0u64, LIST_WIDTH, .Some(lease.slot)) { log_out("GATE_WARMUP_COMMIT_FAILED"); return .None }
+        if !s.step_and_present([lease]) { log_out("GATE_WARMUP_SUBMIT_FAILED"); return .None }
         let promoted = false
         for _w in 0u64..120u64 {
             let r = s.poll_receipt()
@@ -886,6 +889,7 @@ priv fn warmup_host(
         }
         if promoted { return .Some(s.last_presented_ns) }
     }
+    log_out("GATE_WARMUP_EXHAUSTED submits=${s.cmd_submits} promoted=${s.promoted_count} dropped=${s.dropped_count}")
     .None
 }
 
@@ -973,6 +977,7 @@ priv fn run_100_window_cycles() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, 
             completed += 1u64
         } else {
             failed_cycles += 1u64
+            log_out("GATE_CYCLE_FAILED cycle=${cycle + 1u64} cold_ns=$cold_ns leaked_leases=$lk_lease leaked_gpu=$lk_gpu")
         }
         let r_now = std.perf.rss_bytes() ?? 0u64
         if r_now > rss_max { rss_max = r_now }
@@ -1041,6 +1046,36 @@ priv fn draw_pipelined_10k(st: PipelinedState, mut v: ui.View<u64>) {
     v.end(move g_root)
 }
 
+@derive(Copy)
+pub struct PipeSubmit {
+    serial: u64
+    revision: u64
+}
+
+// Only a terminal receipt matching an exact submitted frame may retire a slot or
+// enter the latency sample. Warmup and duplicate/stale receipts cannot contribute.
+pub fn accept_pipe_receipt(
+    mut pending: Vec<PipeSubmit>,
+    mut times: Vec<u64>,
+    identity: ui.MacReceiptIdentity,
+    rec: ui.MacReceiptRecord,
+) -> bool {
+    if rec.host_handle != identity.host_handle || rec.device_gen != identity.device_gen
+        || rec.layer_gen != identity.layer_gen || rec.window_id != 1u64
+        || rec.status == ui.MAC_RECEIPT_PENDING { return false }
+    for i in 0u64..pending.len() {
+        let p = pending[i]
+        if p.serial == rec.submit_serial && p.revision == rec.stamp_rev {
+            let _ = pending.try_remove(i)
+            if rec.status == ui.MAC_RECEIPT_DISPLAYED && rec.presented_ns > 0u64 {
+                times.push(rec.presented_ns)
+            }
+            return true
+        }
+    }
+    false
+}
+
 priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Vec<u64>, u64, u64) needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio, std.sys.Clock } {
     let dts: Vec<u64> = []
     let steps: Vec<u64> = []
@@ -1061,16 +1096,22 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
     for _w in 0u64..10u64 {
         let st0 = PipelinedState { epoch: rev, selected_bucket: 0u8, realized_first: 0u64, realized_end: 10u64, max_count: 800u64, total_records: RECORD_COUNT, width: 440.0 }
         let k0 = scene.step_with(st0, mut win, ui.OutlineText {}, draw_pipelined_10k)
-        let _ = ui.MacReceiptHost.arm(handle, 1u64, rev)
+        let warm_serial = ui.MacReceiptHost.arm(handle, 1u64, rev)
+        let warm_rev = rev
         rev += 1u64
         let empty: [u8; 0] = []
         let _ = win.flush(empty, k0, true)
         for _p in 0u64..90u64 {
             let n = ui.MacReceiptHost.poll(handle, mut rec_buf)
             for i in 0u64..n {
-                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    last_pt = rec_buf[i].presented_ns
-                } else if rec_buf[i].status == ui.MAC_RECEIPT_DROPPED {
+                let wr = rec_buf[i]
+                if wr.host_handle != ident.host_handle || wr.device_gen != ident.device_gen
+                    || wr.layer_gen != ident.layer_gen || wr.window_id != 1u64
+                    || wr.submit_serial != warm_serial || wr.stamp_rev != warm_rev
+                    || warm_serial == 0u64 { continue }
+                if wr.status == ui.MAC_RECEIPT_DISPLAYED && wr.presented_ns > 0u64 {
+                    last_pt = wr.presented_ns
+                } else if wr.status == ui.MAC_RECEIPT_DROPPED {
                     break
                 }
             }
@@ -1080,16 +1121,22 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
         if last_pt > 0u64 { break }
     }
 
+    // No real warmup receipt means the timing window has no verified start.
+    if last_pt == 0u64 {
+        log_out("GATE_PIPE_WARMUP_FAILED")
+        scene.close()
+        win.close()
+        return (move dts, move steps, 0u64, 0u64)
+    }
     // Drain any stray receipts.
     let _ = ui.MacReceiptHost.poll(handle, mut rec_buf)
-    let presented_times: Vec<u64> = []
-    if last_pt > 0u64 { presented_times.push(last_pt) }
+    let presented_times: Vec<u64> = [last_pt]
 
     if emit_ready {
         log_out("LIVE_READY target_frames=$frames")
     }
     // 60Hz paced pipelined submission loop (16.667ms target cadence, up to RING_COUNT=3 in flight).
-    let in_flight: u64 = 0u64
+    let pending: Vec<PipeSubmit> = Vec.with_capacity<PipeSubmit>(2u64)
     let target_period_ns: u64 = 16_666_667u64
     let t_loop0 = std.perf.now_ns()
     let next_due = t_loop0
@@ -1102,30 +1149,24 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
         let _ = win.poll(0u64, mut ev)
         let nr0 = ui.MacReceiptHost.poll(handle, mut rec_buf)
         for i in 0u64..nr0 {
-            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
-                if in_flight > 0u64 { in_flight -= 1u64 }
-                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    presented_times.push(rec_buf[i].presented_ns)
-                }
-            }
+            let _ = accept_pipe_receipt(mut pending, mut presented_times, ident, rec_buf[i])
         }
         // Backpressure bound: never exceed 2 in-flight drawables in the 3-slot Metal ring.
         let bp_spins: u64 = 0u64
-        while in_flight >= 2u64 && bp_spins < 200u64 {
+        while pending.len() >= 2u64 && bp_spins < 200u64 {
             let _ = win.poll(0u64, mut ev)
             std.time.sleep(std.time.millis(2))
             let nr = ui.MacReceiptHost.poll(handle, mut rec_buf)
             for i in 0u64..nr {
-                if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
-                    if in_flight > 0u64 { in_flight -= 1u64 }
-                    if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                        presented_times.push(rec_buf[i].presented_ns)
-                    }
-                }
+                let _ = accept_pipe_receipt(mut pending, mut presented_times, ident, rec_buf[i])
             }
             bp_spins += 1u64
         }
 
+        if pending.len() >= 2u64 {
+            log_out("GATE_PIPE_BACKPRESSURE_TIMEOUT frame=$f")
+            break
+        }
         let t_s0 = std.perf.now_ns()
         let first_row = (f * 3u64) % (RECORD_COUNT - 20u64)
         let st_f = PipelinedState {
@@ -1139,11 +1180,11 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
         }
         let kf = scene.step_with(st_f, mut win, ui.OutlineText {}, draw_pipelined_10k)
         let ser = ui.MacReceiptHost.arm(handle, 1u64, rev)
+        if ser > 0u64 { pending.push(PipeSubmit { serial: ser, revision: rev }) }
         rev += 1u64
         let empty: [u8; 0] = []
         let _ = win.flush(empty, kf, true)
         steps.push(std.perf.now_ns() - t_s0)
-        if ser > 0u64 { in_flight += 1u64 }
         next_due += target_period_ns
         let after = std.perf.now_ns()
         if next_due + target_period_ns < after { next_due = after }
@@ -1151,16 +1192,11 @@ priv fn run_pipelined_60hz_burst(frames: u64, emit_ready: bool) -> (Vec<u64>, Ve
 
     // Drain remaining in-flight receipts cleanly.
     for _drain in 0u64..120u64 {
-        if in_flight == 0u64 { break }
+        if pending.len() == 0u64 { break }
         let _ = win.poll(4u64, mut ev)
         let nr = ui.MacReceiptHost.poll(handle, mut rec_buf)
         for i in 0u64..nr {
-            if rec_buf[i].device_gen == ident.device_gen && rec_buf[i].status != ui.MAC_RECEIPT_PENDING {
-                if in_flight > 0u64 { in_flight -= 1u64 }
-                if rec_buf[i].status == ui.MAC_RECEIPT_DISPLAYED && rec_buf[i].presented_ns > 0u64 {
-                    presented_times.push(rec_buf[i].presented_ns)
-                }
-            }
+            let _ = accept_pipe_receipt(mut pending, mut presented_times, ident, rec_buf[i])
         }
     }
 
@@ -1446,7 +1482,7 @@ priv fn run_live_probe(live_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
     let st_p95 = percentile_u64(steps, 95u64)
     let rss_now = std.perf.rss_bytes() ?? 0u64
     log_out("LIVE_DONE wall_ns=$wall_ns frames=$target_frames receipts=$receipts intervals=${dts.len()} dt_p50_ns=$dt_p50 dt_p95_ns=$dt_p95 dt_p99_ns=$dt_p99 jank_16_7ms=$jank16 step_p95_ns=$st_p95 rss_bytes=$rss_now")
-    if receipts > 0u64 { 0u8 } else { 1u8 }
+    if receipts == target_frames + 1u64 && dts.len() == target_frames { 0u8 } else { 1u8 }
 }
 
 priv fn run_soak(soak_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
@@ -1499,10 +1535,12 @@ priv fn run_soak(soak_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHo
             paint_chart_canvas(active_chart, mut canvas_ctx, LIST_WIDTH, 48.0)
 
             if !s.commit_inspector(mut l, "", .KeyAsc, .All, active_chart, total_frames + 1u64, LIST_WIDTH, .Some(lease.slot)) {
+                log_out("GATE_SOAK_COMMIT_FAILED tick=$tick_ix frame=$total_frames")
                 ok = false
                 break
             }
             if !s.step_and_present([lease]) {
+                log_out("GATE_SOAK_SUBMIT_FAILED tick=$tick_ix frame=$total_frames")
                 ok = false
                 break
             }
@@ -1519,6 +1557,7 @@ priv fn run_soak(soak_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHo
                 let _ = l.measure(s.tree)
                 total_frames += 1u64
             } else {
+                log_out("GATE_SOAK_PRESENT_FAILED tick=$tick_ix frame=$total_frames")
                 ok = false
                 break
             }

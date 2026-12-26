@@ -1,0 +1,343 @@
+Evidence directory: <isolated-root>/review-fix/build/desktop-gate.TXkjOO
+archive_sha256=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 source=0d07ddcf89721ce27cff19f8a346029fc0f28937 ui_tree=7111e3714d6d4dee768ee731dde412490493e1c9
+ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4
+a3a0b3f0030d78f3f2c8b5f44d7ee8c0202586e443aa8e42e998e649ab2a5d48
+blood 0.0.22 (#609f4152, store vintage #97d9c993)
+arm64
+ProductName:		macOS
+ProductVersion:		26.5.2
+BuildVersion:		25F84
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin25.5.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+pkg/ui/layers.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/host/layout.blood: OK
+6a1e315087835017c2ae98fe4102bceaaba8aaef5c104f3a48207a5a9cf05dbb  <isolated-root>/review-fix/patches/blood-v0.0.22-flow.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/routing/projection.blood: OK
+pkg/ui/routing/routes.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/view.blood: OK
+00371ebd6ca824d6a27b8b8b4eca1c9ec906e62e8cb5f2b8d9c238ff209a4540  <isolated-root>/review-fix/patches/blood-v0.0.22-anchors.patch
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/slab/memo_layout.blood: OK
+pkg/ui/view.blood: OK
+2f0fb9ca1e10ed69e16ca9331e124ee36c1ae0db2a85ecede29dfb823db77f2f  <isolated-root>/review-fix/patches/blood-v0.0.22-planned-grid.patch
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+pkg/ui/a11y.blood: OK
+pkg/ui/view.blood: OK
+f16ce8e1b98c774a44645d247e548a8104a9bab02417fb47c84375cf31a41a51  <isolated-root>/review-fix/patches/blood-v0.0.22-composite.patch
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+pkg/ui/step.blood: OK
+pkg/ui/slab/slab.blood: OK
+pkg/ui/slab/layout.blood: OK
+3bcf4c61f057da6f49cf126942d715d3c7ef1b41c0a67574fc243f90d232befd  <isolated-root>/review-fix/patches/blood-v0.0.22-environment.patch
+pkg/ui/step.blood: OK
+pkg/ui/step.blood: OK
+afd4b4d1708adb573ae8a94715676ad6f85560a0b4730b94a89555ee0f802566  <isolated-root>/review-fix/patches/blood-v0.0.22-wheel-residual.patch
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+pkg/ui/host/abi.blood: OK
+pkg/ui/mac/metal_mac.m: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/mac/ui_abi.h: OK
+417d4bcbe73138a8e1449d7556970a499cb6a7cc2e020235dc9492f3fddf12fc  <isolated-root>/review-fix/patches/blood-v0.0.22-mac-receipts.patch
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+pkg/ui/ui_host_abi.h: OK
+pkg/ui/mac/shell_mac.m: OK
+42367c10d3125921bea28b092baacd18b1f91b5c1482ae5a923e75f58eba5e4d  <isolated-root>/review-fix/patches/blood-v0.0.22-mac-input.patch
+ok listed=0 picked=3 executed=3 passed=3 failed=0 skipped=0 refused=0
+ok: built vein_desktop_gate.main -> <isolated-root>/review-fix/build/desktop-gate.TXkjOO/desktop_gate_native
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK
+=== [1/5] Benchmark Phase (Cold Start 10x, Input-to-Visible 20x, Sync & Pipelined 60Hz) ===
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=0 ns=245991958 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=1 ns=64458833 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=2 ns=76140917 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=3 ns=56519416 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=4 ns=63442916 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=5 ns=90808500 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=6 ns=95347833 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=7 ns=91862750 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=8 ns=71077917 ok=1
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+COLD_TRIAL idx=9 ns=88615708 ok=1
+COLD_SUMMARY trials=10 passed=10 failed=0 p50_ns=76140917 p95_ns=245991958 p99_ns=245991958 max_ns=245991958
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+INPUT_TRIAL idx=0 ns=25976792 ok=1
+INPUT_TRIAL idx=1 ns=19721792 ok=1
+INPUT_TRIAL idx=2 ns=23522125 ok=1
+INPUT_TRIAL idx=3 ns=32508584 ok=1
+INPUT_TRIAL idx=4 ns=17435500 ok=1
+INPUT_TRIAL idx=5 ns=25962833 ok=1
+INPUT_TRIAL idx=6 ns=23628708 ok=1
+INPUT_TRIAL idx=7 ns=25348792 ok=1
+INPUT_TRIAL idx=8 ns=25995250 ok=1
+INPUT_TRIAL idx=9 ns=24986417 ok=1
+INPUT_TRIAL idx=10 ns=24007958 ok=1
+INPUT_TRIAL idx=11 ns=25882292 ok=1
+INPUT_TRIAL idx=12 ns=25079875 ok=1
+INPUT_TRIAL idx=13 ns=25423708 ok=1
+INPUT_TRIAL idx=14 ns=23496958 ok=1
+INPUT_TRIAL idx=15 ns=25967334 ok=1
+INPUT_TRIAL idx=16 ns=23748250 ok=1
+INPUT_TRIAL idx=17 ns=26064084 ok=1
+INPUT_TRIAL idx=18 ns=23815917 ok=1
+INPUT_TRIAL idx=19 ns=26311917 ok=1
+INPUT_SUMMARY trials=20 passed=20 failed=0 p50_ns=25079875 p95_ns=26311917 p99_ns=32508584 max_ns=32508584
+SYNC_BURST frames=60 failed=0 peak_realized=17 dt_p50_ns=24999959 dt_p95_ns=25000042 dt_p99_ns=91666583 dt_max_ns=91666583 jank_16_7ms=60 jank_33_3ms=1 step_p50_ns=645875 step_p95_ns=1012958 step_p99_ns=1761208 step_max_ns=1761208
+PIPE_BURST frames=60 receipts=61 intervals=60 dt_p50_ns=16666666 dt_p95_ns=16666709 dt_p99_ns=24999917 dt_max_ns=24999917 jank_16_7ms=1 jank_33_3ms=0 step_p50_ns=177125 step_p95_ns=233084 step_p99_ns=332000 step_max_ns=332000
+BENCH_MEM rss_bytes=105627648 peak_rss_bytes=105857024 heap_bytes=85783704 heap_allocs=37590 live_gpu_bytes=16384 leaked_leases=0 leaked_gpu=0
+BENCH_OK
+
+=== [2/5] Idle Disarm & CPU% Probe (4s) ===
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+IDLE_READY submits0=2 encodes0=2
+IDLE_DONE wall_ns=4000213917 submits_delta=0 encodes_delta=0 disarmed=1 rss_bytes=97697792 leaked_leases=0 leaked_gpu=0
+IDLE_CPU_TELEMETRY idle_single_core_pct=1.376% ceiling=1.0% footprint={'footprint_bytes': 47185920, 'uma_gpu_dirty_bytes': 7602176, 'uma_gpu_clean_bytes': 0, 'uma_gpu_reclaimable_bytes': 2342912, 'uma_categories': {'IOSurface': 5701632, 'IOAccelerator (graphics)': 1409024, 'CoreAnimation': 425984, 'IOAccelerator': 65536}}
+
+=== [3/5] Live 60Hz CPU% & Metal UMA Probe (3s) ===
+LIVE_READY target_frames=180
+LIVE_DONE wall_ns=3041618209 frames=180 receipts=107 intervals=106 dt_p50_ns=16666666 dt_p95_ns=16666750 dt_p99_ns=25000000 jank_16_7ms=4 step_p95_ns=228875 rss_bytes=94371840
+LIVE_CPU_TELEMETRY live_single_core_pct=4.678% ceiling=5.0% footprint={'footprint_bytes': 198180864, 'uma_gpu_dirty_bytes': 11501568, 'uma_gpu_clean_bytes': 0, 'uma_gpu_reclaimable_bytes': 0, 'uma_categories': {'IOSurface': 7208960, 'IOAccelerator (graphics)': 3801088, 'CoreAnimation': 425984, 'IOAccelerator': 65536}}
+
+=== [4/5] 100 Real NSWindow Open/Present/Close Cycles ===
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=3 stamp_rev=3 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=4 stamp_rev=4 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=1 ok=1 cold_ns=301058625 cycle_ns=322823000 rss_bytes=98435072 heap_bytes=7688252 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=10 ok=1 cold_ns=76729125 cycle_ns=107105250 rss_bytes=103415808 heap_bytes=58453792 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=20 ok=1 cold_ns=62162666 cycle_ns=91499708 rss_bytes=104169472 heap_bytes=114838472 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=30 ok=1 cold_ns=74009958 cycle_ns=97747333 rss_bytes=104546304 heap_bytes=171415568 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=40 ok=1 cold_ns=64796250 cycle_ns=91678958 rss_bytes=104742912 heap_bytes=227800504 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=50 ok=1 cold_ns=67231333 cycle_ns=100120750 rss_bytes=104873984 heap_bytes=284184920 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=60 ok=1 cold_ns=95139125 cycle_ns=124991208 rss_bytes=105136128 heap_bytes=340762016 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=3 stamp_rev=3 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=4 stamp_rev=4 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=5 stamp_rev=5 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=6 stamp_rev=6 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=7 stamp_rev=7 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=8 stamp_rev=8 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=9 stamp_rev=9 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=10 stamp_rev=10 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=11 stamp_rev=11 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=12 stamp_rev=12 status=2 flags=0 presented_ns=0
+GATE_WARMUP_EXHAUSTED submits=12 promoted=0 dropped=12
+GATE_CYCLE_FAILED cycle=67 cold_ns=0 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=3 stamp_rev=3 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=4 stamp_rev=4 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=5 stamp_rev=5 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=6 stamp_rev=6 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=7 stamp_rev=7 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=8 stamp_rev=8 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=70 ok=1 cold_ns=101704541 cycle_ns=125150083 rss_bytes=107167744 heap_bytes=400227168 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=80 ok=1 cold_ns=67093791 cycle_ns=93033625 rss_bytes=107905024 heap_bytes=456996944 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=90 ok=1 cold_ns=70410334 cycle_ns=93446917 rss_bytes=107954176 heap_bytes=513188680 leaked_leases=0 leaked_gpu=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+GATE_RECEIPT_DROPPED serial=2 stamp_rev=2 status=2 flags=0 presented_ns=0
+CYCLE_SAMPLE cycle=100 ok=1 cold_ns=94904667 cycle_ns=123020167 rss_bytes=108068864 heap_bytes=569765776 leaked_leases=0 leaked_gpu=0
+CYCLES_SUMMARY completed=99 target=100 failed=1 total_ns=10747119917 cold_p50_ns=69774583 cold_p95_ns=99183333 cold_p99_ns=340395417 cold_max_ns=340395417 rss_start_bytes=10797056 rss_end_bytes=108068864 rss_max_bytes=108068864 peak_rss_bytes=108331008 heap_start_bytes=1490968 heap_end_bytes=569766352 leaked_leases=0 leaked_gpu=0
+CYCLES_100_FAIL
+
+=== [5/5] Wall-Clock Soak Phase (15s; full 2h = 7200s) ===
+GATE_RECEIPT_DROPPED serial=1 stamp_rev=1 status=2 flags=0 presented_ns=0
+SOAK_READY target_seconds=15 rss_start_bytes=97271808 heap_start_bytes=6274444
+SOAK_TICK tick=0 elapsed_s=0 frames=20 rss_bytes=98058240 heap_bytes=11545116 heap_allocs=7618 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000042 step_p95_ns=886917
+SOAK_TICK tick=1 elapsed_s=1 frames=40 rss_bytes=98123776 heap_bytes=16791436 heap_allocs=14415 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000042 step_p95_ns=999417
+SOAK_TICK tick=2 elapsed_s=1 frames=60 rss_bytes=98123776 heap_bytes=22068564 heap_allocs=21247 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000084 step_p95_ns=1037375
+SOAK_TICK tick=3 elapsed_s=2 frames=80 rss_bytes=98189312 heap_bytes=27386744 heap_allocs=28073 gpu_uploads=1 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000042 step_p95_ns=935959
+SOAK_TICK tick=4 elapsed_s=3 frames=100 rss_bytes=98271232 heap_bytes=32679288 heap_allocs=34904 gpu_uploads=2 gpu_reclaimed=0 active_leases=1 dt_p95_ns=25000083 step_p95_ns=875208
+SOAK_TICK tick=5 elapsed_s=3 frames=120 rss_bytes=98287616 heap_bytes=38035512 heap_allocs=41775 gpu_uploads=2 gpu_reclaimed=1 active_leases=1 dt_p95_ns=25000042 step_p95_ns=909375
+SOAK_TICK tick=6 elapsed_s=4 frames=140 rss_bytes=98320384 heap_bytes=43379224 heap_allocs=48609 gpu_uploads=2 gpu_reclaimed=1 active_leases=1 dt_p95_ns=25000042 step_p95_ns=958125
+SOAK_TICK tick=7 elapsed_s=5 frames=160 rss_bytes=98320384 heap_bytes=48723104 heap_allocs=55457 gpu_uploads=2 gpu_reclaimed=1 active_leases=1 dt_p95_ns=25000042 step_p95_ns=614042
+SOAK_TICK tick=8 elapsed_s=5 frames=180 rss_bytes=98320384 heap_bytes=54075224 heap_allocs=62327 gpu_uploads=2 gpu_reclaimed=1 active_leases=1 dt_p95_ns=25000042 step_p95_ns=897084
+SOAK_TICK tick=9 elapsed_s=6 frames=200 rss_bytes=98369536 heap_bytes=59419232 heap_allocs=69160 gpu_uploads=3 gpu_reclaimed=1 active_leases=1 dt_p95_ns=25000041 step_p95_ns=983583
+SOAK_TICK tick=10 elapsed_s=6 frames=220 rss_bytes=98336768 heap_bytes=64734368 heap_allocs=75991 gpu_uploads=3 gpu_reclaimed=2 active_leases=1 dt_p95_ns=25000042 step_p95_ns=1083542
+SOAK_TICK tick=11 elapsed_s=7 frames=240 rss_bytes=98336768 heap_bytes=70098816 heap_allocs=82874 gpu_uploads=3 gpu_reclaimed=2 active_leases=1 dt_p95_ns=25000042 step_p95_ns=980334
+SOAK_TICK tick=12 elapsed_s=8 frames=260 rss_bytes=98336768 heap_bytes=75450904 heap_allocs=89724 gpu_uploads=3 gpu_reclaimed=2 active_leases=1 dt_p95_ns=25000042 step_p95_ns=1140000
+SOAK_TICK tick=13 elapsed_s=8 frames=280 rss_bytes=98418688 heap_bytes=80889020 heap_allocs=96582 gpu_uploads=3 gpu_reclaimed=2 active_leases=1 dt_p95_ns=25000084 step_p95_ns=1042375
+SOAK_TICK tick=14 elapsed_s=9 frames=300 rss_bytes=98467840 heap_bytes=86216516 heap_allocs=103446 gpu_uploads=4 gpu_reclaimed=2 active_leases=1 dt_p95_ns=25000084 step_p95_ns=1009833
+SOAK_TICK tick=15 elapsed_s=10 frames=320 rss_bytes=98435072 heap_bytes=91523316 heap_allocs=110290 gpu_uploads=4 gpu_reclaimed=3 active_leases=1 dt_p95_ns=25000042 step_p95_ns=972500
+SOAK_TICK tick=16 elapsed_s=10 frames=340 rss_bytes=98435072 heap_bytes=96822068 heap_allocs=117137 gpu_uploads=4 gpu_reclaimed=3 active_leases=1 dt_p95_ns=25000042 step_p95_ns=972458
+SOAK_TICK tick=17 elapsed_s=11 frames=360 rss_bytes=98385920 heap_bytes=102120860 heap_allocs=123918 gpu_uploads=4 gpu_reclaimed=3 active_leases=1 dt_p95_ns=25000042 step_p95_ns=937542
+SOAK_TICK tick=18 elapsed_s=12 frames=380 rss_bytes=98402304 heap_bytes=107460700 heap_allocs=130766 gpu_uploads=4 gpu_reclaimed=3 active_leases=1 dt_p95_ns=25000042 step_p95_ns=983167
+SOAK_TICK tick=19 elapsed_s=12 frames=400 rss_bytes=98435072 heap_bytes=112771732 heap_allocs=137596 gpu_uploads=5 gpu_reclaimed=3 active_leases=1 dt_p95_ns=25000001 step_p95_ns=1052459
+SOAK_TICK tick=20 elapsed_s=13 frames=420 rss_bytes=98402304 heap_bytes=118066332 heap_allocs=144412 gpu_uploads=5 gpu_reclaimed=4 active_leases=1 dt_p95_ns=33333333 step_p95_ns=1102125
+SOAK_TICK tick=21 elapsed_s=13 frames=440 rss_bytes=98402304 heap_bytes=123352708 heap_allocs=151216 gpu_uploads=5 gpu_reclaimed=4 active_leases=1 dt_p95_ns=25000042 step_p95_ns=1045292
+SOAK_TICK tick=22 elapsed_s=14 frames=460 rss_bytes=98402304 heap_bytes=128676100 heap_allocs=158079 gpu_uploads=5 gpu_reclaimed=4 active_leases=1 dt_p95_ns=25000083 step_p95_ns=968417
+SOAK_TICK tick=23 elapsed_s=15 frames=480 rss_bytes=98402304 heap_bytes=134028220 heap_allocs=164949 gpu_uploads=5 gpu_reclaimed=4 active_leases=1 dt_p95_ns=25000042 step_p95_ns=892000
+SOAK_SUMMARY elapsed_ns=15104885333 frames=480 gpu_uploads=5 rss_start_bytes=97271808 rss_end_bytes=98402304 rss_max_bytes=98467840 peak_rss_bytes=98467840 heap_start_bytes=6274444 heap_end_bytes=134028796 dt_p50_ns=24999959 dt_p95_ns=33333333 dt_p99_ns=158333167 step_p95_ns=1043041 leaked_leases=0 leaked_gpu=0
+SOAK_OK
+
+=== #20 MAC DESKTOP GATE SUMMARY ===
+Cold Start p95         : 245.99 ms (ceiling <= 1000.0 ms) -> PASS
+Input-to-Visible p95   : 26.31 ms (ceiling <= 100.0 ms) -> PASS
+Idle Single-Core CPU   : 1.376% (ceiling <= 1.0%) -> FAIL
+Live 60Hz CPU          : 4.678% (ceiling <= 5.0%) -> PASS
+Sync Ping-Pong dt p95  : 25.00 ms (target <= 16.7 ms) -> EXCEEDS_TARGET_SYNC_PINGPONG
+Pipelined 60Hz dt p95  : 16.67 ms (target <= 16.7 ms) -> PASS
+100 NSWindow Cycles    : 99/100 (leaked_leases=0, leaked_gpu=0) -> FAIL
+Peak Process RSS       : 103.31 MiB (ceiling <= 512.0 MiB) -> PASS
+Soak Status            : PARTIAL_PENDING_2H_SOAK (observed 15.105s, requested 15s / 7200s)
+Cross-OS Status        : Windows D3D12 (#3/#10/#14) BLOCKED; Linux Vulkan (#4/#11/#15) BLOCKED
+JSON telemetry written : <isolated-root>/review-fix/build/desktop-gate.TXkjOO/telemetry.json
