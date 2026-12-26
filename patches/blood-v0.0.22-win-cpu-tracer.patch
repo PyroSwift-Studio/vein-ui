@@ -85,10 +85,10 @@ index 0000000..1bfed05
 +#endif
 diff --git a/pkg/ui/win/cpu_win.c b/pkg/ui/win/cpu_win.c
 new file mode 100644
-index 0000000..867bec2
+index 0000000..3faa3d1
 --- /dev/null
 +++ b/pkg/ui/win/cpu_win.c
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,312 @@
 +/* Test-only CPU packet adapter for the existing Windows shell.
 + * No HWND creation, DXGI, DComp, device or queue here.
 + * Bounded subset; strict rejection is atomic and never represents display authority. */
@@ -362,6 +362,8 @@ index 0000000..867bec2
 +
 +    uint8_t lut[256];for(unsigned i=0;i<256;i++)lut[i]=ui_cpu_byte(enc((float)i/255));
 +    for(size_t i=0;i<count;i++){Pixel v=out.pixels[i];out.dib[i]=0xff000000u|((uint32_t)lut[v.r]<<16)|((uint32_t)lut[v.g]<<8)|lut[v.b];}
++    // Linear raster pixels are scratch; paint and readback own only the DIB.
++    free(out.pixels);out.pixels=NULL;
 +    if(cpu->sequence==UINT64_MAX){dispose(&out);return UI_CPU_HOST_MISMATCH;}
 +    if(display){
 +        if(!InvalidateRect(cpu->hwnd,NULL,FALSE)){dispose(&out);return UI_CPU_HOST_MISMATCH;}
