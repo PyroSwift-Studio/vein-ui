@@ -12,7 +12,7 @@ Build from an existing x64 Visual Studio Developer Command Prompt, in a
 disposable directory (no package installation needed):
 
 ```powershell
-cl /nologo /W4 /EHsc /std:c++17 /Fe:dxgi_present_probe.exe <repo>\fixtures\win-rendering\dxgi_present_probe.cpp d3d12.lib dxgi.lib dcomp.lib user32.lib
+cl /nologo /W4 /EHsc /std:c++17 /Fe:dxgi_present_probe.exe <repo>\fixtures\win-rendering\dxgi_present_probe.cpp d3d12.lib dxgi.lib dcomp.lib dwmapi.lib user32.lib
 ```
 
 Run from a PowerShell session on an interactive Windows desktop when it is free.
