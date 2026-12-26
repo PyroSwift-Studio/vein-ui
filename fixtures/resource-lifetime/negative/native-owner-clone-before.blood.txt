@@ -1,0 +1,14 @@
+namespace vein_resource_lifetime
+fn dispose_test_owner(move p:vein_ui_engine.NativeResourcePool) {
+    let result=vein_ui_engine.NativeResourcePool.try_close(move p)
+    match move result {
+        .Ok(closed)=>vein_ui_engine.ClosedNativeResourcePool.dispose(move closed)
+        .Err(still)=>{assert false;dispose_test_owner(move still)}
+    }
+}
+test "strict native owner cannot clone immediately on construction" {
+    let .Some(p)=vein_ui_engine.NativeResourcePool.open(1u64,1u64,1u64,1u64,1u64,1u64) else {assert false;return}
+    defer dispose_test_owner(move p)
+    let copied=p.clone()
+    dispose_test_owner(move copied)
+}

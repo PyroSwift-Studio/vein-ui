@@ -1,0 +1,17 @@
+namespace vein_resource_lifetime
+fn dispose_test_owner(move p:vein_ui_engine.NativeResourcePool) {
+    let result=vein_ui_engine.NativeResourcePool.try_close(move p)
+    match move result {
+        .Ok(closed)=>vein_ui_engine.ClosedNativeResourcePool.dispose(move closed)
+        .Err(still)=>{assert false;dispose_test_owner(move still)}
+    }
+}
+test "strict native owner cannot clone a pending flight" {
+    let .Some(p)=vein_ui_engine.NativeResourcePool.open(1u64,1u64,1u64,1u64,1u64,1u64) else {assert false;return}
+    defer dispose_test_owner(move p)
+    let .Ok(a)=p.acquire(1u32,.Image,1u32,1u32) else {assert false;return}
+    let .Ok(f)=p.reserve_gpu_frame(ui.authority.Stamp {window:1u64,rev:1u64},1u64,[a]) else {assert false;return}
+    assert p.gpu_fence_enqueued(f,1u64,1u64)
+    let copied=p.clone()
+    dispose_test_owner(move copied)
+}

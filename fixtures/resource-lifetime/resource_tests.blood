@@ -303,3 +303,128 @@ test "MacResourceBridge headless Metal lifecycle handles resize, suspend, recrea
         vein_host_mac.MacSession.close(move s2)
     }
 }
+
+// Portable test-only abort path: the returned still-owned value is not lost.
+fn expect_native_closed(move p: vein_ui_engine.NativeResourcePool) {
+    let outcome=vein_ui_engine.NativeResourcePool.try_close(move p)
+    match move outcome {
+        .Ok(closed) => vein_ui_engine.ClosedNativeResourcePool.dispose(move closed)
+        .Err(still) => { assert false; expect_native_closed(move still) }
+    }
+}
+
+test "strict native owner never retires lease on presentation failure or foreign/early fence" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(3u64,2u64,4u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
+    let .Ok(lease)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
+    let stamp=ui.authority.Stamp {window:7u64,rev:1u64}
+    let .Ok(f)=pool.reserve_gpu_frame(stamp,1u64,[lease]) else {assert false;return}
+    assert pool.retire(lease) is .Ok(_)
+    // No public presentation/legacy completion method exists on this linear owner.
+    assert pool.recover_gpu_owner(92u64,20u64,200u64,true) is .Err(.InFlightBusy)
+    assert pool.device_gen()==10u64 && pool.reclaim_one() is .None
+    assert !pool.gpu_fence_enqueued(f,92u64,5u64)
+    assert pool.gpu_fence_enqueued(f,91u64,5u64)
+    assert pool.observe_gpu_retirement(f,92u64,.FenceCompleted {value:5u64}) is .None
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:4u64}) == .Some(.Pending {value:5u64})
+    assert pool.reclaim_one() is .None
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:5u64}) == .Some(.Retired)
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:5u64}) is .None
+    assert pool.reclaim_one()==.Some(lease) && pool.reclaim_one() is .None
+}
+
+test "strict native unfenced flight quarantines logical resources until exact removal and new owner" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(4u64,3u64,4u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
+    let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
+    let .Ok(b)=pool.acquire(2u32,.Image,32u32,32u32) else {assert false;return}
+    let s1=ui.authority.Stamp {window:7u64,rev:1u64}
+    let s2=ui.authority.Stamp {window:7u64,rev:2u64}
+    let s3=ui.authority.Stamp {window:7u64,rev:3u64}
+    let .Ok(f1)=pool.reserve_gpu_frame(s1,1u64,[a]) else {assert false;return}
+    assert pool.gpu_fence_enqueued(f1,91u64,5u64)
+    let .Ok(f2)=pool.reserve_gpu_frame(s2,2u64,[b]) else {assert false;return}
+    assert !pool.gpu_fence_enqueued(f2,91u64,5u64)
+    assert !pool.gpu_fence_enqueued(f2,91u64,std.u64.MAX)
+    assert pool.gpu_fence_enqueued(f2,91u64,6u64)
+    let .Ok(f3)=pool.reserve_gpu_frame(s3,3u64,[b]) else {assert false;return}
+    assert pool.gpu_mark_unfenced(f3,91u64)
+    assert !pool.gpu_fence_enqueued(f3,91u64,7u64)
+    assert pool.observe_gpu_retirement(f3,91u64,.FenceCompleted {value:999u64})==.Some(.Unfenced)
+    assert pool.observe_gpu_retirement(f3,91u64,.FenceCompleted {value:std.u64.MAX}) is .None
+    assert pool.observe_gpu_retirement(f3,92u64,.DeviceRemoved) is .None
+    assert pool.acquire(3u32,.Image,32u32,32u32) is .Err(.InFlightBusy)
+    assert pool.replace(a,16u32,16u32) is .Err(.InFlightBusy)
+    assert pool.validate_lease(a) is .Ok(_)
+    assert pool.retire(a) is .Ok(_)
+    assert pool.retire(b) is .Ok(_)
+    assert pool.observe_gpu_retirement(f1,91u64,.FenceCompleted {value:5u64})==.Some(.Retired)
+    assert pool.reclaim_one() is .None
+    assert pool.recover_gpu_owner(92u64,20u64,200u64,true) is .Err(.InFlightBusy)
+    assert pool.observe_gpu_retirement(f3,91u64,.DeviceRemoved)==.Some(.Removed)
+    assert pool.observe_gpu_retirement(f2,91u64,.FenceCompleted {value:6u64}) is .None
+    assert pool.recover_gpu_owner(92u64,20u64,200u64,true) is .Err(.InFlightBusy)
+    assert pool.observe_gpu_retirement(f2,91u64,.DeviceRemoved)==.Some(.Removed)
+    assert pool.acquire(3u32,.Image,32u32,32u32) is .Err(.InFlightBusy)
+    assert pool.recover_gpu_owner(91u64,20u64,200u64,true) is .Err(.StaleHandle)
+    assert pool.recover_gpu_owner(92u64,10u64,200u64,true) is .Err(.StaleHandle)
+    let .Ok(released)=pool.recover_gpu_owner(92u64,20u64,200u64,true) else {assert false;return}
+    assert released.len()==2u64 && pool.reclaim_one() is .None
+    assert pool.stats().completed_flights==1u64 && pool.stats().dropped_flights==2u64
+    assert pool.stats().allocated_total==pool.stats().reclaimed_total
+    let .Ok(c)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
+    let .Ok(f4)=pool.reserve_gpu_frame(s1,1u64,[c]) else {assert false;return}
+    assert pool.observe_gpu_retirement(f1,91u64,.DeviceRemoved) is .None
+    assert pool.gpu_fence_enqueued(f4,92u64,1u64)
+    assert pool.observe_gpu_retirement(f4,92u64,.FenceCompleted {value:1u64})==.Some(.Retired)
+    assert pool.retire(c) is .Ok(_)
+    assert pool.reclaim_one()==.Some(c)
+}
+
+test "strict native pool admits bounded uses and rejects a same-owner foreign pool flight" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(2u64,2u64,1u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move pool)
+    let .Some(other)=vein_ui_engine.NativeResourcePool.open(2u64,2u64,1u64,10u64,100u64,91u64) else {assert false;return}
+    defer expect_native_closed(move other)
+    let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
+    let .Ok(b)=other.acquire(1u32,.Image,32u32,32u32) else {assert false;return}
+    let s=ui.authority.Stamp {window:7u64,rev:1u64}
+    let allocs=std.perf.heap_allocs()
+    assert pool.reserve_gpu_frame(s,1u64,[a,a,a,a,a,a,a,a,a,a]) is .Err(.CapacityExhausted)
+    assert std.perf.heap_allocs()==allocs && pool.stats().in_flight_count==0u64
+    let .Ok(f)=pool.reserve_gpu_frame(s,1u64,[a]) else {assert false;return}
+    let .Ok(g)=other.reserve_gpu_frame(s,1u64,[b]) else {assert false;return}
+    assert !pool.gpu_fence_enqueued(g,91u64,8u64)
+    assert pool.observe_gpu_retirement(g,91u64,.DeviceRemoved) is .None
+    assert pool.gpu_fence_enqueued(f,91u64,8u64)
+    assert other.gpu_fence_enqueued(g,91u64,9u64)
+    assert pool.reserve_gpu_frame(s,1u64,[a]) is .Err(.StaleHandle)
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:9u64})==.Some(.Retired)
+    assert other.observe_gpu_retirement(g,91u64,.FenceCompleted {value:8u64})==.Some(.Pending {value:9u64})
+    assert other.observe_gpu_retirement(g,91u64,.FenceCompleted {value:9u64})==.Some(.Retired)
+    assert pool.retire(a) is .Ok(_) && other.retire(b) is .Ok(_)
+    assert pool.reclaim_one()==.Some(a) && other.reclaim_one()==.Some(b)
+}
+
+test "strict native close refuses live unfenced owner and returns it for exact retirement" {
+    let .Some(pool)=vein_ui_engine.NativeResourcePool.open(2u64,1u64,2u64,10u64,100u64,91u64) else {assert false;return}
+    let .Ok(a)=pool.acquire(1u32,.Image,32u32,32u32) else {expect_native_closed(move pool);assert false;return}
+    let s=ui.authority.Stamp {window:7u64,rev:1u64}
+    let .Ok(f)=pool.reserve_gpu_frame(s,1u64,[a]) else {
+        let _=pool.retire(a)
+        let _=pool.reclaim_one()
+        expect_native_closed(move pool);assert false;return
+    }
+    assert pool.gpu_mark_unfenced(f,91u64)
+    assert pool.retire(a) is .Ok(_)
+    let result=vein_ui_engine.NativeResourcePool.try_close(move pool)
+    let pool=match move result {
+        .Ok(closed) => {vein_ui_engine.ClosedNativeResourcePool.dispose(move closed);assert false;return}
+        .Err(still) => move still
+    }
+    defer expect_native_closed(move pool)
+    assert pool.stats().in_flight_count==1u64 && pool.reclaim_one() is .None
+    assert pool.observe_gpu_retirement(f,91u64,.FenceCompleted {value:9u64})==.Some(.Unfenced)
+    assert pool.observe_gpu_retirement(f,91u64,.DeviceRemoved)==.Some(.Removed)
+    assert pool.reclaim_one()==.Some(a) && pool.reclaim_one() is .None
+}

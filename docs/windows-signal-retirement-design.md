@@ -128,3 +128,271 @@ win-host, win-present-witness and win-input-authority patch Git blobs are
 unchanged across these two heads; the exceptional Signal ownership defect
 and decision fixture still apply. A qualifying actual live/physical ledger
 and integrated exceptional GPU ownership are still not established here.
+## Shared logical ownership prerequisite (opt-in only)
+
+`NativeResourcePool` is the sole public strict native-owner API. It is a
+linear wrapper around the existing `ResourcePool`, creates its own fresh
+private inner pool, and never exposes or converts an existing clonable pool.
+It binds one opaque, nonzero, never-reused native queue/fence owner token.
+The host reserves a bounded `GpuFlight` (pool, owner, logical fence, complete
+stamp, submission serial, device/layer generations) **before** executing.
+`gpu_fence_enqueued` records only a successful actual queue Signal, including
+an actual successful bounded rescue; the value must be nonzero, monotonic
+and below the removal sentinel. `gpu_mark_unfenced` seals a failed submission.
+`observe_gpu_retirement` consumes an exact flight once, only on a native
+observation for that owner and actual completed fence value (at least the
+accepted value) or proven genuine device removal. Removed counts as canceled,
+not completed; no status here confers presentation/input authority.
+
+Reserved/unfenced work blocks further logical resource admissions and
+reclamation conservatively. Strict mode exposes no legacy presentation,
+completion or recovery API, and its private inner pool cannot escape.
+Strict callers must use typed `recover_gpu_owner`, which refuses until all
+tracked native flights have terminal evidence and requires a newer device
+and different owner after removal. `try_close(move owner)` returns the same
+still-owned linear value on `.Err` if any flight or lease remains. Only a
+clean pool returns the separate empty linear `ClosedNativeResourcePool`
+which can be consumed by `dispose`. Neither path performs native teardown;
+process termination is not native retirement evidence. The existing default
+receipt-based pool behavior is unchanged; no host opts into this mode yet.
+
+A per-pool monotonic fence check is not a global queue allocator. A native
+adapter must enforce one pool per exact queue/fence owner, or allocate
+monotonic fence values globally for that actual queue across every pool
+and resource submission. The portable layer has no global registry, and
+same-owner foreign pool tests only establish logical token isolation.
+
+**Not a Windows runtime fix.** The native adapter must establish the truth of
+these typed observations. A token, enum value, earlier fence, Present result,
+logical zero balance or window closure is not GPU completion. This prerequisite
+has no native queue or resource pointer. Before adopting it, the Windows host
+must unify retirement/drain for every Execute path and pre-execution refusal,
+ring/atlas reuse, upload staging + image descriptors, readback mapping and
+staging, resize/target rebuilding, device recovery, and close/destroy. It must
+reserve bounded ownership before work, retain every outstanding COM/resource
+owner until actual fence completion or genuine removal, explicitly separate a
+pre-Execute cancellation (no work enqueued) from an unfenced post-Execute
+failure, and prevent stale input authority; a complete reviewed teardown
+design with explicit transfer of unresolved owners is still required. Until
+then, none of the production renderer paths may call this strict API or infer
+qualification for #122/#126/#20 from its portable tests.
+
+Portable checks on the pinned Blood v0.0.22 compiler: four strict selected
+cases (exact/early/foreign retirement, unfenced/removal/recovery, bounded
+scratch and foreign pool, refused close and continued exact retirement)
+passed; the two existing host-independent ResourcePool and simulated Tree
+lifecycle cases also passed. The previous clonable strict API was reproduced
+as accepting the same exact proof and reclaiming the same logical lease in
+two clones. Both compile-negative files under
+`fixtures/resource-lifetime/negative/` now refuse `.clone` with `not_copyable`
+(exit 2, exactly one refused and zero executed), on construction and on a
+pending flight. Run by replacing the isolated stage's resource test file with
+one negative file at a time (never the checkout), then checking the exact
+compiler refusal. The linear wrapper is constructed already bound; there is
+no public unbound strict state or legacy-to-strict conversion. The historical
+#138 C decision fixture independently passed its seven groups. The initial
+file-level red selection also picked the existing headless Metal availability
+case, which failed; it is not a strict-resource result or physical evidence.
+All subsequent commands selected only exact portable test names, never the
+headless Metal case. Native Windows integration and all physical gates
+remain unqualified.
+
+## Native close/drain prerequisite (not wired)
+
+The Win present-witness patch stages `pkg/ui/win/retirement_owner.h`, a
+portable C owner tracker and caller-bounded close-slot contract. It does not
+change `d3d12_win.c`, `shell_win.c`, the default path or any FFI. It extends
+the earlier single-signal decision fixture to multiple submitted values and
+three mock operation kinds (render, upload, readback). A tracker has one
+stable embedded address per actual UiGpu/fence incarnation, a distinct
+nonzero device generation/owner identity, a candidate reserved before
+Execute, last successful enqueue, and independently observed completion.
+The native adapter must never copy/move the tracker or reuse its identity;
+self-address checks also refuse accidental copies. Only explicit pre-Execute
+cancel permits abandoning a reservation. Post-Execute generic failures may
+attempt one fresh same-fence rescue; double failure/wrap remains Unfenced.
+A successful rescue is still pending until actual completion, and cannot
+promote presentation authority. Older/foreign values or UINT64_MAX do not
+retire uncertain work. No timer, unbounded wait, fabricated removal, CPU
+Signal, driver reset or actual GPU call is present in this header.
+
+Its bounded close table reserves one slot *before* admitting a native owner
+(including initial dummy texture upload); no reservation means no Execute.
+The reservation stores only borrowed pointer identity. Close transfers the
+single actual owning pointer to the exact slot, clearing the original
+storage, and marks the owner closing so no new work is admitted. Pending or
+Unfenced cannot be taken for destruction. On Retired or actual Removed,
+the same pointer is taken once, without creating a second COM reference;
+the slot remains unavailable until the exact destructor acknowledges
+completion. Close slots also refuse accidental copies. All operations need
+one serialized native ownership lane and a fixed, preallocated table; this
+portable helper does not allocate a global registry or prove the caller's
+owning pointer actually encapsulates every required object.
+
+Next integration must gate **all** of the following together before enabling
+this contract (line numbers are staged Windows source at 0a59f2d, D3D12 SHA
+8342224ed4afa5af6f2b87c1f78ac68435c84d9c88aafaaa0d74261a6d129663;
+shell SHA c61cea149873e76c360333f103e815a6a9ed0665737aea4e2001bf521825b941):
+
+- `d3d12_win.c:641–665`: typed bounded wait/drain, actual same-fence value or
+  genuine removal, explicit timeout/failure; never infer proof from the
+  existing void helpers or scheduler's zero pending token.
+- Render `1924–1938, 2005–2011, 2081–2140`: guard ring/allocator and atlas
+  reuse; reserve native record before Execute and every post-Execute path
+  (including failed Present) through actual enqueue/result. Preserve dirty
+  ranges if no work executed; never emit terminal resource release on
+  presentation/mailbox registration alone.
+- Upload `952–990, 1099, 2175–2215`: guard allocator, retain local stage and
+  destination after Execute until exact proof (including dummy create failure);
+  defer old image/external release and descriptor replacement, return release
+  acknowledgment only after real retirement. Readback `2237–2294`: guard old
+  buffer release/allocation, allocator reset, target state, copy and Map;
+  retain unresolved staging and refuse CPU data until completion.
+- Resize `823–824, 1159–1167`, target release `765–781`, teardown and
+  recovery `993–1022, 1125–1156, 1191–1240`: all exact typed drain or real
+  cancellation. Shell `1083–1087, 1895–1908, 1974–1984` must propagate failure
+  and transfer the complete unresolved owner (UiGpu, necessary DComp/HWND and
+  all retained locals/shared ref) into a reserved quarantine slot before any
+  destructive cleanup. No fake removal or implicit unbounded storage.
+- Present and authority `1473–1548, 1567–1575, 1611–1663, 1716–1726`:
+  display receipt and native retirement acknowledgment must be separate, and
+  an old layer/presentation loss does not cancel GPU ownership. Keep the
+  exact old retirement identity; revoke affected input authority during
+  ambiguity. Shell image-release `3503–3507` must not return fabricated success.
+- Blood `host_win/resource_bridge.blood:326–334`: real presentation currently
+  precedes logical reservation. Split prepare/arm/reserve before Execute;
+  native POD owner/fence/serial acknowledgments feed the linear Blood owner
+  only after trusted observation (not a linear Blood object across C ABI).
+  Its legacy settle/invalidation/reclaim paths must not authorize native
+  release. One Blood strict pool per corresponding native fence incarnation;
+  native-only upload/readback work still belongs to C's owner/drain contract.
+
+Run `scripts/win-retirement-owner.sh` to extract and verify the exact new
+header SHA and compile its C11 mock fixture with strict warnings. Five groups
+cover all three mock Execute kinds, double failure, same-fence rescue with
+pending early completion, foreign same-generation fence owner, bounded close
+transfer/destructor acknowledgment, pre-Execute cancel and fence wrap, close
+reservation before work and attempted tracker/slot copies. The exact pinned
+source accepts the full ten-patch Windows stage and unchanged renderer/shell
+hashes. These are mock predicates/ownership transfers, NOT actual D3D12
+callsite integration, COM destruction, real device-removal operation or
+native qualification. Do not close #122/#126/#20 from this slice.
+
+## Native D3D12 headless integration slice (source prerequisite)
+
+The next patch routes the actual D3D12 renderer through the owner tracker,
+but **only when both** `UI_WIN_TEST` and the dedicated compile-time
+`UI_WIN_RETIREMENT_HEADLESS_TEST` are defined, and only for a headless
+`UiGpu`. Neither production nor WinShell/Desktop opts in. No build script
+enables the new macro. This stage deliberately serializes each strict
+headless frame behind a complete drain, rather than changing desktop
+pipelining. It has no performance or physical-presentation claim.
+
+- `strict_observe` checks the exact same device/fence, genuine native device
+  removal, and actual GetCompletedValue. `strict_wait` makes one bounded
+  250ms event wait and re-observes the exact fence on every outcome; timeout,
+  wake, sentinel, registration failure or previous completion alone are NOT
+  retirement. `strict_signal_executed` marks one successful queue enqueue
+  and may issue one fresh same-fence rescue, never CPU Signal or fake removal.
+- All three actual ExecuteCommandLists callsites reserve and mark execution
+  before the void call: initial/dynamic texture upload, render, readback.
+  On uncertain upload the exact two local COM references move to the existing
+  UiGpu, not a second owner; neither is published, reset or released.
+  Uncertain readback is never mapped; the prior readback allocation is
+  drained before replacement. Render ring and atlas overwrite, reset, and
+  resize/texture mutation require valid proof. Pre-execution refusal does
+  not commit recorded target transitions; dirty atlas rows are restored.
+- Strict headless owners reserve one of 16 table slots under its lock
+  before their first dummy-texture Execute. The token incorporates the
+  actual device generation and a never-reused process-local owner serial.
+  A failed reservation cannot issue work. Destruction transfers the actual
+  UiGpu pointer (shared device/queue reference, resources, local retained
+  upload pair and fence event) into the already-reserved slot. Only a fresh
+  observation of Retired/Removed permits the table to take it for the
+  exact destructor and acknowledge slot release. A failed transfer or
+  double-signal failure never forces COM destruction. Reaping is opportunistic
+  on subsequent strict create/close; no independent background drain or
+  guarantee of eventual reclamation is claimed. Capacity is deliberately
+  bounded, and recovery refuses replacing a fence incarnation in this
+  diagnostic stage.
+- Strict mode refuses armed logical frames **before Execute**; no present
+  or resource-lease authority is acquired and no replacement FFI is added.
+  The native image-release function still has its legacy void ABI; the
+  desktop host cannot enable this path until honest release acknowledgment,
+  durable retire notifications and linear Blood pre-admission are wired.
+  Full WinShell / DComp / HWND owner transfer and desktop close/recovery
+  remain separate blockers. The old scheduler pending-fence API is not a
+  strict retirement witness; it cannot enter the new authority contract.
+
+Evidence: exact original pre-witness D3D12 source SHA
+`83ce25557c7a4b4a2590a6b52ecb59bbb05b8ba9486ab371d2bb17f871c5a036`
+was recovered and verified against the pin. The full replacement witness
+patch applied cleanly, and all three resulting file hashes matched the
+manifest. The five existing pure C owner tests passed again. Static source
+inspection found three actual Execute sites, one each with the exact
+Upload/Render/Readback guard and typed enqueue/result path. This is **not**
+a native runtime fault-injection, SDK compile or display/close qualification.
+No physical launch, device or driver changes, or production activation
+occurred.
+
+Remaining order: independent source review; actual Windows compile of both
+normal and headless-test variants; deterministic injected HRESULT and
+completion sequences through actual C callsites, including creation failure,
+timeout, double signal failure, exact removal, quarantine-cap exhaustion
+and cleanup. Then integrate the full shell ownership transfer, release and
+retirement acknowledgments, input gating, and Blood owner pre-admission
+before considering any production opt-in. #122, #126 and #20 stay open.
+
+## Actual-callsite fault fixture (compile/source stage only)
+
+The next narrow test seam adds a third macro,
+`UI_WIN_RETIREMENT_FAULT_TEST`, requiring both prior diagnostic macros.
+It is absent from all stock/desktop builds and even the normal strict
+headless test build. It is deliberately a denial-of-evidence seam:
+the white-box fixture arms one exact work kind, then skips **one** native
+Queue::Signal call (returns E_FAIL locally), lets the real queue perform
+its bounded same-fence rescue Signal, and withholds completion observation
+until released. No success/rescue/completion value or actual-removal
+HRESULT is injected. The bounded deterministic wait branch represents a
+timeout/refusal; it does not claim the native event itself timed out.
+Genuine native removal is checked before the hold and is not masked.
+No fake GPU error, forced removal, CPU fence Signal, driver change, or
+GPU-backed double-fault injection is used.
+
+`fixtures/win-host/retirement_native_fault_test.c` includes the actual staged
+`d3d12_win.c` as one translation unit, so no public test FFI or second
+native owner is introduced. These three scenarios are intentionally small:
+
+1. Render: actual submitted command list, omitted first Signal, actual
+   rescue; verify exact ring fence and counters, no further work or resize
+   on pending evidence. Release the hold, observe the real fence, read.
+2. Readback: same actual rescue, no bytes changed in a sentinel-filled
+   CPU destination; pending resize preserves readback allocation and
+   candidate count. Only real same-fence completion permits subsequent
+   mapping/readback.
+3. Existing-image replacement upload + close: withhold completion and
+   verify both retained new upload references, old image and no release
+   while held. Close moves the **same** owner to its pre-reserved table slot.
+   A same-device peer has a distinct fence token, and its completion does
+   not advance the held owner. Release the hold, wait for the actual old
+   owner's fence, reap; require every close slot free.
+
+The fixture does not run a real double Signal failure: without a genuine
+removal that would intentionally leave GPU work unfenced and quarantined.
+The existing portable five-group owner fixture covers no-reuse/no-release
+on two failures, old/foreign/sentinel values, removal proof predicate,
+and bounded close-table exhaustion. No claim of real native double-fault
+cleanup follows from that portable coverage.
+
+For a future **compile-only** Windows check, after exact pinned staging,
+compile the fixture as an object, not another copy of d3d12_win.c:
+
+```text
+clang.exe -std=c23 -O1 -Wall -Wextra -Wshadow -Werror -Wstrict-prototypes --target=x86_64-pc-windows-msvc -DUI_WIN_TEST -DUI_WIN_RETIREMENT_HEADLESS_TEST -DUI_WIN_RETIREMENT_FAULT_TEST -Ipkg/ui -Ipkg/ui/win -Ipkg/ui/mac -c fixtures/win-host/retirement_native_fault_test.c -o retirement_fault_test.obj
+```
+
+The source fixture uses only 17×13 headless WARP textures and explicitly
+checks WARP identity, no HWND or app/device data. Native execution is a
+separate, owner-approved, bounded operation; this change does **not** run
+it. Any unexpected rescue failure or remaining close slot is a NO-GO,
+not a reason to force cleanup, repeat or promote desktop routing.
