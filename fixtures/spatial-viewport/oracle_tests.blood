@@ -1,0 +1,117 @@
+namespace vein_spatial_viewport
+
+fn oracle_intersects(a: ui.Rect, b: ui.Rect) -> bool {
+    let ax0 = a.x.to_f64()
+    let ay0 = a.y.to_f64()
+    let ax1 = ax0 + a.w.to_f64()
+    let ay1 = ay0 + a.h.to_f64()
+    let bx0 = b.x.to_f64()
+    let by0 = b.y.to_f64()
+    let bx1 = bx0 + b.w.to_f64()
+    let by1 = by0 + b.h.to_f64()
+    ax1 > bx0 && ax0 < bx1 && ay1 > by0 && ay0 < by1
+}
+
+/// Independent test-only full-scan oracle over all 10,000 records.
+fn full_scan_visible_keys(records: Vec<vein_ui_engine.SpatialRecord>, cam: vein_ui_engine.Camera2D, vw: f32, vh: f32, overscan: f32) -> Vec<u64> {
+    let lx0 = -overscan.to_f64()
+    let ly0 = -overscan.to_f64()
+    let lx1 = vw.to_f64() + overscan.to_f64()
+    let ly1 = vh.to_f64() + overscan.to_f64()
+    let wx0 = cam.pan_x.to_f64() + lx0 / cam.zoom.to_f64()
+    let wy0 = cam.pan_y.to_f64() + ly0 / cam.zoom.to_f64()
+    let wx1 = cam.pan_x.to_f64() + lx1 / cam.zoom.to_f64()
+    let wy1 = cam.pan_y.to_f64() + ly1 / cam.zoom.to_f64()
+    let query = ui.Rect.new(wx0.to_f32(), wy0.to_f32(), (wx1 - wx0).to_f32(), (wy1 - wy0).to_f32())
+    let out: Vec<u64> = []
+    for r in records {
+        if oracle_intersects(r.bounds, query) {
+            out.push(r.key)
+        }
+    }
+    // Sort ascending for order-independent comparison
+    let n = out.len()
+    for i in 0u64..n {
+        for j in (i + 1u64)..n {
+            if out[j] < out[i] {
+                let tmp = out[i]
+                out[i] = out[j]
+                out[j] = tmp
+            }
+        }
+    }
+    out
+}
+
+test "spatial tile index matches independent 10k full-scan oracle across zoom and dpr without full scan" {
+    let records = vein_ui_engine.spatial_grid_records(100u64, 100u64, 160.0, 0u64)
+    assert records.len() == 10000u64
+    let idx = vein_ui_engine.SpatialIndex.build(records.clone(), 320.0, 64u64)?
+    defer vein_ui_engine.SpatialIndex.close(move idx)
+    assert idx.record_count() == 10000u64
+
+    let cameras = [
+        vein_ui_engine.Camera2D { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: 150.0, pan_y: 220.0, zoom: 0.5 },
+        vein_ui_engine.Camera2D { pan_x: 7200.0, pan_y: 6400.0, zoom: 0.5 },
+        vein_ui_engine.Camera2D { pan_x: 7200.0, pan_y: 6400.0, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: 7200.0, pan_y: 6400.0, zoom: 2.0 },
+        vein_ui_engine.Camera2D { pan_x: 15100.0, pan_y: 15200.0, zoom: 1.0 },
+        vein_ui_engine.Camera2D { pan_x: -500.0, pan_y: -400.0, zoom: 0.5 },
+        vein_ui_engine.Camera2D { pan_x: 20000.0, pan_y: 20000.0, zoom: 1.0 }
+    ]
+    for cam in cameras {
+        let .Some(wrect) = cam.visible_world_rect(640.0, 400.0, 32.0) else { assert false; return }
+        let res = idx.query(wrect, .Reject)?
+        let expected = full_scan_visible_keys(records.clone(), cam, 640.0, 400.0, 32.0)
+        assert res.keys.len() == expected.len()
+        for i in 0u64..expected.len() {
+            assert res.keys[i] == expected[i]
+        }
+        assert res.candidate_visits <= 512u64
+        assert res.candidate_visits < 1000u64
+        assert res.controls <= 128u64
+    }
+}
+
+test "tile crossing bounds deduplicate across boundaries and dense tiles reject or aggregate explicitly" {
+    // Crossing record straddling (320, 320) tile boundary across 4 tiles
+    let crossing: Vec<vein_ui_engine.SpatialRecord> = [
+        vein_ui_engine.SpatialRecord {
+            key: 101u64, row: 0u64, col: 0u64, label: "cross", detail: "spans 4 tiles",
+            x: 320.0, y: 320.0, bounds: ui.Rect.new(280.0, 280.0, 80.0, 80.0),
+            has_route: true, route_to_x: 360.0, route_to_y: 360.0
+        },
+        vein_ui_engine.SpatialRecord {
+            key: 102u64, row: 0u64, col: 1u64, label: "inside", detail: "single tile",
+            x: 340.0, y: 340.0, bounds: ui.Rect.new(330.0, 330.0, 20.0, 20.0)
+        }
+    ]
+    let cidx = vein_ui_engine.SpatialIndex.build(crossing, 320.0, 64u64)?
+    defer vein_ui_engine.SpatialIndex.close(move cidx)
+    let res = cidx.query(ui.Rect.new(0.0, 0.0, 640.0, 400.0), .Reject)?
+    assert res.keys.len() == 2u64 && res.keys[0] == 101u64 && res.keys[1] == 102u64
+
+    // Dense tile: 150 records inside tile (0, 0) [0..320, 0..320] with max_per_tile = 64
+    let dense: Vec<vein_ui_engine.SpatialRecord> = []
+    for i in 0u64..150u64 {
+        let fx = (i % 15u64).to_f32() * 15.0 + 20.0
+        let fy = (i / 15u64).to_f32() * 15.0 + 20.0
+        dense.push(vein_ui_engine.SpatialRecord {
+            key: i + 1u64, row: i / 15u64, col: i % 15u64, label: "d_${i}", detail: "dense",
+            x: fx, y: fy, bounds: ui.Rect.new(fx - 5.0, fy - 5.0, 10.0, 10.0)
+        })
+    }
+    let didx = vein_ui_engine.SpatialIndex.build(dense, 320.0, 64u64)?
+    defer vein_ui_engine.SpatialIndex.close(move didx)
+    let rejected = try {
+        let _ = didx.query(ui.Rect.new(0.0, 0.0, 320.0, 320.0), .Reject)?
+        false
+    } catch { vein_ui_engine.ViewportError.DenseTileRejected => true, _ => false }
+    assert rejected
+
+    let agg = didx.query(ui.Rect.new(0.0, 0.0, 320.0, 320.0), .Aggregate)?
+    assert agg.aggregates.len() == 1u64
+    assert agg.aggregates[0].count == 150u64
+    assert agg.keys.len() == 0u64
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "vein_spatial_viewport"
+    deps: [Dep { name: "ui", allow_ffi: true }, Dep { name: "vein_ui_engine" }]
+}
