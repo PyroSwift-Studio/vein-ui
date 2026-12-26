@@ -77,6 +77,8 @@ xcrun clang -std=c23 -fobjc-arc -Wall -Wextra -Wshadow -Werror -Wstrict-prototyp
 "$blood" --db "$out/db" test fixtures/desktop-gate/gate_tests.blood | tee "$out/gate_tests.txt"
 "$blood" --db "$out/db" build vein_desktop_gate.main -o "$out/desktop_gate_native" | tee "$out/native_build.txt"
 
+python3 "$repo/fixtures/desktop-gate/test_soak_runner.py" 2>&1 | tee "$out/soak_receipt_tests.txt"
+
 python3 "$repo/fixtures/desktop-gate/soak_runner.py" \
     "$out/desktop_gate_native" \
     --soak-seconds "$soak_seconds" \
@@ -85,6 +87,6 @@ python3 "$repo/fixtures/desktop-gate/soak_runner.py" \
 (cd "$repo" && shasum -a 256 \
     engine/package.blood engine/identity.blood engine/collection.blood engine/presented.blood engine/geometry.blood engine/input.blood engine/focus_modal.blood engine/text_ime.blood engine/pacing.blood engine/resources.blood \
     host_mac/package.blood host_mac/receipt.blood host_mac/input_bridge.blood host_mac/ime_clipboard.blood host_mac/resource_bridge.blood \
-    fixtures/desktop-gate/package.blood fixtures/desktop-gate/gate_tests.blood fixtures/desktop-gate/stress_100_cycles.blood fixtures/desktop-gate/soak_runner.py \
+    fixtures/desktop-gate/package.blood fixtures/desktop-gate/gate_tests.blood fixtures/desktop-gate/stress_100_cycles.blood fixtures/desktop-gate/soak_runner.py fixtures/desktop-gate/test_soak_runner.py \
     scripts/desktop-gate.sh) | tee "$out/sources.sha256"
 (cd "$repo" && shasum -a 256 -c "$out/sources.sha256")

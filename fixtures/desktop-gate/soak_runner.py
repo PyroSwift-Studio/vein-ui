@@ -138,6 +138,46 @@ def parse_kv(line: str) -> dict[str, str]:
     return out
 
 
+def verify_soak_receipt(result: dict[str, Any], requested_seconds: int) -> tuple[bool, int]:
+    """Require the native measured interval and its successful teardown receipt."""
+    lines = result["lines"]
+    ready = [parse_kv(line) for line in lines if line.startswith("SOAK_READY ")]
+    summaries = [parse_kv(line) for line in lines if line.startswith("SOAK_SUMMARY ")]
+    if len(ready) != 1 or len(summaries) != 1 or lines.count("SOAK_OK") != 1:
+        return False, 0
+    if next(i for i, line in enumerate(lines) if line.startswith("SOAK_READY ")) >= next(i for i, line in enumerate(lines) if line.startswith("SOAK_SUMMARY ")):
+        return False, 0
+    try:
+        summary = summaries[0]
+        elapsed_ns = int(summary["elapsed_ns"])
+        complete = (
+            requested_seconds > 0
+            and result["exit_code"] == 0
+            and lines[-1] == "SOAK_OK"
+            and int(ready[0]["target_seconds"]) == requested_seconds
+            and elapsed_ns >= requested_seconds * 1_000_000_000
+            and result["wall_ns"] >= elapsed_ns
+            and int(summary["frames"]) > 0
+            and int(summary["leaked_leases"]) == 0
+            and int(summary["leaked_gpu"]) == 0
+        )
+        return complete, elapsed_ns
+    except (KeyError, ValueError):
+        return False, 0
+
+
+def complete_frame_sample(summary: dict[str, str], expected_frames: int) -> bool:
+    """The burst includes one warmup timestamp and one per planned frame."""
+    try:
+        return (
+            expected_frames > 0 and int(summary["frames"]) == expected_frames
+            and int(summary["receipts"]) == expected_frames + 1
+            and int(summary["intervals"]) == expected_frames
+        )
+    except (KeyError, ValueError):
+        return False
+
+
 def run_phase_with_probe(
     exe: str,
     env_overrides: dict[str, str],
@@ -243,6 +283,9 @@ def main() -> int:
     ap.add_argument("--json-out", type=str, default=None, help="Optional JSON report path")
     args = ap.parse_args()
 
+    if args.soak_seconds <= 0:
+        ap.error("--soak-seconds must be positive")
+
     exe = str(Path(args.binary).resolve())
     if not Path(exe).exists():
         print(f"ERROR: binary not found: {exe}", file=sys.stderr)
@@ -252,7 +295,7 @@ def main() -> int:
         "platform": "macos-arm64",
         "ceilings": CEILINGS,
         "soak_seconds_requested": args.soak_seconds,
-        "soak_status": "COMPLETE_2H_SOAK" if args.soak_seconds >= 7200 else "PARTIAL_PENDING_2H_SOAK",
+        "soak_status": "NOT_RUN",
         "cross_os_status": {
             "windows_d3d12": "BLOCKED (#3/#10/#14: no physical host)",
             "linux_vulkan": "BLOCKED (#4/#11/#15: no physical host)",
@@ -373,10 +416,22 @@ def main() -> int:
         print(ln)
     if soak_res["exit_code"] != 0:
         all_passed = False
+    soak_ok, observed_soak_ns = verify_soak_receipt(soak_res, args.soak_seconds)
+    full_soak_complete = soak_ok and args.soak_seconds >= CEILINGS["full_soak_seconds"] and observed_soak_ns >= CEILINGS["full_soak_seconds"] * 1_000_000_000
+    if not soak_ok:
+        all_passed = False
+    report["soak_status"] = (
+        "FAILED_OR_INCOMPLETE_SOAK" if not soak_ok else
+        "COMPLETE_2H_SOAK" if full_soak_complete else
+        "PARTIAL_PENDING_2H_SOAK"
+    )
     soak_ticks = [parse_kv(l) for l in soak_res["lines"] if l.startswith("SOAK_TICK ")]
     soak_sum = next((parse_kv(l) for l in soak_res["lines"] if l.startswith("SOAK_SUMMARY ")), {})
     report["phases"]["soak"] = {
         "exit_code": soak_res["exit_code"],
+        "observed_elapsed_ns": observed_soak_ns,
+        "process_wall_ns": soak_res["wall_ns"],
+        "receipt_verified": soak_ok,
         "ticks": soak_ticks,
         "summary": soak_sum,
         "ru_maxrss_bytes": soak_res["ru_maxrss_bytes"],
@@ -405,13 +460,16 @@ def main() -> int:
         "cold_p95_pass": 0 < cold_p95_ms <= CEILINGS["cold_p95_ms"],
         "input_p95_pass": 0 < input_p95_ms <= CEILINGS["input_p95_ms"],
         "idle_cpu_pass": idle_cpu <= CEILINGS["idle_cpu_pct"],
-        "live_cpu_pass": live_cpu <= CEILINGS["live_cpu_pct"],
-        "sync_pingpong_60hz_target_pass": 0 < sync_p95_ms <= CEILINGS["frame_interval_p95_ms"],
-        "pipelined_60hz_target_pass": 0 < pipe_p95_ms <= CEILINGS["frame_interval_p95_ms"],
+        "live_frame_sample_complete": complete_frame_sample(live_done, args.live_seconds * 60),
+        "live_cpu_pass": live_cpu <= CEILINGS["live_cpu_pct"] and complete_frame_sample(live_done, args.live_seconds * 60),
+        "sync_pingpong_60hz_target_pass": 0 < sync_p95_ms <= CEILINGS["frame_interval_p95_ms"] and sync_burst.get("frames") == "60" and sync_burst.get("failed") == "0",
+        "pipelined_frame_sample_complete": complete_frame_sample(pipe_burst, 60),
+        "pipelined_60hz_target_pass": 0 < pipe_p95_ms <= CEILINGS["frame_interval_p95_ms"] and complete_frame_sample(pipe_burst, 60),
         "cycles_100_pass": True if args.skip_cycles else (cycles_completed == 100),
         "rss_pass": 0 < peak_rss_mib <= CEILINGS["max_rss_mib"],
         "zero_leaks_pass": (leaked_leases == 0 and leaked_gpu == 0),
-        "full_2h_soak_complete": args.soak_seconds >= 7200,
+        "soak_receipt_pass": soak_ok,
+        "full_2h_soak_complete": full_soak_complete,
     }
     report["verdict"] = verdict
 
@@ -420,12 +478,14 @@ def main() -> int:
     print(f"Input-to-Visible p95   : {input_p95_ms:.2f} ms (ceiling <= {CEILINGS['input_p95_ms']:.1f} ms) -> {'PASS' if verdict['input_p95_pass'] else 'FAIL'}")
     print(f"Idle Single-Core CPU   : {idle_cpu:.3f}% (ceiling <= {CEILINGS['idle_cpu_pct']:.1f}%) -> {'PASS' if verdict['idle_cpu_pass'] else 'FAIL'}")
     print(f"Live 60Hz CPU          : {live_cpu:.3f}% (ceiling <= {CEILINGS['live_cpu_pct']:.1f}%) -> {'PASS' if verdict['live_cpu_pass'] else 'FAIL'}")
+    print(f"Live Frame Sample       : {live_done.get('receipts', '?')} receipts including warmup for {args.live_seconds * 60} planned frames -> {'COMPLETE' if verdict['live_frame_sample_complete'] else 'INCOMPLETE'}")
+    print(f"Pipelined Frame Sample  : {pipe_burst.get('receipts', '?')} receipts including warmup for 60 planned frames -> {'COMPLETE' if verdict['pipelined_frame_sample_complete'] else 'INCOMPLETE'}")
     print(f"Sync Ping-Pong dt p95  : {sync_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['sync_pingpong_60hz_target_pass'] else 'EXCEEDS_TARGET_SYNC_PINGPONG'}")
     print(f"Pipelined 60Hz dt p95  : {pipe_p95_ms:.2f} ms (target <= {CEILINGS['frame_interval_p95_ms']:.1f} ms) -> {'PASS' if verdict['pipelined_60hz_target_pass'] else 'FAIL'}")
     if not args.skip_cycles:
         print(f"100 NSWindow Cycles    : {cycles_completed}/100 (leaked_leases={leaked_leases}, leaked_gpu={leaked_gpu}) -> {'PASS' if verdict['cycles_100_pass'] and verdict['zero_leaks_pass'] else 'FAIL'}")
     print(f"Peak Process RSS       : {peak_rss_mib:.2f} MiB (ceiling <= {CEILINGS['max_rss_mib']:.1f} MiB) -> {'PASS' if verdict['rss_pass'] else 'FAIL'}")
-    print(f"Soak Status            : {report['soak_status']} (ran {args.soak_seconds}s / 7200s)")
+    print(f"Soak Status            : {report['soak_status']} (observed {observed_soak_ns / 1e9:.3f}s, requested {args.soak_seconds}s / 7200s)")
     print("Cross-OS Status        : Windows D3D12 (#3/#10/#14) BLOCKED; Linux Vulkan (#4/#11/#15) BLOCKED")
 
     if args.json_out:
