@@ -1,0 +1,46 @@
+--- initial/presentation_fixture.c
++++ final/presentation_fixture.c
+@@ -40,11 +40,14 @@
+     uint64_t geometry_gen;
+     Frame frames[2];
+ };
+-static uint64_t mono(void) {
++static bool supported_clock(int32_t id) {return id==CLOCK_MONOTONIC||id==CLOCK_MONOTONIC_RAW;}
++static uint64_t clock_ns(int32_t id) {
+     struct timespec t;
+-    if(clock_gettime(CLOCK_MONOTONIC,&t)||t.tv_sec<0)return 0;
++    if(!supported_clock(id)||clock_gettime(id,&t)||t.tv_sec<0||t.tv_nsec<0||t.tv_nsec>=1000000000||
++       (uint64_t)t.tv_sec>(UINT64_MAX-(uint64_t)t.tv_nsec)/1000000000ull)return 0;
+     return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+ }
++static uint64_t mono(void) {return clock_ns(CLOCK_MONOTONIC);}
+ static const char *status(Status s) {
+     switch(s) {case PENDING:return "PENDING";case UNKNOWN:return "UNKNOWN";case DROPPED:return "DROPPED";case DISPLAYED:return "DISPLAYED";}
+     return "INVALID";
+@@ -127,7 +130,7 @@
+         uint64_t id=wl_proxy_get_id((struct wl_proxy*)fb);
+         FrameKey k=f->r.key;
+         if(k.geometry_gen!=f->app->geometry_gen)receipt_invalidate(&f->r);
+-        receipt_presented(&f->r,k,id,f->app->clock_id,hi,lo,nsec,mono());
++        receipt_presented(&f->r,k,id,f->app->clock_id,hi,lo,nsec,clock_ns(f->app->clock_id));
+         f->feedback=NULL;
+     }
+     wp_presentation_feedback_destroy(fb);
+@@ -179,7 +182,7 @@
+         id=wl_proxy_get_id((struct wl_proxy*)f->feedback);
+         wp_presentation_feedback_add_listener(f->feedback,&feedback_listener,f);
+     }
+-    f->r=receipt_begin(k,id,a->clock_id,CLOCK_MONOTONIC,mono());
++    f->r=receipt_begin(k,id,a->clock_id,supported_clock(a->clock_id)?a->clock_id:-2,clock_ns(a->clock_id));
+     wl_surface_commit(a->surface);
+     receipt_submitted(&f->r,wl_display_get_error(a->display)==0);
+     return f->r.submitted;
+@@ -215,7 +218,7 @@
+     wl_registry_add_listener(a.registry,&registry_listener,&a);
+     if(wl_display_roundtrip(a.display)<0||wl_display_roundtrip(a.display)<0||
+        !a.compositor||!a.wm||!a.shm||!a.format_ok)goto out;
+-    if((positive||kill)&&(!a.presentation||a.clock_id!=CLOCK_MONOTONIC)) {rc=77;goto out;}
++    if((positive||kill)&&(!a.presentation||!supported_clock(a.clock_id))) {rc=77;goto out;}
+     a.surface=wl_compositor_create_surface(a.compositor);
+     a.xdg=xdg_wm_base_get_xdg_surface(a.wm,a.surface);
+     xdg_surface_add_listener(a.xdg,&surface_listener,&a);
