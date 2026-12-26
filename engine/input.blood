@@ -1,0 +1,636 @@
+namespace vein_ui_engine
+
+/// Normalized pointer button identity (`#7`, `#12`).
+@derive(Copy, Eq, Show)
+pub enum PointerButton {
+    Left
+    Right
+    Middle
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PointerButton.from_ui(b: ui.Button) -> PointerButton {
+    match b {
+        .Left => .Left
+        .Right => .Right
+        .Middle => .Middle
+    }
+}
+
+/// Explicit input capability flags reported by the engine and active host (`#7`, `#12`).
+/// Unsupported capabilities remain explicitly `false` rather than returning false success.
+@derive(Copy, Eq, Show)
+pub struct InputCapabilities {
+    left_button: bool = true
+    right_button: bool = true
+    middle_button: bool = true
+    vertical_scroll: bool = true
+    horizontal_scroll: bool = true
+    /// Blood's built-in `Scroll` node stores a vertical offset only; horizontal wheel
+    /// events are normalized and delivered in `RoutedOutcome` (`scroll_dx`) rather than
+    /// mutating a container horizontal scroll offset.
+    horizontal_scroll_container: bool = false
+    pointer_capture: bool = true
+    cancel: bool = true
+    keyboard_normalization: bool = true
+    mac_host_supported: bool = false
+    windows_host_supported: bool = false
+    linux_host_supported: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn InputCapabilities.portable() -> InputCapabilities {
+    InputCapabilities {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn InputCapabilities.mac_native() -> InputCapabilities {
+    InputCapabilities {
+        mac_host_supported: true
+        windows_host_supported: false
+        linux_host_supported: false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn InputCapabilities.supports_button(c: InputCapabilities, b: PointerButton) -> bool {
+    match b {
+        .Left => c.left_button
+        .Right => c.right_button
+        .Middle => c.middle_button
+    }
+}
+
+/// Normalized host-independent input event routed strictly against the confirmed displayed epoch (`#7`).
+@derive(Copy, Eq)
+pub enum NormalizedInput {
+    PointerMove { x: f32, y: f32, mods: ui.Mods = ui.Mods {} }
+    PointerDown { x: f32, y: f32, button: PointerButton = .Left, mods: ui.Mods = ui.Mods {} }
+    PointerUp { x: f32, y: f32, button: PointerButton = .Left, mods: ui.Mods = ui.Mods {} }
+    Scroll {
+        x: f32
+        y: f32
+        dx: f32 = 0.0
+        dy: f32 = 0.0
+        mods: ui.Mods = ui.Mods {}
+        phase: ui.ScrollPhase = ui.ScrollPhase.None
+        momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None
+        precise: bool = false
+    }
+    Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
+    Cancel
+}
+
+/// Active pointer capture bound to a live owner identity and confirmed displayed stamp.
+@derive(Copy, Eq)
+pub struct CaptureOwner {
+    id: ui.Id
+    owner: ui.authority.Owner
+    button: PointerButton
+    stamp: ui.authority.Stamp
+}
+
+/// Typed rejection reason when `Tree.route_input` refuses delivery (`#7`, `#12`).
+@derive(Copy, Eq, Show)
+pub enum RouteRejectReason {
+    Unconfirmed
+    StaleEpoch
+    Clipped
+    Occluded
+    CaptureRevoked
+    Disabled
+    UnsupportedButton
+    UnsupportedScroll
+    NoTarget
+    InvalidCoords
+}
+
+/// Normalized delivery outcome against the confirmed displayed `PresentedSnapshot`.
+@derive(Copy, Eq)
+pub struct RoutedOutcome {
+    stamp: ui.authority.Stamp
+    target: Option<ui.Id> = .None
+    owner: Option<ui.authority.Owner> = .None
+    button: Option<PointerButton> = .None
+    local_x: f32 = 0.0
+    local_y: f32 = 0.0
+    scroll_dx: f32 = 0.0
+    scroll_dy: f32 = 0.0
+    action: Option<u64> = .None
+    capture_active: bool = false
+    capture_released: bool = false
+    capture_cancelled: bool = false
+    key_handled: bool = false
+    dismissed_overlay: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum RoutedInput {
+    Delivered { outcome: RoutedOutcome }
+    Rejected { reason: RouteRejectReason }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RoutedInput.is_delivered(r: RoutedInput) -> bool {
+    r is .Delivered { .. }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RoutedInput.is_rejected(r: RoutedInput) -> bool {
+    r is .Rejected { .. }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RoutedInput.reason(r: RoutedInput) -> Option<RouteRejectReason> {
+    match r {
+        .Rejected { reason } => .Some(reason)
+        .Delivered { .. } => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RoutedInput.outcome(r: RoutedInput) -> Option<RoutedOutcome> {
+    match r {
+        .Delivered { outcome } => .Some(outcome)
+        .Rejected { .. } => .None
+    }
+}
+
+/// Normalizes keyboard scalars and named control codes (`Tab`, `Enter`, `Escape`,
+/// `Backspace`, `Space`, ASCII case with modifiers) consistently across hosts.
+@budget(max_heap_allocs: 0)
+pub fn normalize_key(key: ui.KeyIn, mods: ui.Mods) -> (ui.KeyIn, ui.Mods) {
+    match key {
+        .Char { ch } => {
+            if ch == 9u32 { return (.Tab, mods) }
+            if ch == 13u32 || ch == 10u32 { return (.Enter, mods) }
+            if ch == 27u32 { return (.Escape, mods) }
+            if ch == 127u32 || ch == 8u32 { return (.Backspace, mods) }
+            if ch == 32u32 { return (.Space, mods) }
+            if (mods.cmd || mods.ctrl || mods.opt) && ch >= 65u32 && ch <= 90u32 {
+                return (.Char { ch: ch + 32u32 }, mods)
+            }
+            if !mods.cmd && !mods.ctrl && !mods.opt && mods.shift && ch >= 97u32 && ch <= 122u32 {
+                return (.Char { ch: ch - 32u32 }, mods)
+            }
+            (key, mods)
+        }
+        _ => (key, mods)
+    }
+}
+
+priv fn rect_contains_pt(r: ui.Rect, x: f32, y: f32) -> bool {
+    std.f32.is_finite(r.x) && std.f32.is_finite(r.y)
+        && std.f32.is_finite(r.w) && std.f32.is_finite(r.h)
+        && r.w > 0.0 && r.h > 0.0
+        && x >= r.x && x < r.x + r.w
+        && y >= r.y && y < r.y + r.h
+}
+
+priv fn snapshot_node_visible_at(n: PresentedNode, x: f32, y: f32) -> bool {
+    if !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0) { return false }
+    if !rect_contains_pt(n.rect, x, y) { return false }
+    build_presented_clip(n).contains(x, y)
+}
+
+priv fn snapshot_is_modal_occluded(snap: PresentedSnapshot, target_ix: u64) -> bool {
+    if target_ix >= snap.nodes.len() { return false }
+    let t = snap.nodes[target_ix]
+    if !std.f32.is_finite(t.alpha) || !(t.alpha > 0.0) { return true }
+    let t_area = if ui.engine.is_no_clip(t.clip) {
+        t.rect
+    } else {
+        let vis = ui.engine.clip_to(t.clip, t.rect)
+        if vis.w > 0.0 && vis.h > 0.0 { vis } else { t.clip }
+    }
+    if !(t_area.w > 0.0 && t_area.h > 0.0) { return false }
+    let has_vp = snap.viewport.w > 0.0 && snap.viewport.h > 0.0
+    let vp_rect = if has_vp {
+        ui.Rect { x: 0.0, y: 0.0, w: snap.viewport.w, h: snap.viewport.h }
+    } else if snap.nodes.len() > 0u64 && snap.nodes[0u64].rect.w > 0.0 && snap.nodes[0u64].rect.h > 0.0 {
+        snap.nodes[0u64].rect
+    } else {
+        t_area
+    }
+    let vis_target = ui.engine.clip_to(vp_rect, t_area)
+    let t_end = t.node_end.to_u64()
+    for k in 0u64..snap.nodes.len() {
+        let m = snap.nodes[k]
+        if !m.overlay || !m.blocks_input { continue }
+        if !std.f32.is_finite(m.alpha) || !(m.alpha > 0.0) { continue }
+        let m_end = m.node_end.to_u64()
+        if (target_ix >= k && target_ix < m_end) || (target_ix < k && k < t_end) { continue }
+        if t.overlay && k <= target_ix { continue }
+        let cover = if ui.engine.is_no_clip(m.clip) { m.rect } else { ui.engine.clip_to(m.clip, m.rect) }
+        if !(cover.w > 0.0 && cover.h > 0.0) { continue }
+        if vp_rect.w > 0.0 && vp_rect.h > 0.0 && ui.engine.clip_to(cover, vp_rect) == vp_rect {
+            return true
+        }
+        if vis_target.w > 0.0 && vis_target.h > 0.0 && ui.engine.clip_to(cover, vis_target) == vis_target {
+            return true
+        }
+    }
+    false
+}
+
+priv enum SnapshotHit {
+    Hit { node: PresentedNode }
+    Disabled { node: PresentedNode }
+    Clipped
+    Occluded
+    Miss
+}
+
+priv fn hit_candidate(n: PresentedNode, want_scroll: bool) -> bool {
+    if want_scroll {
+        n.kind is ui.engine.Kind.Scroll
+    } else {
+        n.kind is ui.engine.Kind.Button
+    }
+}
+
+priv fn hit_layer(snap: PresentedSnapshot, overlay_layer: bool, x: f32, y: f32, want_scroll: bool) -> (SnapshotHit, bool) {
+    let saw_clipped = false
+    let blocked = false
+    let i = snap.nodes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let n = snap.nodes[i]
+        if n.overlay != overlay_layer { continue }
+        if !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0) { continue }
+        if !rect_contains_pt(n.rect, x, y) { continue }
+        let in_clip = build_presented_clip(n).contains(x, y)
+        if hit_candidate(n, want_scroll) {
+            if in_clip {
+                if n.disabled { return (.Disabled { node: n }, blocked) }
+                return (.Hit { node: n }, blocked)
+            }
+            saw_clipped = true
+            continue
+        }
+        if overlay_layer && n.blocks_input && in_clip {
+            blocked = true
+            return (if saw_clipped { .Clipped } else { .Miss }, blocked)
+        }
+    }
+    (if saw_clipped { .Clipped } else { .Miss }, blocked)
+}
+
+priv fn hit_test_snapshot(snap: PresentedSnapshot, x: f32, y: f32, want_scroll: bool) -> SnapshotHit {
+    let (ov_hit, blocked) = hit_layer(snap, true, x, y, want_scroll)
+    match ov_hit {
+        .Hit { .. } | .Disabled { .. } => return ov_hit
+        _ => ()
+    }
+    let (base_hit, _) = hit_layer(snap, false, x, y, want_scroll)
+    if blocked {
+        return match base_hit {
+            .Hit { .. } | .Disabled { .. } => .Occluded
+            _ => if ov_hit is .Clipped { .Clipped } else { .Occluded }
+        }
+    }
+    match base_hit {
+        .Hit { .. } | .Disabled { .. } => base_hit
+        .Clipped => .Clipped
+        .Miss => if ov_hit is .Clipped { .Clipped } else { .Miss }
+        .Occluded => .Occluded
+    }
+}
+
+priv fn owner_is_live(t: Tree, cap: CaptureOwner) -> bool {
+    let .Some(r) = t.scene.authority.right(cap.owner.key) else { return false }
+    if !r.enabled || r.target.owner != cap.owner || r.target.window != t.window { return false }
+    if t.snapshots.confirmed.is_confirmed() {
+        let .Some(ix) = t.snapshots.confirmed.index.get_cloned(cap.id.bits) else { return false }
+        if ix >= t.snapshots.confirmed.nodes.len() { return false }
+        let n = t.snapshots.confirmed.nodes[ix]
+        if n.disabled || !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0) { return false }
+        if n.owner != .Some(cap.owner) { return false }
+        if snapshot_is_modal_occluded(t.snapshots.confirmed, ix) { return false }
+    }
+    true
+}
+
+fn Tree.sync_capture_liveness(mut t: Tree) {
+    if t.capture is .Some(cap) {
+        if !t.model.environment.visible || !owner_is_live(t, cap) {
+            t.revoked_capture = .Some(cap)
+            t.capture = .None
+        }
+    }
+}
+
+pub fn Tree.input_capabilities(t: Tree) -> InputCapabilities { t.input_caps }
+
+pub fn Tree.set_input_capabilities(mut t: Tree, caps: InputCapabilities) {
+    t.input_caps = caps
+}
+
+pub fn Tree.capture_owner(t: Tree) -> Option<CaptureOwner> {
+    let .Some(cap) = t.capture else { return .None }
+    if !t.model.environment.visible || !owner_is_live(t, cap) { return .None }
+    .Some(cap)
+}
+
+/// Routes a normalized input event strictly against the confirmed displayed epoch (`#7`).
+/// Never routes against prepared-but-unconfirmed or stale scenes.
+pub fn Tree.route_input(mut t: Tree, expected_stamp: ui.authority.Stamp, ev: NormalizedInput) -> RoutedInput {
+    t.sync_capture_liveness()
+    if !t.has_presented() || !t.model.environment.visible || t.env_pending || (t.pending_backing is .Some(_)) {
+        return .Rejected { reason: .Unconfirmed }
+    }
+    if t.snapshots.is_unconfirmed_stamp(expected_stamp) {
+        return .Rejected { reason: .Unconfirmed }
+    }
+    let snap = t.snapshots.confirmed
+    if expected_stamp != snap.stamp {
+        return .Rejected { reason: .StaleEpoch }
+    }
+    let caps = t.input_caps
+
+    match ev {
+        .Cancel => {
+            if !caps.cancel { return .Rejected { reason: .UnsupportedButton } }
+            let had_cap = t.capture is .Some(_)
+            t.capture = .None
+            t.revoked_capture = .None
+            t.input(.Cancel)
+            .Delivered {
+                outcome: RoutedOutcome {
+                    stamp: snap.stamp
+                    capture_cancelled: had_cap
+                }
+            }
+        }
+        .PointerDown { x, y, button, mods } => {
+            let _ = mods
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+                return .Rejected { reason: .InvalidCoords }
+            }
+            if !caps.supports_button(button) {
+                return .Rejected { reason: .UnsupportedButton }
+            }
+            t.revoked_capture = .None
+            t.last_route_px = x
+            t.last_route_py = y
+            if button == .Left && t.scene.overlay_outside_pending(x, y) {
+                t.capture = .None
+                let before_act = t.model.delivered
+                t.input(.Down { x, y })
+                let act: Option<u64> = if t.model.delivered != before_act { t.model.delivered } else { .None }
+                return .Delivered {
+                    outcome: RoutedOutcome {
+                        stamp: snap.stamp
+                        button: .Some(.Left)
+                        action: act
+                        dismissed_overlay: true
+                    }
+                }
+            }
+            match hit_test_snapshot(snap, x, y, false) {
+                .Hit { node } => {
+                    if button == .Left {
+                        t.input(.Down { x, y })
+                    }
+                    let cap_on = if caps.pointer_capture && node.owner is .Some(own) {
+                        t.capture = .Some(CaptureOwner {
+                            id: node.id
+                            owner: own
+                            button
+                            stamp: snap.stamp
+                        })
+                        true
+                    } else {
+                        false
+                    }
+                    .Delivered {
+                        outcome: RoutedOutcome {
+                            stamp: snap.stamp
+                            target: .Some(node.id)
+                            owner: node.owner
+                            button: .Some(button)
+                            local_x: x - node.rect.x
+                            local_y: y - node.rect.y
+                            capture_active: cap_on
+                        }
+                    }
+                }
+                .Disabled { .. } => .Rejected { reason: .Disabled }
+                .Clipped => .Rejected { reason: .Clipped }
+                .Occluded => .Rejected { reason: .Occluded }
+                .Miss => {
+                    t.capture = .None
+                    if button == .Left { t.input(.Down { x, y }) }
+                    .Rejected { reason: .NoTarget }
+                }
+            }
+        }
+        .PointerMove { x, y, mods } => {
+            let _ = mods
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+                return .Rejected { reason: .InvalidCoords }
+            }
+            t.last_route_px = x
+            t.last_route_py = y
+            if t.revoked_capture is .Some(_) && t.capture is .None {
+                return .Rejected { reason: .CaptureRevoked }
+            }
+            if t.capture is .Some(cap) {
+                if !owner_is_live(t, cap) {
+                    t.revoked_capture = .Some(cap)
+                    t.capture = .None
+                    return .Rejected { reason: .CaptureRevoked }
+                }
+                if cap.button == .Left { t.input(.Move { x, y }) }
+                let rect = snap.rect_of(cap.id) ?? ui.Rect.zero()
+                return .Delivered {
+                    outcome: RoutedOutcome {
+                        stamp: snap.stamp
+                        target: .Some(cap.id)
+                        owner: .Some(cap.owner)
+                        button: .Some(cap.button)
+                        local_x: x - rect.x
+                        local_y: y - rect.y
+                        capture_active: true
+                    }
+                }
+            }
+            t.input(.Move { x, y })
+            match hit_test_snapshot(snap, x, y, false) {
+                .Hit { node } => .Delivered {
+                    outcome: RoutedOutcome {
+                        stamp: snap.stamp
+                        target: .Some(node.id)
+                        owner: node.owner
+                        local_x: x - node.rect.x
+                        local_y: y - node.rect.y
+                    }
+                }
+                .Disabled { .. } => .Rejected { reason: .Disabled }
+                .Clipped => .Rejected { reason: .Clipped }
+                .Occluded => .Rejected { reason: .Occluded }
+                .Miss => .Delivered {
+                    outcome: RoutedOutcome { stamp: snap.stamp }
+                }
+            }
+        }
+        .PointerUp { x, y, button, mods } => {
+            let _ = mods
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
+                return .Rejected { reason: .InvalidCoords }
+            }
+            if !caps.supports_button(button) {
+                return .Rejected { reason: .UnsupportedButton }
+            }
+            t.last_route_px = x
+            t.last_route_py = y
+            if t.revoked_capture is .Some(rc) && rc.button == button && t.capture is .None {
+                t.revoked_capture = .None
+                if button == .Left { t.input(.Cancel) }
+                return .Rejected { reason: .CaptureRevoked }
+            }
+            if t.capture is .Some(cap) {
+                if !owner_is_live(t, cap) {
+                    t.revoked_capture = .Some(cap)
+                    t.capture = .None
+                    if button == .Left { t.input(.Cancel) }
+                    return .Rejected { reason: .CaptureRevoked }
+                }
+                if cap.button == button {
+                    t.capture = .None
+                    let act: Option<u64> = .None
+                    if button == .Left {
+                        let before_act = t.model.delivered
+                        t.input(.Up { x, y })
+                        if t.model.delivered != before_act || t.model.delivered is .Some(_) {
+                            act = t.model.delivered
+                        }
+                    }
+                    let node_opt = snap.node(cap.id)
+                    let rect = if node_opt is .Some(n) { n.rect } else { ui.Rect.zero() }
+                    let on_target = if node_opt is .Some(n) {
+                        snapshot_node_visible_at(n, x, y) && !snapshot_is_modal_occluded(snap, snap.index.get_cloned(cap.id.bits) ?? 0u64)
+                    } else {
+                        false
+                    }
+                    let delivered_act: Option<u64> = if on_target { act } else { .None }
+                    return .Delivered {
+                        outcome: RoutedOutcome {
+                            stamp: snap.stamp
+                            target: .Some(cap.id)
+                            owner: .Some(cap.owner)
+                            button: .Some(button)
+                            local_x: x - rect.x
+                            local_y: y - rect.y
+                            action: delivered_act
+                            capture_released: true
+                        }
+                    }
+                }
+                // Secondary button released while primary capture stays active.
+                return .Delivered {
+                    outcome: RoutedOutcome {
+                        stamp: snap.stamp
+                        target: .Some(cap.id)
+                        owner: .Some(cap.owner)
+                        button: .Some(button)
+                        capture_active: true
+                    }
+                }
+            }
+            if button == .Left { t.input(.Up { x, y }) }
+            match hit_test_snapshot(snap, x, y, false) {
+                .Hit { node } => .Delivered {
+                    outcome: RoutedOutcome {
+                        stamp: snap.stamp
+                        target: .Some(node.id)
+                        owner: node.owner
+                        button: .Some(button)
+                        local_x: x - node.rect.x
+                        local_y: y - node.rect.y
+                    }
+                }
+                .Disabled { .. } => .Rejected { reason: .Disabled }
+                .Clipped => .Rejected { reason: .Clipped }
+                .Occluded => .Rejected { reason: .Occluded }
+                .Miss => .Rejected { reason: .NoTarget }
+            }
+        }
+        .Scroll { x, y, dx, dy, mods, phase, momentum_phase, precise } => {
+            let _ = mods
+            if !std.f32.is_finite(x) || !std.f32.is_finite(y)
+                || !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+                return .Rejected { reason: .InvalidCoords }
+            }
+            if dx != 0.0 && !caps.horizontal_scroll {
+                return .Rejected { reason: .UnsupportedScroll }
+            }
+            if dy != 0.0 && !caps.vertical_scroll {
+                return .Rejected { reason: .UnsupportedScroll }
+            }
+            t.last_route_px = x
+            t.last_route_py = y
+            match hit_test_snapshot(snap, x, y, true) {
+                .Hit { node } => {
+                    if dy != 0.0 {
+                        t.input(.Wheel { x, y, dy, dx, phase, momentum_phase, precise })
+                    }
+                    .Delivered {
+                        outcome: RoutedOutcome {
+                            stamp: snap.stamp
+                            target: .Some(node.id)
+                            owner: node.owner
+                            local_x: x - node.rect.x
+                            local_y: y - node.rect.y
+                            scroll_dx: dx
+                            scroll_dy: dy
+                        }
+                    }
+                }
+                .Disabled { .. } => .Rejected { reason: .Disabled }
+                .Clipped => .Rejected { reason: .Clipped }
+                .Occluded => .Rejected { reason: .Occluded }
+                .Miss => {
+                    // Check whether a non-scroll control is occluded or if horizontal scroll
+                    // targets the displayed root when no Scroll container is under (x, y).
+                    if hit_test_snapshot(snap, x, y, false) is .Occluded {
+                        return .Rejected { reason: .Occluded }
+                    }
+                    .Rejected { reason: .NoTarget }
+                }
+            }
+        }
+        .Key { key, mods } => {
+            if !caps.keyboard_normalization {
+                return .Rejected { reason: .UnsupportedButton }
+            }
+            let (norm_key, norm_mods) = normalize_key(key, mods)
+            let before_rev = t.model.rev
+            let before_focus = t.focused()
+            let before_del = t.model.delivered
+            t.input(.Key { key: norm_key, mods: norm_mods })
+            let handled = t.scene.key_handled
+                || t.focused() != before_focus
+                || t.model.rev != before_rev
+                || t.model.delivered != before_del
+            let foc = t.focused()
+            let target_opt: Option<ui.Id> = if foc.is_none() { .None } else { .Some(foc) }
+            let owner_opt: Option<ui.authority.Owner> = if foc.is_none() {
+                .None
+            } else if snap.node(foc) is .Some(n) {
+                n.owner
+            } else {
+                .None
+            }
+            .Delivered {
+                outcome: RoutedOutcome {
+                    stamp: snap.stamp
+                    target: target_opt
+                    owner: owner_opt
+                    action: t.model.delivered
+                    key_handled: handled
+                }
+            }
+        }
+    }
+}

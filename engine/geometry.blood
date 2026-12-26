@@ -1,0 +1,234 @@
+namespace vein_ui_engine
+
+/// Typed failure reasons for read-only presented geometry queries (`#6`).
+@derive(Copy, Eq, Show)
+pub enum GeometryError {
+    NotPresented
+    NotMounted
+    Stale
+    Hidden
+}
+
+/// Rounding rule mapping logical edges to integer device pixels.
+@derive(Copy, Eq, Show)
+pub enum DpiRounding {
+    /// Each logical edge `(x, y, x + w, y + h)` is multiplied by the confirmed
+    /// surface scale (or `BackingGeometry` pixel/logical ratio) in `f64` and rounded
+    /// to the nearest integer device pixel (half away from zero).
+    EdgeRoundedF64
+}
+
+/// Accumulated ancestor/rounded clip geometry from the confirmed `PresentedSnapshot`.
+@derive(Copy, Eq)
+pub struct PresentedClip {
+    rect: ui.Rect
+    radii: [f32; 4]
+    has_clip: bool
+    clipped_out: bool
+}
+
+/// Read-only geometry snapshot for any presented node (`Row`, `Column`, `Stack`,
+/// `Scroll`, `Grid`, `Text`, `Rect`, `Button`, `Field`, `Raster`, `Portal`, etc.)
+/// sourced exclusively from the `.Displayed`-confirmed `PresentedSnapshot`.
+@derive(Copy, Eq)
+pub struct PresentedGeometry {
+    id: ui.Id
+    stamp: ui.authority.Stamp
+    laid: ui.Rect
+    rect: ui.Rect
+    pixel_rect: PixelRect
+    clip: PresentedClip
+    visible_rect: ui.Rect
+    scroll_offset: f32
+    ancestor_scroll_y: f32
+    translate_dx: f32
+    translate_dy: f32
+    backing_scale: f32
+    scale_x: f64
+    scale_y: f64
+    rounding: DpiRounding
+    alpha: f32
+    overlay: bool
+}
+
+priv fn clip_corner_radius(v: f32) -> f32 {
+    if std.f32.is_finite(v) && v > 0.01 && v < 1.0e9 { v } else { 0.0 }
+}
+
+/// Exact half-open containment against `clip.rect` and per-corner `clip.radii`,
+/// matching Blood's `ui.authority.rect_holds` and GPU `clip_coverage`.
+@budget(max_heap_allocs: 0)
+pub fn PresentedClip.contains(c: PresentedClip, x: f32, y: f32) -> bool {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return false }
+    if !c.has_clip { return true }
+    if c.clipped_out || !std.f32.is_finite(c.rect.x) || !std.f32.is_finite(c.rect.y)
+        || !std.f32.is_finite(c.rect.w) || !std.f32.is_finite(c.rect.h)
+        || !(c.rect.w > 0.0 && c.rect.h > 0.0) {
+        return false
+    }
+    let x0 = c.rect.x
+    let y0 = c.rect.y
+    let x1 = x0 + c.rect.w
+    let y1 = y0 + c.rect.h
+    if !(x >= x0 && x < x1 && y >= y0 && y < y1) { return false }
+    let tl = clip_corner_radius(c.radii[0u64])
+    let tr = clip_corner_radius(c.radii[1u64])
+    let br = clip_corner_radius(c.radii[2u64])
+    let bl = clip_corner_radius(c.radii[3u64])
+    if tl > 0.0 && x < x0 + tl && y < y0 + tl {
+        let dx = x - (x0 + tl)
+        let dy = y - (y0 + tl)
+        if dx * dx + dy * dy > tl * tl { return false }
+    }
+    if tr > 0.0 && x > x1 - tr && y < y0 + tr {
+        let dx = x - (x1 - tr)
+        let dy = y - (y0 + tr)
+        if dx * dx + dy * dy > tr * tr { return false }
+    }
+    if br > 0.0 && x > x1 - br && y > y1 - br {
+        let dx = x - (x1 - br)
+        let dy = y - (y1 - br)
+        if dx * dx + dy * dy > br * br { return false }
+    }
+    if bl > 0.0 && x < x0 + bl && y > y1 - bl {
+        let dx = x - (x0 + bl)
+        let dy = y - (y1 - bl)
+        if dx * dx + dy * dy > bl * bl { return false }
+    }
+    true
+}
+
+priv fn build_presented_clip(n: PresentedNode) -> PresentedClip {
+    if ui.engine.is_no_clip(n.clip) {
+        return PresentedClip {
+            rect: ui.Rect.zero()
+            radii: [0.0, 0.0, 0.0, 0.0]
+            has_clip: false
+            clipped_out: false
+        }
+    }
+    let vis = ui.engine.clip_to(n.clip, n.rect)
+    let clipped_out = !std.f32.is_finite(vis.w) || !std.f32.is_finite(vis.h) || !(vis.w > 0.0 && vis.h > 0.0)
+    PresentedClip {
+        rect: n.clip
+        radii: n.clip_radii
+        has_clip: true
+        clipped_out
+    }
+}
+
+priv fn model_has_node(nodes: Vec<Node>, parent: ui.Id, target: ui.Id) -> bool {
+    for n in nodes {
+        let id = parent_for(n, parent).child(n.key)
+        if id == target { return true }
+        let cp = child_parent(n, id)
+        if cp == target { return true }
+        if model_has_node(n.children, cp, target) { return true }
+        if model_has_node(n.wide_children, cp, target) { return true }
+    }
+    false
+}
+
+priv fn lookup_confirmed_node(t: Tree, id: ui.Id) -> Result<PresentedNode, GeometryError> {
+    if !t.has_presented() { return .Err(.NotPresented) }
+    if !t.model.environment.visible || !t.snapshots.confirmed.visible { return .Err(.Hidden) }
+    if id.is_none() { return .Err(.NotMounted) }
+    let .Some(n) = t.snapshots.confirmed.node(id) else {
+        if t.snapshots.has_pending_node(id)
+            || model_has_node(t.model.nodes, ui.key(ROOT_KEY).child(CONTENT_KEY), id) {
+            return .Err(.NotPresented)
+        }
+        if t.snapshots.was_retired(id) { return .Err(.Stale) }
+        return .Err(.NotMounted)
+    }
+    if !std.f32.is_finite(n.alpha) || !(n.alpha > 0.0)
+        || !std.f32.is_finite(n.rect.x) || !std.f32.is_finite(n.rect.y)
+        || !std.f32.is_finite(n.rect.w) || !std.f32.is_finite(n.rect.h)
+        || !(n.rect.w > 0.0 && n.rect.h > 0.0) {
+        return .Err(.Hidden)
+    }
+    .Ok(n)
+}
+
+priv fn snapshot_pixel_rect(snap: PresentedSnapshot, r: ui.Rect) -> Option<PixelRect> {
+    if snap.backing is .Some(b) {
+        b.snap(r)
+    } else {
+        snap_rect(r, snap.backing_scale)
+    }
+}
+
+priv fn snapshot_scales(snap: PresentedSnapshot) -> (f64, f64) {
+    if snap.backing is .Some(b) {
+        (b.pixel_width.to_f64() / b.logical_width.to_f64(), b.pixel_height.to_f64() / b.logical_height.to_f64())
+    } else {
+        (snap.backing_scale.to_f64(), snap.backing_scale.to_f64())
+    }
+}
+
+/// Queries the read-only geometry of `id` strictly from the `.Displayed`-confirmed
+/// `PresentedSnapshot` (never `slab.shown` or `RouteTable.rows`).
+pub fn Tree.presented_geometry(t: Tree, id: ui.Id) -> Result<PresentedGeometry, GeometryError> {
+    let n = match lookup_confirmed_node(t, id) {
+        .Ok(node) => node
+        .Err(e) => return .Err(e)
+    }
+    let snap = t.snapshots.confirmed
+    let .Some(pixel_rect) = snapshot_pixel_rect(snap, n.rect) else {
+        return .Err(.Hidden)
+    }
+    let clip = build_presented_clip(n)
+    let visible_rect = if !clip.has_clip {
+        n.rect
+    } else if clip.clipped_out {
+        ui.Rect.zero()
+    } else {
+        ui.engine.clip_to(clip.rect, n.rect)
+    }
+    let (scale_x, scale_y) = snapshot_scales(snap)
+    .Ok(PresentedGeometry {
+        id: n.id
+        stamp: snap.stamp
+        laid: n.laid
+        rect: n.rect
+        pixel_rect
+        clip
+        visible_rect
+        scroll_offset: n.own_scroll_y
+        ancestor_scroll_y: n.ancestor_scroll_y
+        translate_dx: n.rect.x - n.laid.x
+        translate_dy: n.rect.y - n.laid.y
+        backing_scale: snap.backing_scale
+        scale_x
+        scale_y
+        rounding: DpiRounding.EdgeRoundedF64
+        alpha: n.alpha
+        overlay: n.overlay
+    })
+}
+
+/// Stamp-checked presented geometry query: returns `.Err(.Stale)` if `stamp` does not
+/// match the currently confirmed `PresentedSnapshot.stamp`.
+pub fn Tree.presented_geometry_at(t: Tree, stamp: ui.authority.Stamp, id: ui.Id) -> Result<PresentedGeometry, GeometryError> {
+    if !t.has_presented() { return .Err(.NotPresented) }
+    if stamp != t.snapshots.confirmed.stamp { return .Err(.Stale) }
+    t.presented_geometry(id)
+}
+
+/// Queries the integer device `PixelRect` of `id` strictly from the confirmed `PresentedSnapshot`.
+pub fn Tree.presented_pixel_rect(t: Tree, id: ui.Id) -> Result<PixelRect, GeometryError> {
+    match t.presented_geometry(id) {
+        .Ok(g) => .Ok(g.pixel_rect)
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Queries the accumulated ancestor/rounded `PresentedClip` of `id` strictly from the
+/// confirmed `PresentedSnapshot`.
+pub fn Tree.presented_clip(t: Tree, id: ui.Id) -> Result<PresentedClip, GeometryError> {
+    let n = match lookup_confirmed_node(t, id) {
+        .Ok(node) => node
+        .Err(e) => return .Err(e)
+    }
+    .Ok(build_presented_clip(n))
+}

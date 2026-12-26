@@ -54,6 +54,10 @@ pub linear struct MacSession {
     priv last_outcome: ReceiptOutcome = .None
     priv closed: bool = false
     priv stats: MacReceiptStats = MacReceiptStats {}
+    priv logical_w: f32 = 0.0
+    priv logical_h: f32 = 0.0
+    priv pointer_x: f32 = -1.0
+    priv pointer_y: f32 = -1.0
 }
 
 priv fn query_identity(handle: u64) -> Option<ui.MacReceiptIdentity> needs { ui.MacReceiptHost } {
@@ -80,6 +84,7 @@ pub fn MacSession.open(
         return .None
     }
     let tree = vein_ui_engine.Tree.open(cap, w, h)
+    tree.set_input_capabilities(vein_ui_engine.InputCapabilities.mac_native())
     let window_id = tree.window_id()
     .Some(MacSession {
         window: move window
@@ -88,6 +93,8 @@ pub fn MacSession.open(
         window_id
         device_gen: ident.device_gen
         layer_gen: ident.layer_gen
+        logical_w: w
+        logical_h: h
     })
 }
 
@@ -152,8 +159,10 @@ pub fn MacSession.input(mut s: MacSession, ev: ui.Input) {
 pub fn MacSession.set_logical_size(mut s: MacSession, w_pt: u32, h_pt: u32) needs { ui.WindowHost, ui.MacReceiptHost } {
     if s.closed || !s.window.is_open() { return }
     s.window.set_logical_size(w_pt, h_pt)
+    s.logical_w = w_pt.to_f32()
+    s.logical_h = h_pt.to_f32()
     s.sync_identity()
-    s.tree.input(.Resize { width: w_pt.to_f32(), height: h_pt.to_f32() })
+    s.tree.input(.Resize { width: s.logical_w, height: s.logical_h })
 }
 
 pub fn MacSession.adopt(
@@ -163,13 +172,15 @@ pub fn MacSession.adopt(
 ) -> MacSession needs { ui.WindowHost, ui.MacReceiptHost } {
     let MacSession {
         window, tree, host_handle, window_id, device_gen, layer_gen,
-        pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats
+        pending, last_finalized_serial, last_confirmed, last_outcome, closed, stats,
+        logical_w, logical_h, pointer_x, pointer_y
     } = move s
     if closed || host_handle == 0u64 {
         return MacSession {
             window: move window, tree: move tree, host_handle, window_id,
             device_gen, layer_gen, pending, last_finalized_serial,
-            last_confirmed, last_outcome, closed, stats
+            last_confirmed, last_outcome, closed, stats,
+            logical_w, logical_h, pointer_x, pointer_y
         }
     }
     let detached = window.detach()
@@ -187,6 +198,10 @@ pub fn MacSession.adopt(
         last_outcome
         closed: false
         stats
+        logical_w
+        logical_h
+        pointer_x
+        pointer_y
     }
     if !out.window.is_open() {
         out.closed = true
@@ -200,6 +215,11 @@ pub fn MacSession.adopt(
     move out
 }
 
+pub fn MacSession.post_event(s: MacSession, kind: u32, mods: u32, a: i32, b: i32) -> bool needs { ui.WindowHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.window.post_event(kind, mods, a, b)
+}
+
 pub fn MacSession.poll_events(mut s: MacSession, wait_ms: u64, mut ev: [ui.engine.HostEvent]) -> u64 needs { ui.WindowHost } {
     if s.closed || !s.window.is_open() { return 0u64 }
     s.window.poll(wait_ms, mut ev)
@@ -208,7 +228,14 @@ pub fn MacSession.poll_events(mut s: MacSession, wait_ms: u64, mut ev: [ui.engin
 pub fn MacSession.route_host_event(mut s: MacSession, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.MacReceiptHost } {
     if ev.kind == ui.engine.EV_QUIT { return false }
     if s.closed || !s.window.is_open() { return false }
-    if s.window.event_input(ev, 0.0, 0.0) is .Some(inp) {
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        s.pointer_x = ev.a.to_f32() / 16.0
+        s.pointer_y = ev.b.to_f32() / 16.0
+    } else if ev.kind == ui.engine.EV_RESIZE {
+        s.logical_w = ev.a.to_f32() / 16.0
+        s.logical_h = ev.b.to_f32() / 16.0
+    }
+    if s.window.event_input(ev, s.pointer_x, s.pointer_y) is .Some(inp) {
         if inp is .Resize { .. } { s.sync_identity() }
         s.tree.input(inp)
     }
@@ -230,7 +257,7 @@ priv fn MacSession.retire_pending_as_dropped(mut s: MacSession) {
     }
 }
 
-priv fn MacSession.sync_identity(mut s: MacSession) needs { ui.MacReceiptHost } {
+fn MacSession.sync_identity(mut s: MacSession) needs { ui.MacReceiptHost } {
     let .Some(ident) = query_identity(s.host_handle) else {
         s.device_gen = 0u64
         s.layer_gen = 0u64

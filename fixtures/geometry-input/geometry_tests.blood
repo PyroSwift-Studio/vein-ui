@@ -1,0 +1,224 @@
+namespace vein_geometry_input
+
+fn confirm(mut t: vein_ui_engine.Tree, fence: u64) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else { assert false; return ui.authority.Stamp { window: 0u64, rev: 0u64 } }
+    let rec = ui.authority.Submission { stamp, device_gen: 1u64, fence }
+    assert t.submit_present(rec)
+    let fr = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen: 1u64
+        layer_gen: 1u64
+        stamp
+        submit_serial: fence
+        status: .Confirmed { presented_ns: fence * 16_666_667u64 }
+    }
+    assert t.confirm_with_receipt(fr)
+    stamp
+}
+
+fn scene_nodes(swapped: bool, include_extra: bool) -> Vec<vein_ui_engine.Node> {
+    let r1 = vein_ui_engine.Node {
+        key: "row_a"
+        kind: .Button { label: "Alpha", action: 11u64, enabled: true }
+        layout: ui.Box.fixed(120.0, 32.0)
+    }
+    let r2 = vein_ui_engine.Node {
+        key: "row_b"
+        kind: .Button { label: "Beta", action: 22u64, enabled: true }
+        layout: ui.Box.fixed(120.0, 32.0)
+    }
+    let r3 = vein_ui_engine.Node {
+        key: "row_c"
+        kind: .Rect
+        layout: ui.Box.fixed(120.0, 60.0)
+        paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.from_rgb(0x224488u32, 1.0)) }
+    }
+    let scroll_children: Vec<vein_ui_engine.Node> = if swapped {
+        [move r2, move r1, move r3]
+    } else {
+        [move r1, move r2, move r3]
+    }
+    let col_children: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "banner"
+            kind: .Text { label: "Geometry Specimen" }
+            layout: ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }
+        },
+        vein_ui_engine.Node {
+            key: "card"
+            kind: .Stack
+            layout: ui.Box.fixed(160.0, 48.0)
+            paint: vein_ui_engine.NodePaint { radius: 16.0, clip_children: true }
+            children: [
+                vein_ui_engine.Node {
+                    key: "swatch"
+                    kind: .Rect
+                    layout: ui.Box.fixed(160.0, 48.0)
+                    paint: vein_ui_engine.NodePaint { bg: .Some(ui.Color.from_rgb(0x0088ffu32, 1.0)) }
+                }
+            ]
+        },
+        vein_ui_engine.Node {
+            key: "scroller"
+            kind: .Scroll
+            layout: ui.Box { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 64.0 }, gap: 4.0 }
+            children: move scroll_children
+        },
+    ]
+    if include_extra {
+        col_children.push(vein_ui_engine.Node {
+            key: "extra"
+            kind: .Rect
+            layout: ui.Box.fixed(40.0, 20.0)
+        })
+    }
+    [
+        vein_ui_engine.Node {
+            key: "root"
+            kind: .Column
+            layout: ui.Box.fill()
+            children: move col_children
+        }
+    ]
+}
+
+test "presented_geometry enforces NotPresented before Displayed even for non-control nodes while rect_of keeps logical projection" {
+    let t = vein_ui_engine.Tree.open(64u64, 320.0, 240.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let root = vein_ui_engine.group_id("root")
+    let banner = root.child("banner")
+    let swatch = root.child("card").child("swatch")
+    let scroller = root.child("scroller")
+    let row_a = scroller.child("row_a")
+    let row_c = scroller.child("row_c")
+
+    assert t.presented_geometry(banner) == .Err(.NotPresented)
+    assert t.presented_pixel_rect(swatch) == .Err(.NotPresented)
+    assert t.presented_clip(row_a) == .Err(.NotPresented)
+
+    t.commit_nodes(0u64, scene_nodes(false, true), mut shell, ui.OutlineText {})?
+    // Prepared logical projection exists for backward compatibility, but presented queries stay NotPresented.
+    assert t.rect_of(banner) is .Some(_)
+    assert t.control(banner) is .None
+    assert t.control(swatch) is .None
+    assert t.presented_geometry(banner) == .Err(.NotPresented)
+    assert t.presented_geometry(swatch) == .Err(.NotPresented)
+    assert t.presented_geometry(row_a) == .Err(.NotPresented)
+
+    let .Some(s1) = t.prepared_stamp() else { assert false; return }
+    assert t.submit_present(ui.authority.Submission { stamp: s1, device_gen: 1u64, fence: 1u64 })
+    assert t.presented_geometry(row_a) == .Err(.NotPresented)
+
+    // Promote via real receipt confirmation.
+    let fr1 = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64, device_gen: 1u64, layer_gen: 1u64,
+        stamp: s1, submit_serial: 1u64, status: .Confirmed { presented_ns: 1000u64 }
+    }
+    assert t.confirm_with_receipt(fr1)
+
+    let .Ok(g_banner) = t.presented_geometry(banner) else { assert false; return }
+    let .Ok(g_swatch) = t.presented_geometry(swatch) else { assert false; return }
+    let .Ok(g_a) = t.presented_geometry(row_a) else { assert false; return }
+    let .Ok(g_c) = t.presented_geometry(row_c) else { assert false; return }
+
+    assert g_banner.stamp == s1 && g_banner.rect.w == 320.0 && g_banner.rect.h == 24.0
+    assert g_swatch.stamp == s1 && g_swatch.rect.w == 160.0 && g_swatch.rect.h == 48.0
+    assert g_swatch.clip.has_clip && !g_swatch.clip.clipped_out
+    assert g_swatch.clip.radii[0u64] == 16.0
+    // Corner outside 16pt rounded clip arc fails PresentedClip.contains, interior passes.
+    assert !g_swatch.clip.contains(g_swatch.rect.x + 1.0, g_swatch.rect.y + 1.0)
+    assert g_swatch.clip.contains(g_swatch.rect.x + 20.0, g_swatch.rect.y + 20.0)
+    assert g_a.rect.y < g_c.rect.y
+    // row_c lies completely below the 64pt Scroll viewport, so its clip marks it clipped_out.
+    assert g_c.clip.has_clip && g_c.clip.clipped_out
+    assert g_c.visible_rect == ui.Rect.zero()
+    // Nonexistent node is NotMounted; stale stamp check fails with Stale.
+    assert t.presented_geometry(root.child("never")) == .Err(.NotMounted)
+    assert t.presented_geometry_at(ui.authority.Stamp { window: s1.window, rev: s1.rev + 99u64 }, banner) == .Err(.Stale)
+}
+
+test "nested resize, scaled scroll, DPI BackingGeometry, reorder, and removal return exact snapshot geometry and Stale errors" {
+    let t = vein_ui_engine.Tree.open(64u64, 101.0, 200.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let env1 = vein_ui_engine.Environment {
+        backing_scale: 1.25
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 101.0, logical_height: 200.0, pixel_width: 126u32, pixel_height: 250u32
+        })
+    }
+    assert t.set_environment(env1)
+    t.commit_nodes(0u64, scene_nodes(false, true), mut shell, ui.OutlineText {})?
+    let s1 = confirm(mut t, 1u64)
+
+    let root = vein_ui_engine.group_id("root")
+    let banner = root.child("banner")
+    let scroller = root.child("scroller")
+    let row_a = scroller.child("row_a")
+    let row_b = scroller.child("row_b")
+    let extra = root.child("extra")
+
+    let .Ok(gb1) = t.presented_geometry(banner) else { assert false; return }
+    assert gb1.rect.w == 101.0
+    assert gb1.pixel_rect.left == 0i64 && gb1.pixel_rect.right == 126i64
+    assert gb1.backing_scale == 1.25
+    assert gb1.rounding == .EdgeRoundedF64
+
+    let .Ok(ga1) = t.presented_geometry(row_a) else { assert false; return }
+    let .Ok(gb_btn1) = t.presented_geometry(row_b) else { assert false; return }
+    assert ga1.rect.y < gb_btn1.rect.y
+
+    // Resize backing to 202.0 x 240.0 @ 2.0x -> pending until confirmed Displayed!
+    t.input(.Resize { width: 202.0, height: 240.0 })
+    let .Some(req) = t.backing_request() else { assert false; return }
+    assert t.observe_backing(req, vein_ui_engine.BackingGeometry {
+        logical_width: 202.0, logical_height: 240.0, pixel_width: 404u32, pixel_height: 480u32
+    }, 2.0)
+    // Before step+Displayed: confirmed snapshot remains s1 at 101pt / 126px!
+    let .Ok(gb_pre) = t.presented_geometry(banner) else { assert false; return }
+    assert gb_pre.stamp == s1 && gb_pre.pixel_rect.right == 126i64
+
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let s2 = confirm(mut t, 2u64)
+    let .Ok(gb2) = t.presented_geometry(banner) else { assert false; return }
+    assert gb2.stamp == s2 && gb2.rect.w == 202.0
+    assert gb2.pixel_rect.right == 404i64 && gb2.backing_scale == 2.0
+    assert t.presented_geometry_at(s1, banner) == .Err(.Stale)
+
+    // Scroll vertically and confirm -> presented_geometry reflects scroll_offset and shifted child rects.
+    let .Ok(gsc1) = t.presented_geometry(scroller) else { assert false; return }
+    assert gsc1.scroll_offset == 0.0
+    t.input(.Wheel { x: gsc1.rect.x + 20.0, y: gsc1.rect.y + 20.0, dy: 30.0 })
+    // Unconfirmed scroll does not alter presented snapshot.
+    assert t.presented_geometry(row_a) == t.presented_geometry(row_a)
+    let .Ok(ga_before_sc) = t.presented_geometry(row_a) else { assert false; return }
+    assert ga_before_sc.ancestor_scroll_y == 0.0
+
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let s3 = confirm(mut t, 3u64)
+    let .Ok(gsc3) = t.presented_geometry(scroller) else { assert false; return }
+    let .Ok(ga3) = t.presented_geometry(row_a) else { assert false; return }
+    assert gsc3.stamp == s3 && gsc3.scroll_offset == 30.0
+    assert ga3.ancestor_scroll_y == 30.0
+    assert ga3.rect.y == ga_before_sc.rect.y - 30.0
+    assert ga3.laid.y == ga_before_sc.laid.y
+    assert ga3.translate_dy == -30.0
+    let .Ok(pa3) = t.presented_pixel_rect(row_a) else { assert false; return }
+    assert pa3 == ga3.pixel_rect
+
+    // Reorder (swap row_a and row_b) and remove `extra`.
+    t.commit_nodes(t.revision(), scene_nodes(true, false), mut shell, ui.OutlineText {})?
+    // While s4 is unconfirmed, extra is still in s3 snapshot and row_a < row_b.
+    assert t.presented_geometry(extra) is .Ok(_)
+    let _ = confirm(mut t, 4u64)
+    let .Ok(ga4) = t.presented_geometry(row_a) else { assert false; return }
+    let .Ok(gb4) = t.presented_geometry(row_b) else { assert false; return }
+    assert gb4.rect.y < ga4.rect.y
+    assert t.presented_geometry(extra) == .Err(.Stale)
+
+    // Hidden environment returns Hidden.
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, ..t.environment() })
+    assert t.presented_geometry(banner) == .Err(.Hidden)
+}
