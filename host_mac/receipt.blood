@@ -10,7 +10,7 @@ pub struct PendingReceipt {
     submit_serial: u64
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq)
 pub enum ReceiptOutcome {
     None
     Promoted { receipt: vein_ui_engine.FrameReceipt }
