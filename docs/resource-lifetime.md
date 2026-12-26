@@ -63,3 +63,6 @@ bash scripts/pacing-motion.sh <Blood-v0.0.22-directory>
 bash scripts/identity.sh <Blood-v0.0.22-directory>
 WEB_PREVIEW_BUILD_ONLY=1 bash scripts/web-preview.sh <Blood-v0.0.22-directory> --vein-tree
 ```
+
+An optional [resource gauge ledger](resource-gauges.md) observes these logical
+leases without modifying lifetime or presentation authority.

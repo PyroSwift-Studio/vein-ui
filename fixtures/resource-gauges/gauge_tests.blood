@@ -1,0 +1,141 @@
+namespace vein_resource_gauges
+
+test "named ownership observes active and retired bytes without accepting a foreign pool" {
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let foreign = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 10u64, 100u64)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { assert false; return }
+    let .Ok(lease) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; return }
+    let .Ok(live) = ledger.observe(pool, surface, .Live) else { assert false; return }
+    assert live.active.image == 1024u64
+    assert live.retired_pending.image == 0u64
+    assert live.in_flight_count == 0u64
+    assert ledger.observe(foreign, surface, .Live) is .Err(.StaleHandle)
+    assert pool.retire(lease) is .Ok(_)
+    assert pool.retire(lease) is .Err(.StaleHandle)
+    let .Ok(retired) = ledger.observe(pool, surface, .Idle) else { assert false; return }
+    assert retired.active.image == 0u64
+    assert retired.retired_pending.image == 1024u64
+    assert pool.reclaim_one() == .Some(lease)
+    let .Ok(idle) = ledger.observe(pool, surface, .Idle) else { assert false; return }
+    assert idle.retired_pending.image == 0u64
+}
+
+test "named gauges preserve retirement across a pending flight and exact phase changes" {
+    let pool = vein_ui_engine.ResourcePool.new(4u64, 2u64, 4u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { assert false; return }
+    let .Ok(image) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; return }
+    let .Ok(ext) = pool.acquire(2u32, .ExternalTexture, 8u32, 8u32) else { assert false; return }
+    let .Ok(canvas) = pool.acquire(3u32, .CanvasSurface, 2u32, 4u32) else { assert false; return }
+    let stamp = ui.authority.Stamp { window: 1u64, rev: 1u64 }
+    assert pool.submit_frame(stamp, 9u64, [image, ext]) is .Ok(_)
+    assert ledger.observe(pool, surface, .Hidden) is .Err(.InvalidPhase)
+    let before = std.perf.heap_allocs()
+    let .Ok(live) = ledger.observe(pool, surface, .Live) else { assert false; return }
+    assert std.perf.heap_allocs() == before
+    assert live.sequence == 1u64 && live.active.external_texture == 256u64
+    assert live.active.canvas_surface == 32u64 && live.active.image == 1024u64
+    assert live.in_flight_count == 1u64
+    assert pool.retire(image) is .Ok(_)
+    assert pool.reclaim_one() is .None
+    let .Ok(idle) = ledger.observe(pool, surface, .Idle) else { assert false; return }
+    assert idle.active.image == 0u64 && idle.retired_pending.image == 1024u64
+    assert idle.in_flight_count == 1u64
+    let pending = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64, device_gen: 10u64, layer_gen: 100u64, stamp, submit_serial: 9u64, status: .Pending
+    }
+    assert pool.settle_receipt(pending) is .Err(.NotSubmitted)
+    assert pool.reclaim_one() is .None
+    let confirmed = vein_ui_engine.FrameReceipt {
+        host_handle: 1u64, device_gen: 10u64, layer_gen: 100u64, stamp, submit_serial: 9u64,
+        status: .Confirmed { presented_ns: 101u64 }
+    }
+    assert pool.settle_receipt(confirmed) is .Ok(_)
+    assert pool.reclaim_one() == .Some(image)
+    surface.set_hidden(true)
+    let .Ok(hidden) = ledger.observe(pool, surface, .Hidden) else { assert false; return }
+    assert hidden.sequence == 3u64 && hidden.retired_pending_count == 0u64 && hidden.in_flight_count == 0u64
+    surface.set_hidden(false)
+    assert ledger.observe(pool, surface, .Live) is .Err(.InvalidPhase)
+    let .Ok(restored) = ledger.observe(pool, surface, .Restored) else { assert false; return }
+    assert restored.sequence == 4u64 && restored.active_count == 2u64
+    assert ledger.observe(pool, surface, .Restored) is .Err(.InvalidPhase)
+    assert pool.retire(ext) is .Ok(_) && pool.retire(canvas) is .Ok(_)
+    assert pool.reclaim_one() is .Some(_)
+    assert pool.reclaim_one() is .Some(_)
+    surface.mark_closed()
+    let .Ok(closed) = ledger.observe(pool, surface, .Closed) else { assert false; return }
+    assert closed.sequence == 5u64 && closed.closed_balanced
+    assert closed.allocated_total == 3u64 && closed.reclaimed_total == 3u64
+    assert ledger.observe(pool, surface, .Closed) is .Err(.InvalidPhase)
+}
+
+test "owner window mismatch and residual bytes fail closed without hiding diagnostics" {
+    let pool = vein_ui_engine.ResourcePool.new(2u64, 1u64, 2u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let foreign = vein_ui_engine.SurfaceLifecycle.new(2u64, 1u64, 10u64, 100u64)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { assert false; return }
+    assert pool.acquire(1u32, .CanvasSurface, 1u32, 1u32) is .Ok(_)
+    assert ledger.observe(pool, foreign, .Live) is .Err(.StaleHandle)
+    assert ledger.observe(pool, surface, .Live) is .Ok(_)
+    surface.mark_closed()
+    let .Ok(record) = ledger.observe(pool, surface, .Closed) else { assert false; return }
+    assert !record.closed_balanced && record.active.canvas_surface == 4u64
+    assert record.allocated_total == 1u64 && record.reclaimed_total == 0u64
+}
+
+test "logical byte totals reject overflow and an unrelated device generation cannot report a phase" {
+    let overflow = vein_ui_engine.GaugeBytes { image: std.u64.MAX, external_texture: 1u64 }
+    assert overflow.total_estimate() is .None
+    let fit = vein_ui_engine.GaugeBytes { image: std.u64.MAX - 1u64, canvas_surface: 1u64 }
+    assert fit.total_estimate() == .Some(std.u64.MAX)
+    let pool = vein_ui_engine.ResourcePool.new(2u64, 1u64, 2u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let wrong = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 11u64, 100u64)
+    assert vein_ui_engine.ResourceGaugeLedger.open(pool, wrong) is .Err(.StaleHandle)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { assert false; return }
+    assert ledger.observe(pool, wrong, .Live) is .Err(.StaleHandle)
+    assert ledger.observe(pool, surface, .Live) is .Ok(_)
+}
+
+test "two concurrent window owners retain independent gauges when one closes" {
+    let a = vein_ui_engine.ResourcePool.new(2u64, 1u64, 2u64, 10u64, 100u64)
+    let b = vein_ui_engine.ResourcePool.new(2u64, 1u64, 2u64, 10u64, 200u64)
+    let sa = vein_ui_engine.SurfaceLifecycle.new(1u64, 1u64, 10u64, 100u64)
+    let sb = vein_ui_engine.SurfaceLifecycle.new(2u64, 2u64, 10u64, 200u64)
+    let .Ok(ga) = vein_ui_engine.ResourceGaugeLedger.open(a, sa) else { assert false; return }
+    let .Ok(gb) = vein_ui_engine.ResourceGaugeLedger.open(b, sb) else { assert false; return }
+    let .Ok(la) = a.acquire(1u32, .Image, 2u32, 2u32) else { assert false; return }
+    assert b.acquire(1u32, .Image, 4u32, 4u32) is .Ok(_)
+    let .Ok(ra) = ga.observe(a, sa, .Live) else { assert false; return }
+    let .Ok(rb) = gb.observe(b, sb, .Live) else { assert false; return }
+    assert ra.active.image == 16u64 && rb.active.image == 64u64
+    assert a.retire(la) is .Ok(_) && a.reclaim_one() == .Some(la)
+    sa.mark_closed()
+    let .Ok(closed) = ga.observe(a, sa, .Closed) else { assert false; return }
+    let .Ok(remaining) = gb.observe(b, sb, .Idle) else { assert false; return }
+    assert closed.closed_balanced && remaining.active.image == 64u64
+    assert !remaining.closed_balanced
+}
+
+test "unbound window attribution is provisional until first submitted stamp; host incarnation is pinned" {
+    let pool = vein_ui_engine.ResourcePool.new(2u64, 1u64, 2u64, 10u64, 100u64)
+    let surface = vein_ui_engine.SurfaceLifecycle.new(1u64, 10u64, 10u64, 100u64)
+    let reused_host_other_window = vein_ui_engine.SurfaceLifecycle.new(2u64, 10u64, 10u64, 100u64)
+    let foreign_host = vein_ui_engine.SurfaceLifecycle.new(1u64, 11u64, 10u64, 100u64)
+    let .Ok(ledger) = vein_ui_engine.ResourceGaugeLedger.open(pool, surface) else { assert false; return }
+    let .Ok(provisional) = vein_ui_engine.ResourceGaugeLedger.open(pool, reused_host_other_window) else { assert false; return }
+    let .Ok(first) = ledger.observe(pool, surface, .Live) else { assert false; return }
+    let .Ok(other) = provisional.observe(pool, reused_host_other_window, .Live) else { assert false; return }
+    assert !first.pool_window_bound && !other.pool_window_bound
+    assert ledger.observe(pool, foreign_host, .Live) is .Err(.StaleHandle)
+    let .Ok(image) = pool.acquire(1u32, .Image, 16u32, 16u32) else { assert false; return }
+    let stamp = ui.authority.Stamp { window: 1u64, rev: 1u64 }
+    assert pool.submit_frame(stamp, 1u64, [image]) is .Ok(_)
+    let .Ok(bound) = ledger.observe(pool, surface, .Idle) else { assert false; return }
+    assert bound.pool_window_bound && bound.sequence == 2u64
+    assert provisional.observe(pool, reused_host_other_window, .Idle) is .Err(.StaleHandle)
+    assert vein_ui_engine.ResourceGaugeLedger.open(pool, reused_host_other_window) is .Err(.StaleHandle)
+    assert ledger.observe(pool, foreign_host, .Idle) is .Err(.StaleHandle)
+}
