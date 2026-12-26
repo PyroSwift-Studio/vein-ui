@@ -66,7 +66,7 @@ static CTLineRef line(const TextRun *r,const uint8_t *text,CGColorRef color){
     if(!f){CFRelease(s);return NULL;}
     const void *keys[]={kCTFontAttributeName,kCTForegroundColorAttributeName};
     const void *values[]={f,color};
-    CFDictionaryRef a=CFDictionaryCreate(NULL,keys,values,2,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef a=CFDictionaryCreate(NULL,keys,values,color?2:1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
     CFAttributedStringRef str=a?CFAttributedStringCreate(NULL,s,a):NULL;
     CTLineRef l=str?CTLineCreateWithAttributedString(str):NULL;
     if(str)CFRelease(str);if(a)CFRelease(a);CFRelease(f);CFRelease(s);return l;
@@ -136,7 +136,18 @@ uint64_t vein_cpu_submit(uint64_t scale,uint64_t display,
         if((a->align&UI_RUN_BANDED)&&!(a->align&UI_RUN_CLIP_INDEX))return 3;
         if(a->align&UI_RUN_CLIP_INDEX){if(!clip_ok_rect(runclip(a),clips,cn))return 2;}
         else if(!rectok(a->clip))return 3;
-        if(a->byte_len&&memchr(text+a->byte_off,'\n',a->byte_len))return 2;
+        if(a->byte_len){
+            if(memchr(text+a->byte_off,'\n',a->byte_len))return 2;
+            CTLineRef l=line(a,text,NULL);
+            if(!l)return 3;
+            double width=CTLineGetTypographicBounds(l,NULL,NULL,NULL);
+            CFRelease(l);
+            // The GPU path ellipsizes oversized lines. Refuse, rather than silently clip.
+            if(!isfinite(width)||width>a->rect[2]){
+                fprintf(stderr,"unsupported text overflow width=%.3f available=%.3f\n",width,(double)a->rect[2]);
+                return 2;
+            }
+        }
     }
     for(uint64_t i=0;i<sn;i++){
         const StrokeInst*a=&s[i];
@@ -151,7 +162,7 @@ uint64_t vein_cpu_submit(uint64_t scale,uint64_t display,
     CGContextRef c=CGBitmapContextCreate(NULL,960*scale,680*scale,8,960*scale*4,space,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
     if(!c){CGColorSpaceRelease(space);return 4;}
     CGContextTranslateCTM(c,0,680*scale);CGContextScaleCTM(c,scale,-(double)scale);
-    CGContextSetRGBFillColor(c,0,0,0,1);CGContextFillRect(c,CGRectMake(0,0,960,680));
+    CGContextClearRect(c,CGRectMake(0,0,960,680));
     // Honor Blood's base/overlay and ascending draw bands with order quad, stroke, text.
     for(unsigned layer=0;layer<2;layer++)for(unsigned band=0;band<=UI_MAX_DRAW_BAND;band++){
         for(uint64_t i=0;i<qn;i++){

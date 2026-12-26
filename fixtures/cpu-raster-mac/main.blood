@@ -52,6 +52,7 @@ fn node_tick(tick:u64)->Vec<vein_ui_engine.Node> {
         vein_ui_engine.Node {key:"back",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0x0000ffu32,1.0))}},
         vein_ui_engine.Node {key:"front",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0xff0000u32,0.5))}}
     ]})
+    children.push(vein_ui_engine.Node {key:"half",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0xff0000u32,0.5))}})
     for row in 0u64..5u64 {
         let cells:Vec<vein_ui_engine.Node>=[]
         for col in 0u64..5u64 {
@@ -90,7 +91,13 @@ fn check_pixel(t:vein_ui_engine.Tree,scale:u64)->bool needs {CpuRaster} {
     let red=(p>>24u64)&255u64
     let green=(p>>16u64)&255u64
     let blue=(p>>8u64)&255u64
-    red>=126u64 && red<=130u64 && green==0u64 && blue>=126u64 && blue<=130u64 && (p&255u64)==255u64
+    let .Some(h)=t.rect_of(vein_ui_engine.node_id("board","half")) else {return false}
+    let half=CpuRaster.pixel(((h.x+5.0)*scale.to_f32()).to_u64(),((h.y+5.0)*scale.to_f32()).to_u64())
+    let hr=(half>>24u64)&255u64
+    let ha=half&255u64
+    let clear=CpuRaster.pixel(950u64*scale,670u64*scale)
+    red>=126u64 && red<=130u64 && green==0u64 && blue>=126u64 && blue<=130u64 && (p&255u64)==255u64 &&
+        hr>=126u64 && hr<=130u64 && ha>=126u64 && ha<=130u64 && (half&0x00ffff00u64)==0u64 && clear==0u64
 }
 
 fn check_text(t:vein_ui_engine.Tree,scale:u64)->u64 needs {CpuRaster} {
@@ -142,7 +149,7 @@ fn run()->u8 needs {CpuRaster,std.sys.Stdio} fails {vein_ui_engine.KeyError} {
     if ink2<=ink1 {return 9u8}
     let hash2=CpuRaster.hash()
     if hash2==hash1 {return 10u8}
-    std.sys.Stdio.eprintln("CPU_RASTER_PIXELS chart1=1 chart2=1 ink1=${ink1} ink2=${ink2} hash1=${hash1} hash2=${hash2} quads=${backend.fb.quads.len()} runs=${backend.fb.runs.len()} strokes=${backend.fb.strokes.len()} access_updates=${backend.access_updates}")
+    std.sys.Stdio.eprintln("CPU_RASTER_PIXELS transparent=1 chart1=1 chart2=1 ink1=${ink1} ink2=${ink2} hash1=${hash1} hash2=${hash2} quads=${backend.fb.quads.len()} runs=${backend.fb.runs.len()} strokes=${backend.fb.strokes.len()} access_updates=${backend.access_updates}")
     assert !t.display_current()
 
     // No change means no packet, no redraw.
@@ -176,6 +183,10 @@ fn run()->u8 needs {CpuRaster,std.sys.Stdio} fails {vein_ui_engine.KeyError} {
     CpuRaster.mark(6u64)
     if backend.frames!=live_frames || CpuRaster.draws()!=live_draws {return 13u8}
 
+    // Overlong, otherwise supported single-line text must not silently clip.
+    t.commit_nodes(t.revision(),[vein_ui_engine.Node {key:"overflow",kind:.Text {label:"This label is deliberately much wider than its box"},layout:ui.Box.fixed(20.0,20.0)}],mut backend,ui.OutlineText {})?
+    if backend.fb.runs.len()!=1u64 || submit(backend,2u64,true)!=.Unsupported || CpuRaster.hash()!=current || CpuRaster.draws()!=live_draws {return 17u8}
+    assert !t.display_current()
     // Unsupported actual retained frame: a rounded quad plus app action.
     t.commit_nodes(t.revision(),[vein_ui_engine.Node {key:"negative",kind:.Column,children:[
         vein_ui_engine.Node {key:"rounded",kind:.Rect,layout:ui.Box.fixed(80.0,24.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.from_rgb(0xff0000u32,1.0)),radius:6.0}},
@@ -183,7 +194,7 @@ fn run()->u8 needs {CpuRaster,std.sys.Stdio} fails {vein_ui_engine.KeyError} {
     ]}],mut backend,ui.OutlineText {})?
     if submit(backend,2u64,true)!=.Unsupported || CpuRaster.hash()!=current || CpuRaster.draws()!=live_draws {return 14u8}
     if t.control(vein_ui_engine.node_id("negative","button")).is_some() || t.display_current() {return 15u8}
-    std.sys.Stdio.eprintln("CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 live_draws=${live_draws-d}")
+    std.sys.Stdio.eprintln("CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 overflow_refused=1 live_draws=${live_draws-d}")
     0u8
 }
 

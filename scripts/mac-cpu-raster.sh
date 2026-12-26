@@ -32,6 +32,6 @@ if [[ ${2:-} == --confirm-owned-window ]]; then
     "$out/cpu-raster" 2>&1 | tee "$out/native.txt"
     [[ $(grep -c '^CPU_RASTER_DRAW .*visible=1 screen=1 backing_w=1920 backing_h=1360$' "$out/native.txt") == 13 ]]
     [[ $(grep -c '^CPU_RASTER_MARK .*valid=1 draws=' "$out/native.txt") == 6 ]]
-    grep -q '^CPU_RASTER_PIXELS chart1=1 chart2=1 ' "$out/native.txt"
-    grep -q '^CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 live_draws=12$' "$out/native.txt"
+    grep -q '^CPU_RASTER_PIXELS transparent=1 chart1=1 chart2=1 ' "$out/native.txt"
+    grep -q '^CPU_RASTER_OK refusal_preserved_bitmap_and_authority=1 overflow_refused=1 live_draws=12$' "$out/native.txt"
 fi

@@ -1,0 +1,4 @@
+8eab47910a375a5c7f80e29d9745d3e5b1071ea62e68b9f9cca7b05058d199dd  fixtures/cpu-raster-mac/main.blood
+8696137d953306d4ca7c5747a3d4cb08a6a5d2100eda610a61c0e3a00ac48a35  fixtures/cpu-raster-mac/native.m
+5de384c045d49bf90010375d6a756f43941b5859ef3798e61a05b2589a1650b5  fixtures/cpu-raster-mac/package.blood
+bcaf774163733083ea4f002347210ce7a423d902a6bee14e32219a0a00a78b2e  scripts/mac-cpu-raster.sh
