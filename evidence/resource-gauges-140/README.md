@@ -33,3 +33,26 @@ its own exact manifest. Full #140 and physical #20 still BLOCKED: native
 scene/glyph/backing/software bytes, GPU allocations/residency, UMA,
 per-phase process memory, DPI/actual cadence, and driver retirement remain
 unobserved. No broad process census, native GUI or external system change.
+
+## Review repair: logical binding and restored checkpoint
+
+Source `08868455b29ba9acb56600becfee46e9b94926d6`,
+tree `f4742b4891870f8b2f03f7d7571fa81a593f14c6`.
+Initial review-negative test reproduced consecutive Restored acceptance and
+the new binding-label test refused the missing field. The repaired exact
+portable tests passed 6/6, zero failures/refusals. The recorder pins the
+supplied host handle and rejects a different handle or conflicting existing
+pool binding. Before the pool admits any submitted stamp, a window label
+is caller-supplied and explicitly unbound, not native ownership proof.
+Existing cumulative ownership counters remain unmodified.
+
+One focused enable-mode replay (not another before/after benchmark) passed
+all five expected numeric checkpoints with `pool_window_bound=true` on the
+synthetic already-bound pool. Initial six-arm evidence remains unchanged,
+at its own source and artifact pin. New replay:
+- Binary SHA256 `6f96c5c6d6c1f0c911724bc57ff8a7e2555974e3d25663903a29bf4c2070cb4a`.
+- Replay SHA256 `4d4c8982b4f2f359e4bb1b0e5825b73126c17670aac16e1a2dc1879417573e43`.
+- Manifest SHA256 `fcd1803cfc8e2b834436736cfc1ecab2218642b5f1170bc80172f2ba59916b98`.
+
+No native authority or physical qualification was exercised. The historic
+RC-21 manifest discrepancy was retained; no release gate is being updated.
