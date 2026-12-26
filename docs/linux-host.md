@@ -67,3 +67,21 @@ Verified evidence (clean pass):
   - `wayland`: `backend=Wayland cls=SoftwareLavapipe adapter='llvmpipe (LLVM 20.1.2, 256 bits)' pixel_w=(360, 520, 780) leases=(4, 4) gpu=(4, 4) errs=4`.
   - `x11`: `backend=X11 cls=SoftwareLavapipe adapter='llvmpipe (LLVM 20.1.2, 256 bits)' pixel_w=(360, 520, 780) leases=(4, 4) gpu=(4, 4) errs=4`.
   - `BLOCKED`: bare-metal physical Linux Vulkan GPU hardware (`Mesa llvmpipe type=4 software Vulkan only`).
+
+
+## Exact-display capability (Linux #125)
+
+The default Linux host remains legacy submit-based interaction compatibility;
+its positive local timestamps are not compositor observations. It is not
+qualified for exact displayed-frame input authority. Explicitly use
+`LinuxSession.open_strict` to keep strict input authority closed on current WGPU
+Wayland/X11/headless paths. Successful native rendering emits `Submitted` with a
+zero presentation timestamp and settles the API-flight lease without promoting
+the displayed snapshot. An absent mailbox receipt expires fail-closed; foreign,
+duplicate, injected and contradictory records cannot create display authority.
+`presentation_witness()` reports `Unsupported` even on a physical Vulkan adapter.
+Other legacy sessions remain independent. Strict mode is opt-in, not a replacement
+for current interactive compatibility. The standalone #128 wl_shm fixture
+proves exact protocol feedback only for its own direct surface commits, not
+Vulkan's internally managed commit. X11 Present association and compositor clock
+conversion remain open. No production #125 or physical presentation GO.
