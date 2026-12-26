@@ -112,3 +112,51 @@ test "release rejected during witness hold cannot complete an obsolete gesture a
     let _ = t.route_input(next, .PointerUp { x, y })
     assert t.take_action() is .None
 }
+
+test "temporary presentation hold preserves same-owner capture through press repaint" {
+    let t = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    t.commit_nodes(0u64, witness_nodes("Button"), mut shell, ui.OutlineText {})?
+    let .Some(first) = t.prepared_stamp() else { assert false; return }
+    let initial = ui.authority.Submission { stamp: first, device_gen: 1u64, fence: 1u64 }
+    assert t.submit_present(initial) && t.confirm_present(initial, .Displayed)
+    let .Some(r) = t.presented_rect_of(vein_ui_engine.group_id("b")) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    assert t.route_input(first, .PointerDown { x, y }) is .Delivered { .. }
+    let owner = t.capture_owner()
+    assert owner.is_some()
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let .Some(next) = t.prepared_stamp() else { assert false; return }
+    let sub = ui.authority.Submission { stamp: next, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(sub)
+    t.hold_presentation_authority(next)
+    assert t.capture_owner() == owner
+    assert t.confirm_present(sub, .Displayed)
+    assert t.capture_owner().is_some()
+    assert t.route_input(next, .PointerUp { x, y }) is .Delivered { outcome } && outcome.action == .Some(11u64)
+}
+
+test "native input admission failure remains idle until external model change" {
+    let t = vein_ui_engine.Tree.open(32, 100.0, 100.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    t.commit_nodes(0u64, witness_nodes("Button"), mut shell, ui.OutlineText {})?
+    let .Some(first) = t.prepared_stamp() else { assert false; return }
+    let initial = ui.authority.Submission { stamp: first, device_gen: 1u64, fence: 1u64 }
+    assert t.submit_present(initial) && t.confirm_present(initial, .Displayed)
+    for _tick: u64 in 0u64..5u64 {
+        t.disable_presentation_input()
+        assert !t.display_current()
+        assert !t.wants_frame_now()
+        assert t.step_frame(mut shell, ui.OutlineText {}) is .Idle
+    }
+    t.commit_nodes(t.revision(), witness_nodes("External"), mut shell, ui.OutlineText {})?
+    let .Some(next) = t.prepared_stamp() else { assert false; return }
+    let sub = ui.authority.Submission { stamp: next, device_gen: 1u64, fence: 2u64 }
+    assert t.submit_present(sub)
+    t.hold_presentation_authority(next)
+    assert t.confirm_present(sub, .Displayed)
+    assert t.display_current()
+}

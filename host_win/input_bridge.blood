@@ -175,15 +175,42 @@ pub fn WinSession.route_host_event_displayed(
         s.tree.input(.Tick { now_ns: ev.t_ns })
         return .None
     }
-    if ev.kind == ui.engine.EV_BLUR {
-        s.tree.cancel_held_gesture()
-        return .None
-    }
     let .Some(norm) = host_event_to_normalized(win_raw_event(ev), s.pointer_x, s.pointer_y) else { return .None }
-    if !s.accept_native_input(ev) { return .Some(.Rejected { reason: .Unconfirmed }) }
+    if !s.accept_native_input(ev) {
+        // A stale release after the captured Down may cancel that capture;
+        // it cannot fire an action or cancel a newer Down.
+        if ev.sequence > s.capture_sequence && s.capture_sequence != 0u64 &&
+            (s.capture_generation != s.input_generation || ev.generation == s.capture_generation) {
+            if s.tree.capture_owner() is .Some(cap) {
+                if ev.kind == ui.engine.EV_BLUR ||
+                    (ev.kind == ui.engine.EV_UP && cap.button == vein_ui_engine.PointerButton.from_ui(ui.engine.button_from_mods(ev.mods))) {
+                    let _ = s.tree.cancel_native_capture()
+                    s.capture_sequence = 0u64
+                }
+            }
+        }
+        if ev.kind == ui.engine.EV_BLUR && ev.sequence > s.composition_sequence && s.composition_sequence != 0u64 &&
+            (s.composition_generation != s.input_generation || ev.generation == s.composition_generation) {
+            s.tree.cancel_native_preedit()
+            s.composition_sequence = 0u64
+        }
+        return .Some(.Rejected { reason: .Unconfirmed })
+    }
+    if ev.kind == ui.engine.EV_BLUR {
+        s.tree.cancel_native_preedit()
+        s.capture_sequence = 0u64
+        s.composition_sequence = 0u64
+    }
     if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
         s.pointer_x = ev.a.to_f32() / 16.0
         s.pointer_y = ev.b.to_f32() / 16.0
     }
-    .Some(s.tree.route_input(s.tree.presented_stamp(), norm))
+    let outcome = s.tree.route_input(s.tree.presented_stamp(), norm)
+    if ev.kind == ui.engine.EV_DOWN && s.tree.capture_owner().is_some() {
+        s.capture_sequence = ev.sequence
+        s.capture_generation = ev.generation
+    } else if s.tree.capture_owner().is_none() {
+        s.capture_sequence = 0u64
+    }
+    .Some(outcome)
 }

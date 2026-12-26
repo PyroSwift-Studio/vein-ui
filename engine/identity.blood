@@ -1057,15 +1057,38 @@ pub fn Tree.revoke_presentation_authority(mut t: Tree) {
     t.scene.repaint_palette(std.Map.new<u64, ui.PalettePaint>())
 }
 
-/// Cancel only transient input; logical state and other windows stay intact.
-pub fn Tree.cancel_held_gesture(mut t: Tree) {
-    t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
-    if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
+/// A valid displayed receipt may still lack native input admission. Keep
+/// authority closed without generating another self-sustaining repaint.
+pub fn Tree.disable_presentation_input(mut t: Tree) {
+    if t.witness_held && t.env_stamp is .None { return }
+    t.witness_held = true
+    t.witness_retry_used = true
+    t.env_pending = true
+    t.env_stamp = .None
+    t.cancel_held_gesture()
+}
+
+/// Cancel an old pointer capture without cancelling a separate IME owner.
+pub fn Tree.cancel_native_capture(mut t: Tree) -> bool {
+    let had = t.capture is .Some(_)
+    if had || t.outside_consumed { t.scene.input_with(mut t.model, .Cancel, draw_model, deliver) }
     t.capture = .None
     t.revoked_capture = .None
     t.outside_consumed = false
     t.model.delivered = .None
     t.model.semantic = .None
+    had
+}
+
+/// Cancel a specific closed native IME route without committing text.
+pub fn Tree.cancel_native_preedit(mut t: Tree) {
+    if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
+}
+
+/// Cancel only transient input; logical state and other windows stay intact.
+pub fn Tree.cancel_held_gesture(mut t: Tree) {
+    let _ = t.cancel_native_capture()
+    if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
 }
 
 /// A terminal unwitnessed onscreen submission retires its logical flight,

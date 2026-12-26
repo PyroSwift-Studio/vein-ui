@@ -536,6 +536,12 @@ priv fn run_windowed() -> u8 needs { ui.WindowHost, ui.WinReceiptHost, std.sys.S
                 if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_DOWN, 0u32, bx, by) is .Some(ld) {
                     if !(ld is .Delivered { outcome } && outcome.target == .Some(d_id) && outcome.button == .Some(.Left)) { code = 55u8 }
                 } else { code = 55u8 }
+                // Press-driven repaint must retain capture for a fresh release.
+                if code == 0u8 {
+                    if !(br.step_and_present_with(mut s, [l2]) is .Ok(_)) ||
+                        pump_until_confirmed(mut br, mut s, mut ev) is .None ||
+                        s.capture_owner().is_none() { code = 98u8 }
+                }
                 if code == 0u8 {
                     if drain_one_posted_displayed(mut s, mut ev, ui.engine.EV_UP, 0u32, bx, by) is .Some(lu) {
                         if !(lu is .Delivered { outcome } && outcome.action == .Some(104u64)) { code = 56u8 }

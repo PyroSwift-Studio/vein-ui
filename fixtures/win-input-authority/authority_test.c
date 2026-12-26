@@ -21,6 +21,10 @@ int main(void) {
     assert(!win_input_accept(&a, 11, 11, old));
     assert(!win_input_accept(&a, 11, 11, 0));
     assert(win_input_accept(&a, 11, 11, a.active));
+    assert(win_input_payload_matches(&a, a.active, 22, a.active, 22));
+    assert(!win_input_payload_matches(&a, a.active, 21, a.active, 22));
+    assert(!win_input_payload_matches(&a, old, 22, old, 22));
+    assert(!win_input_payload_matches(&a, a.active, 0, a.active, 0));
     assert(!win_input_promote(&a, 42));
     win_input_revoke(&a);
     assert(!win_input_promote(&a, 42));

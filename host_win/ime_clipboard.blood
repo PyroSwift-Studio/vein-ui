@@ -440,8 +440,17 @@ pub fn WinSession.route_ime_host_event(
         let accepted = s.accept_native_input(ev)
         let out: [u8; 1024] = [0u8; 1024]
         let n = ui.WinReceiptHost.input_ime(s.host_handle, ev.generation, ev.sequence, ev.kind, mut out)
-        if !accepted { return .Some(.Rejected { reason: .Unconfirmed }) }
-        let text = if n > 0u64 && n <= out.len { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
+        if !accepted || n > out.len {
+            if ev.mods == 0u32 && ev.sequence > s.composition_sequence && s.composition_sequence != 0u64 &&
+                (s.composition_generation != s.input_generation || ev.generation == s.composition_generation) {
+                s.tree.cancel_native_preedit()
+                s.composition_sequence = 0u64
+            }
+            return .Some(.Rejected { reason: .Unconfirmed })
+        }
+        s.composition_sequence = ev.sequence
+        s.composition_generation = ev.generation
+        let text = if n > 0u64 { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
         if ev.mods == 0u32 || text.len == 0u64 {
             return .Some(s.tree.apply_preedit(stamp, "", 0u32, 0u32))
         }
@@ -453,8 +462,9 @@ pub fn WinSession.route_ime_host_event(
         let accepted = s.accept_native_input(ev)
         let out: [u8; 1024] = [0u8; 1024]
         let n = ui.WinReceiptHost.input_ime(s.host_handle, ev.generation, ev.sequence, ev.kind, mut out)
-        if !accepted { return .Some(.Rejected { reason: .Unconfirmed }) }
-        let text = if n > 0u64 && n <= out.len { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
+        if !accepted || n > out.len { return .Some(.Rejected { reason: .Unconfirmed }) }
+        s.composition_sequence = 0u64
+        let text = if n > 0u64 { std.text.from_utf8_lossy(out[0u64..n]) } else { "" }
         let composed = (ev.mods & ui.engine.COMMIT_COMPOSED) != 0u32
         return .Some(s.tree.apply_commit(stamp, text, composed))
     }

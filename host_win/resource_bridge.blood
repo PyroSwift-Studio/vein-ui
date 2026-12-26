@@ -348,7 +348,7 @@ pub fn WinResourceBridge.poll_and_settle(
     let pre_pending = s.pending_receipt()
     let out = s.poll_receipts()
     match out {
-        .Promoted { receipt } => {
+        .Promoted { receipt } | .DisplayedInputHeld { receipt } => {
             let a0 = std.perf.heap_allocs()
             let res = br.pool.settle_receipt(receipt)
             let _ = br.reclaim_retired(mut s)
