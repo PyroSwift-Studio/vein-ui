@@ -7,13 +7,17 @@
 #include <windows.h>
 #include <stdio.h>
 #include "retirement_shell.h"
+#include "ui_host_abi.h"
 #define CHECK(x) do { if (!(x)) { printf("FRAME_FAIL_LINE=%d\n",__LINE__);return 1; } } while(0)
 int main(void) {
     uint64_t host=ui_win_test_retirement_shell_open(false,true);
     CHECK(host);
     UiWinFrameKey a,b;
     UiWinFrameReceipt receipt;
+    CHECK(blood_ui_close(host)==UI_CLOSE_WRONG_THREAD);
     CHECK(ui_win_test_frame_reserve(host,42u,1u,&a));
+    CHECK(blood_ui_close(host)==UI_CLOSE_WRONG_THREAD);
+    CHECK(ui_win_test_frame_poll(host,a,&receipt) && receipt.state==UI_WIN_FRAME_RESERVED);
     CHECK(ui_win_test_retirement_shell_close(host)==UI_WIN_SHELL_CLOSE_REJECTED);
     CHECK(!ui_win_test_frame_render(host,a,NULL,0u));
     CHECK(ui_win_test_frame_cancel(host,a));
@@ -32,9 +36,14 @@ int main(void) {
         CHECK(receipt.state==UI_WIN_FRAME_PENDING);Sleep(10u);
     }
     CHECK(receipt.state==UI_WIN_FRAME_RETIRED && receipt.fence);
+    CHECK(blood_ui_close(host)==UI_CLOSE_WRONG_THREAD);
+    UiWinFrameReceipt still;
+    CHECK(ui_win_test_frame_poll(host,b,&still) && still.state==receipt.state &&
+        still.fence==receipt.fence && ui_win_frame_key_eq(still.key,receipt.key));
     CHECK(ui_win_test_retirement_shell_close(host)==UI_WIN_SHELL_CLOSE_REJECTED);
     CHECK(!ui_win_test_frame_ack(host,(UiWinFrameReceipt){.key=a,.state=UI_WIN_FRAME_RETIRED,.fence=receipt.fence}));
     CHECK(ui_win_test_frame_ack(host,receipt));
+    CHECK(blood_ui_close(host)==UI_CLOSE_WRONG_THREAD);
     CHECK(ui_win_test_retirement_shell_close(host)==UI_WIN_SHELL_CLOSE_RETIRED);
     puts("NATIVE_FRAME_PRE_EXECUTE_ADMISSION_EXACT_ACK_OK");
     return 0;

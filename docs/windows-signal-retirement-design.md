@@ -604,3 +604,12 @@ existing six owner checks remained green. The individually selected Blood
 NotExecuted test passed 1/1 (SHA-256
 5a936ed1cb1c3225467947d2fd901078a0089449ce6264eddfd80c35dc3f0ec6).
 All six witness and six input-authority post hashes and pre hashes verified.
+
+Stock close on a strict private handle always refuses before host-table
+consumption, including on its original STA, with the existing non-consuming
+refusal code and ERROR_ACCESS_DENIED. The typed diagnostic close is the sole
+admitted close route. The source-only native regression verifies this
+before reservation, during Reserved, after exact terminal evidence but
+before its ACK, and after ACK; the exact host/key remains usable. The
+optional pinned shell source guard verifies this ordering (log SHA-256
+ae8e7b4a53ddc621604621c94357b7ecfbf26b909fd4dd5b77410984c0fae35d).
