@@ -39,3 +39,20 @@ Raw test, Wayland and X11 notes preserved beside this document. Additional
 raw staging and native-build receipts (not included, scratch paths only):
 stage SHA256 `e5c3844521314802c65077bad2eca2fa2f83c54722a06e7a3bb1c62a1063a955`;
 native build SHA256 `42e93f9faf20d67eb42dcefc15e2c4901a9595423a8034cfffa926552e21b2eb`.
+
+
+### FreeType alternate path correction
+
+Independent review found an alternate arm in `ime_clipboard.blood`. Both
+OutlineText and FreeType now use one package-internal strict arm/hold/pending
+helper, and both resource bridge entry points use the same lease-flight path.
+The first retry refused three tests because the helper was file-private;
+package-internal visibility fixed that without changing behavior.
+
+Exact headless native regression suite: **9/9 passed, Blood exit0, WSL exit0**.
+The added case verifies strict FreeType texture lease in flight, retired and
+reclaimed once after Submitted/Unknown, zero confirmed lifecycle; strict
+FreeType offscreen also never promotes. The legacy FreeType window retains
+unqualified compatibility behavior. The Wayland receipt above is from the
+previous source commit before this shared-helper refactor; no native Wayland
+or X11 rerun in this follow-up. No new native C patch.

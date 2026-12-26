@@ -417,33 +417,9 @@ fn LinuxSession.sync_identity(mut s: LinuxSession) needs { ui.LinuxHost } {
     }
 }
 
-priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool) -> bool needs { ui.WindowHost, ui.LinuxHost } {
-    if s.closed || !s.window.is_open() { return false }
-    s.sync_identity()
-    if s.device_lost { return false }
-    let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
-    if kind is .Idle && !s.window.has_pending_submit() { return false }
-    if s.pending is .Some(_) { return false }
-    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
-    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
-        let empty: [u8; 0] = []
-        let _ = if offscreen {
-            s.window.flush_offscreen(empty, kind, false)
-        } else {
-            s.window.flush(empty, kind, s.tree.wants_frame_now())
-        }
-        let rec = vein_ui_engine.FrameReceipt {
-            host_handle: s.host_handle
-            device_gen: s.device_gen
-            layer_gen: s.layer_gen
-            stamp
-            submit_serial: 0u64
-            status: .Unknown
-        }
-        s.stats.unknown += 1u64
-        s.last_outcome = .Unknown { receipt: rec }
-        return false
-    }
+/// Shared receipt arm for OutlineText and FreeType; strict selection cannot
+/// be bypassed by a different text encoder or offscreen variant.
+fn LinuxSession.arm_pending_submission(mut s: LinuxSession, stamp: ui.authority.Stamp) -> bool needs { ui.WindowHost, ui.LinuxHost } {
     let serial = if s.strict_receipts {
         ui.LinuxHost.receipt_arm_strict(s.host_handle, stamp.window, stamp.rev)
     } else {
@@ -475,6 +451,37 @@ priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool)
         armed_ns: if s.strict_receipts { ui.WindowHost.now_ns() } else { 0u64 }
     })
     s.stats.armed += 1u64
+    true
+}
+
+priv fn LinuxSession.step_and_present_with(mut s: LinuxSession, offscreen: bool) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if s.closed || !s.window.is_open() { return false }
+    s.sync_identity()
+    if s.device_lost { return false }
+    let kind = s.tree.step_frame(mut s.window, ui.OutlineText {})
+    if kind is .Idle && !s.window.has_pending_submit() { return false }
+    if s.pending is .Some(_) { return false }
+    let .Some(stamp) = s.tree.prepared_stamp() else { return false }
+    if s.device_gen == 0u64 || s.layer_gen == 0u64 {
+        let empty: [u8; 0] = []
+        let _ = if offscreen {
+            s.window.flush_offscreen(empty, kind, false)
+        } else {
+            s.window.flush(empty, kind, s.tree.wants_frame_now())
+        }
+        let rec = vein_ui_engine.FrameReceipt {
+            host_handle: s.host_handle
+            device_gen: s.device_gen
+            layer_gen: s.layer_gen
+            stamp
+            submit_serial: 0u64
+            status: .Unknown
+        }
+        s.stats.unknown += 1u64
+        s.last_outcome = .Unknown { receipt: rec }
+        return false
+    }
+    if !s.arm_pending_submission(stamp) { return false }
     let empty: [u8; 0] = []
     let _ = if offscreen {
         s.window.flush_offscreen(empty, kind, false)

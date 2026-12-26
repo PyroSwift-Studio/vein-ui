@@ -265,6 +265,24 @@ pub fn LinuxResourceBridge.step_and_present_with(
     mut s: LinuxSession,
     leases: [vein_ui_engine.ResourceLease],
 ) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
+    br.step_and_present_using(mut s, leases, false)
+}
+
+/// Same resource-flight semantics with the native FreeType text encoder.
+pub fn LinuxResourceBridge.step_and_present_freetype_with(
+    mut br: LinuxResourceBridge,
+    mut s: LinuxSession,
+    leases: [vein_ui_engine.ResourceLease],
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
+    br.step_and_present_using(mut s, leases, true)
+}
+
+priv fn LinuxResourceBridge.step_and_present_using(
+    mut br: LinuxResourceBridge,
+    mut s: LinuxSession,
+    leases: [vein_ui_engine.ResourceLease],
+    freetype: bool,
+) -> Result<vein_ui_engine.ResourceFlight, vein_ui_engine.RecoveryError> needs { ui.WindowHost, ui.LinuxHost } {
     match br.can_present(s) {
         .Ok(()) => ()
         .Err(e) => return .Err(e)
@@ -285,7 +303,8 @@ pub fn LinuxResourceBridge.step_and_present_with(
             .Err(e) => return .Err(br.record_err(e))
         }
     }
-    if !s.step_and_present() {
+    let submitted = if freetype { s.step_and_present_freetype() } else { s.step_and_present() }
+    if !submitted {
         return .Err(br.record_err(.PresentFailed))
     }
     let .Some(pending) = s.pending_receipt() else {
