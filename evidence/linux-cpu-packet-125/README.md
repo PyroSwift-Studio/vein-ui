@@ -57,3 +57,36 @@ process was started, so there was no runtime cleanup to confirm.
 This is a blocked host prerequisite, not a compositor failure or
 a native GO. The independent portable test remains the only new
 packet evidence.
+
+## WSL native fixture GO (bounded, software headless only)
+
+Owner installed Clang; verified Ubuntu clang 18.1.3 (1ubuntu1), x86_64,
+Wayland client 1.22.0 and existing Weston/wayland-scanner/pkg-config.
+An initial post-install staging attempt failed before compilation:
+`CPU stage must be outside the repository`. The supervisor's output
+path was mechanically corrected to a fresh sibling temporary directory,
+preserving the guard, exact Git archive, runner, fixture and pinned ABI.
+The following single native trace was green (all four fixture modes
+exit 0, private Weston/Pixman, 640x480, no user display).
+
+- Pure CPU packet oracle: `frames=2 pixels=1890 atomic_refusal=1`.
+  Both native CPU packets had their full backing pixels independently
+  verified before attach; serials 1/2 each produced a distinct
+  presentation feedback ID 13/14, in RAW monotonic clock 4, with
+  actual `DISPLAYED` receipts, commit before presentation, and buffer
+  release. The existing solid mode still presented two commits.
+- Existing no-feedback mode remains `UNKNOWN` despite frame callback
+  and buffer release. Existing destroy mode remains `DROPPED` with
+  real discarded feedback, invalidation, and buffer release.
+- Weston exited 0, private socket removed, owned process group gone.
+  No host window, physical scanout, GPU, product shell, or runtime
+  action authority is qualified by this trace.
+- Native binary SHA-256
+  `a736b8c958004bdef8c0a307b9bc18e5a01325dc53c5f0c5726f6f55003e6a43`.
+  Byte-exact numeric files reproduced from stdout and matched original
+  WSL SHA-256 (see SHA256SUMS). Source header and protocol hashes are in
+  build.json; pinned CPU header matches #148 exactly.
+
+This scoped native fixture is GO; #125 remains open for actual product
+Wayland shell integration and physical qualification. These are
+compositor feedback receipts, not proof of a physical scanout.
