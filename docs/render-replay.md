@@ -1,74 +1,88 @@
-# Mixed retained render replay (#19, #41; partial)
+# Agent-verifiable engine contract and replay package (#19, #41)
 
-`active_renderer(host, preference, observation)` classifies a **trusted host's
-observed backend**, not the requested command-line flag. It is a small report
-policy, not a driver selector, resource manager or alternate renderer.
+This package exercises the public `vein_ui_engine` contract end-to-end with
+pinned parameters, emits deterministic replay traces and snapshots, verifies
+negative controls and compiler-enforced boundary refusals, and compares
+headless Metal offscreen readback against an independent CPU pixel reference
+oracle.
 
-- A Mac Metal backend can be reported by default; actual adapter identity is
-  unverified by the pinned public Window API. Hardware-only certification
-  fails closed; software-driver-only is unsupported. No CPU scene backend.
-- Explicitly observed D3D12 hardware/WARP or Vulkan hardware/lavapipe paths
-  must match their OS and selection policy. Unknown identity, missing backend,
-  device loss or mismatched selection return typed errors. The tests inject
-  these facts; they **do not** discover real Windows/Linux adapters.
-- CPU SVG asset preparation, logical replay, native offscreen readback and
-  actual displayed output are separate evidence lanes. The policy never grants
-  an input route or fabricates a presentation receipt.
+## Pinned execution parameters
 
-## Independent fixture
+- **Seed:** `0x5645494e00000019` (`6216455460011114521`)
+- **Clock:** `clock_ns = 1000000000`, `clock_step_ns = 16666667` (~60 Hz)
+- **Logical text system:** `ui.OutlineText` (`font_scale = 1.0`)
+- **Viewport & DPR:** `160x120` logical points at `dpr = 1` (with dedicated DPR `2.0` `BackingGeometry` edge-rounding verification in unit tests)
+- **Asset input:** 2x2 `#ff0000` SVG prepared via `vein_assets.Cache` into a 16x16 RGBA raster slot (`1,024` bytes)
 
-Run `scripts/render-replay.sh /path/to/blood-pin` on an arm64 Mac. `--build-only`
-checks and builds the exact fixture without native execution; separately run
-`scripts/render-replay-offscreen.py /path/to/built/render-replay` for the
-native lane (a restricted sandbox may deny Metal). The script pins the same
-Blood archive/source and staged upstream patches as the other fixture gates.
-The executable opens **only** a 160×120 `Headless` Window, never a visible
-window. Exit 10 means the native path is unavailable, not a successful frame.
-No special trust in a launch flag, private framebuffer or native host pointer.
+## Public `vein_ui_engine` contract coverage
 
-One independent retained Tree declaration contains static text, a bounded SVG
-raster slot, button and text field. Clock is fixed at one second, seed is
-constant (no randomness), logical text system is `OutlineText`, viewport is
-160×120 and backing scale is 1. Logical snapshot schema 1 serializes named
-logical rectangles, labels and field value; process-unique window, texture and
-fence identities are checked in-place and intentionally omitted from cross-run
-snapshots. Separate logical runs and the same native declaration must match
-exactly. This is not pixel-exact font/shaping parity or #40 native text proof.
+The `vein_render_replay` consumer (`fixtures/render-replay/consumer.blood`)
+drives only public `vein_ui_engine`, `vein_assets`, `ui`, and
+`ui.render_plan` interfaces without accessing private `Tree.scene` state,
+private framebuffers, or raw host pointers:
 
-The existing Tree receipt, field-edit route, cache and LeaseTracker gates are
-used directly. A wrong fence and missing present grant no route, an unfocused
-field exposes no edit route, and stale revision/focus/owner edits fail. A
-simulated loss returns typed `DeviceLost`; an exact dropped confirmation cannot
-later be relabelled displayed. The old generation's prepared pixels and retired
-lease cannot enter new submissions. Only the exact outstanding completion
-reclaims the lease; a distinct Tree and generation reject foreign picks and
-receipts even with matching stable keys. This is a deterministic logical
-negative-control/recovery witness, not actual GPU loss injection.
+1. **Node & transactional commit:** `Tree.open`, `prepare_nodes`, `Permit.cancel`, `accept`, `commit_nodes`, `revision`, and atomic rejection of empty keys (`KeyError.Invalid`), duplicate keys (`KeyError.Duplicate`), and stale revisions (`KeyError.Stale`).
+2. **Presentation receipts & presented geometry:** `prepared_stamp`, `submit_present`, `confirm_with_receipt`, `presented_geometry`, `presented_geometry_at`, `presented_pixel_rect`, `presented_clip` (`DpiRounding.EdgeRoundedF64`), plus DPR 2x scaling checks.
+3. **Displayed-epoch input & focus/modal:** `route_input` (left/right/middle pointer, capture, cancel, keyboard normalization), `capture_owner`, `modal_barrier`, `validate_focus_target`, `focus_order`, `request_focus`, `focus_step`, `dismiss_modal_escape`, `restore_focus_checked`, and `recover_focus`.
+4. **Text editing & IME:** `field_route`, `select_field_range`, `selected_text`, `paste_text`, `cut_selection`, `undo_field`, `redo_field`, `grapheme_count`, `utf16_offset`, `contains_rtl`, `apply_preedit`, `route_text_key` (`Escape` cancels preedit before modal dismiss), `apply_commit`, `presented_ime_cursor_rect`, and `check_text_coherence`.
+5. **Semantics & epoch-checked semantic actions:** `semantic_snapshot`, `semantic_node`, `semantic_diff`, `invoke_semantic_action`, `invoke_semantic_pick`, `environment_a11y`, and single-snapshot `hit_test`.
+6. **Frame pacing & motion:** `frame_schedule`, `step_at_clock`, `motion_policy`, settled `PacingDecision.Idle` zero-redraw verification, and `PacingDecision.Hidden` disarming.
+7. **Resources, surface recovery & backend classification:** `ResourcePool` (`acquire`, `submit_frame`, `#27`-gated `settle_receipt`, `replace`, `reclaim_one`, `invalidate_for_recovery`), `SurfaceLifecycle` (resize, device loss, recovery), `Tree.prepare_surface_recovery`, and `active_renderer(host, preference, observation)`.
 
-Offscreen forwarding is deliberately **not a public Tree method**. The pinned
-upstream Window API takes a Scene separately from an already encoded Window;
-merely checking a Tree stamp cannot bind those objects. The independent fixture
-model and bounded native runner templates are staged into the disposable gate
-only. The closed runner owns one Tree and one Headless Window from creation to
-unmount/release, performs the commit and upstream present/readback itself, and
-never exposes either owner or accepts a caller's already encoded Tree or Window.
-Three compiler-negative consumers exercise cross-window forwarding, a
-FakeShell-prepared Tree forwarded to a Window, and direct private Scene access;
-all must refuse before execution. No production host-binding API or display
-receipt is introduced. Native lease/fence retirement still belongs to #17.
+## Separate evidence lanes
 
-Predeclared fixture bounds: <=32 logical quads, <=16 runs, <=16 hit regions,
-1 16×16 raster (1,024 RGBA bytes), 160×120×4 BGRA readback (76,800 bytes), native
-runtime <=20 s and peak **process RSS** <=256 MiB (not total driver/GPU memory).
-The offscreen pixel oracle requires a red opaque asset interior within 2 LSB
-and at least one bright title-ink pixel inside its retained rectangle. The
-latter is intentionally a presence witness, not independent font raster
-parity. Offscreen without presented receipt must not authorize a button.
+Each lane reports an explicit, non-interchangeable label:
 
-## Remaining gates
+| Lane | Scope | Label / Guarantee |
+|---|---|---|
+| `pure_replay` | Public `vein_ui_engine` + `vein_assets` deterministic replay | `PASS` — byte-identical JSON across runs; checks 12 negative controls |
+| `cpu_oracle` | Independent CPU pixel reference vs Metal offscreen BGRA | `PASS` — `<= 2` LSB on `asset` (16x16 `#ff0000`), `swatch` (24x12 `#0080ff`), and clear margin; bright ink presence in `title`; opaque surface presence in `run` & `field` |
+| `offscreen_gpu` | `160x120` `SurfaceMode.Headless` Metal readback (`76,800` BGRA bytes) | `PASS (backend=Metal adapter_identity=unverified physical_display=false)` |
+| `physical_hardware` | Real physical display scanout, Windows D3D12, Linux Vulkan | `BLOCKED_OR_NOT_CLAIMED` — offscreen readback is never physical display proof |
 
-This is the local contract/replay slice of #19/#41 only. Actual selected WARP
-and lavapipe identities/driver/ICD/capability reports, same mixed corpus pixel
-parity, real GPU-loss recovery, physical Windows/Linux/Mac scanout, native
-text quality, frame pacing, and performance qualification remain open. This
-fixture does not claim broader native rendering or desktop RC readiness.
+## Emitted replay artifacts
+
+Running `scripts/render-replay.sh <blood-v0.0.22-pin>` executes `blood test`,
+the three compile-negative checks, builds `vein_render_replay.main`, runs
+`scripts/render-replay-offscreen.py` twice, and verifies byte-for-byte
+determinism across runs:
+
+- `replay_bundle.json` (schema 2): pinned config, evidence lane labels, trace, geometry/resource snapshot, semantic snapshot, and negative controls.
+- `replay_trace.json`: ordered replay trace steps (`commit_rev`, `stamp_rev`, `clock_ns`, `outcome`).
+- `semantic_snapshot.json`: confirmed `SemanticSnapshot` projected from `PresentedSnapshot`.
+- `geometry_resource_snapshot.json`: confirmed `PresentedGeometry` entries (`laid`, `rect`, `visible_rect`, `pixel_rect`, `scale_x/y`) and `ResourcePool` / `SurfaceLifecycle` counters.
+- `offscreen.bgra` & `offscreen.png`: raw 160x120x4 BGRA readback and RGBA PNG encoding.
+- `cpu_oracle.png` & `oracle_diff.json`: CPU reference PNG and structured pixel comparison report.
+
+Process-unique window, texture, and fence handles are verified in-place and
+intentionally omitted/normalized from cross-run snapshots.
+
+## Negative controls & compile-negative refusals
+
+Runtime negative controls verified in `consumer.blood` / `replay_tests.blood`:
+
+- **Stale ID (`stale_id`):** `presented_geometry` and `semantic_node` return `.Err(.Stale)` after node removal.
+- **Wrong focus (`wrong_focus_non_focusable`, replaced owner):** `validate_focus_target` on `Text` returns `.Err(.NotFocusable)`; `restore_focus_checked` rejects rotated `Owner.gen` with `.Rejected { reason: .ReplacedOwner }`; `field_route` returns `.None` when unfocused.
+- **Modal occlusion (`modal_occlusion`):** base controls behind an open modal reject `validate_focus_target`, `route_input`, and `invoke_semantic_action` with `Occluded`.
+- **Wrong frame / wrong edit basis (`wrong_frame_stamp`, `wrong_edit_basis`, `foreign_window`):** stale frame stamps fail `presented_geometry_at` (`.Stale`), `route_input` (`.StaleEpoch`), `apply_preedit` (`.StaleEpoch`), and `invoke_semantic_action` (`.Stale`); stale `text_rev` fails `edit_field` (`false`); foreign window picks return `.ForeignWindow`.
+- **Missing / dropped / zero-time present (`missing_present`, `zero_time_and_pending_present`, `dropped_present`):** unconfirmed frames return `.NotPresented` / `.Unconfirmed`; `.Pending`, `.Dropped`, and `presented_ns == 0` receipts preserve the prior snapshot and never publish new geometry.
+- **Stale resource handle (`stale_resource_handle`):** retired `ResourceLease` fails `validate_lease`, `submit_frame`, and `retire` with `RecoveryError.StaleHandle`; `.Pending` receipts fail `settle_receipt` with `RecoveryError.NotSubmitted`.
+
+Compile-negative refusals (`fixtures/render-replay/negative/*.blood.txt`):
+
+- `cross-window.blood.txt`: `rejected dot_call: present_offscreen`
+- `fakeshell-window.blood.txt`: `rejected dot_call: present_offscreen`
+- `private-scene.blood.txt`: `rejected sealed_field_write: scene`
+
+## Commands
+
+```bash
+# Full gate (portable contract tests + 3 compile-negatives + Metal offscreen + CPU oracle + determinism)
+scripts/render-replay.sh /path/to/blood-v0.0.22
+
+# Compile & logical tests only (no Metal execution)
+scripts/render-replay.sh /path/to/blood-v0.0.22 --build-only
+
+# Standalone offscreen runner + artifact writer
+python3 scripts/render-replay-offscreen.py /path/to/built/render-replay --out-dir /path/to/artifacts
+```

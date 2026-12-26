@@ -1,26 +1,48 @@
 namespace vein_render_replay
 
-priv fn exercise() -> u8 needs {ui.WindowHost,std.sys.Stdio} fails {vein_ui_engine.KeyError,vein_assets.Failure} {
+priv fn out_line(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(msg)?
+        let _ = std.sys.Stdio.write_out("\n")?
+    } catch { _ => () }
+}
+
+priv fn exercise() -> u8 needs { ui.WindowHost, std.sys.Stdio } fails { vein_ui_engine.KeyError, vein_assets.Failure } {
     // At this pin Mac Headless uses Metal, not a CPU scene presentation path.
-    if vein_ui_engine.active_renderer(.Mac,.SoftwareDriverOnly,.Unavailable)!=.Err(.Unsupported) {return 20u8}
-    let c=vein_assets.Cache.new()
-    let stamp=asset_stamp(1u64)
-    let prepared=c.prepare(stamp,.Svg,source())?
-    let .Some(asset)=c.current(stamp,prepared) else {return 21u8}
-    let report=vein_ui_engine.render_fixture_native(asset.pixels.view_of(),replay_snapshot()?)?
-    if report.code==10u8 {
-        assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
+    if vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Unavailable) != .Err(.Unsupported) { return 20u8 }
+
+    // 1. Pure replay lane (deterministic public contract verification)
+    let r1 = run_contract_replay()?
+    let r2 = run_contract_replay()?
+    if r1.bundle_json != r2.bundle_json || r1.trace_json != r2.trace_json
+        || r1.semantic_json != r2.semantic_json || r1.geometry_resource_json != r2.geometry_resource_json {
+        std.sys.Stdio.eprintln("FAIL pure_replay: nondeterministic replay bundle")
+        return 25u8
+    }
+    out_line("VEIN_REPLAY_BUNDLE_JSON=${r1.bundle_json}")
+    std.sys.Stdio.eprintln("PASS pure_replay schema=2 seed=${PIN_SEED} clock_ns=${PIN_CLOCK_NS} font=${PIN_FONT} dpr=${PIN_DPR}")
+
+    // 2. Native Mac Metal offscreen readback lane
+    let c = vein_assets.Cache.new()
+    let stamp = asset_stamp(1u64)
+    let prepared = c.prepare(stamp, .Svg, source())?
+    let .Some(asset) = c.current(stamp, prepared) else { return 21u8 }
+    let report = vein_ui_engine.render_fixture_native(asset.pixels.view_of(), replay_snapshot()?)?
+    if report.code == 10u8 {
+        assert vein_ui_engine.active_renderer(.Mac, .Default, .Unavailable) == .Err(.Unavailable)
         std.sys.Stdio.eprintln("BLOCKED native_offscreen: unavailable; no observed renderer or pixels")
         return 10u8
     }
-    if report.code!=0u8 {return report.code}
-    if vein_ui_engine.active_renderer(.Mac,.Default,.Active(.Metal))!=.Ok(.Metal) {return 34u8}
+    if report.code != 0u8 { return report.code }
+    if vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) != .Ok(.Metal) { return 34u8 }
+    out_line("VEIN_REPLAY_BGRA_HEX=${report.bgra_hex}")
     std.sys.Stdio.eprintln("matched logical_snapshot ${report.trace}")
     std.sys.Stdio.eprintln("PASS native_offscreen backend=Metal adapter_identity=unverified physical_display=false pixels=76800 title_ink_pixels=${report.bright} red_asset_interior_tolerance=2")
     0u8
 }
-pub fn main()->u8 {
-    provide {ui.WindowHost,std.sys.SystemStdio} {
-        try {exercise()?} catch {_=>3u8}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        try { exercise()? } catch { _ => 3u8 }
     }
 }

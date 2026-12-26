@@ -6,7 +6,8 @@ pub fn render_fixture_declarations(slot:u32, value:str) -> Vec<vein_ui_engine.No
         vein_ui_engine.Node {key:"title",kind:.Text {label:"Render replay"},layout:ui.Box.fixed(128.0,20.0),paint:vein_ui_engine.NodePaint {color:.Some(ui.Color.srgb(255u8,255u8,255u8,1.0))}},
         vein_ui_engine.Node {key:"asset",kind:.Raster {slot},layout:ui.Box.fixed(16.0,16.0)},
         vein_ui_engine.Node {key:"run",kind:.Button {label:"Run",action:7u64},layout:ui.Box.fixed(72.0,24.0)},
-        vein_ui_engine.Node {key:"field",kind:.Field {label:"Name",value:value.clone()},layout:ui.Box.fixed(100.0,24.0)}
+        vein_ui_engine.Node {key:"field",kind:.Field {label:"Name",value:value.clone()},layout:ui.Box.fixed(100.0,24.0)},
+        vein_ui_engine.Node {key:"swatch",kind:.Rect,layout:ui.Box.fixed(24.0,12.0),paint:vein_ui_engine.NodePaint {bg:.Some(ui.Color.srgb(0u8,128u8,255u8,1.0))}}
     ] }]
 }
 priv fn render_fixture_id(key:str)->ui.Id { vein_ui_engine.node_id("panel",key) }
@@ -14,8 +15,10 @@ pub fn render_fixture_geometry(t:vein_ui_engine.Tree)->bool {
     let .Some(a)=t.rect_of(render_fixture_id("asset")) else {return false}
     let .Some(title)=t.rect_of(render_fixture_id("title")) else {return false}
     let .Some(button)=t.rect_of(render_fixture_id("run")) else {return false}
+    let .Some(swatch)=t.rect_of(render_fixture_id("swatch")) else {return false}
     a.w==16.0 && a.h==16.0 && title.w==128.0 && title.h==20.0 && button.w==72.0 && button.h==24.0 &&
-        a.y>=title.y+title.h && button.y>=a.y+a.h && t.label(render_fixture_id("run")).contains("Run")
+        swatch.w==24.0 && swatch.h==12.0 && a.y>=title.y+title.h && button.y>=a.y+a.h &&
+        swatch.y>=button.y+button.h && t.label(render_fixture_id("run")).contains("Run")
 }
 
 // Canonical ASCII logical snapshot intentionally omits process-unique window,
@@ -27,9 +30,10 @@ pub fn render_fixture_snapshot(t:vein_ui_engine.Tree)->str {
     let .Some(asset)=t.rect_of(render_fixture_id("asset")) else {return "missing"}
     let .Some(run)=t.rect_of(render_fixture_id("run")) else {return "missing"}
     let .Some(field)=t.rect_of(render_fixture_id("field")) else {return "missing"}
+    let .Some(swatch)=t.rect_of(render_fixture_id("swatch")) else {return "missing"}
     let title_label=t.label(render_fixture_id("title"));let button_label=t.label(render_fixture_id("run"));let field_label=t.label(render_fixture_id("field"))
     let value=t.value_of(render_fixture_id("field")) ?? "missing"
-    "schema=1 seed=constant clock_ns=1000000000 text=OutlineText dpr=1 viewport=160x120 title=${render_fixture_rect_text(title)} asset=${render_fixture_rect_text(asset)} run=${render_fixture_rect_text(run)} field=${render_fixture_rect_text(field)} title_label=$title_label button_label=$button_label field_label=$field_label value=$value"
+    "schema=1 seed=constant clock_ns=1000000000 text=OutlineText dpr=1 viewport=160x120 title=${render_fixture_rect_text(title)} asset=${render_fixture_rect_text(asset)} run=${render_fixture_rect_text(run)} field=${render_fixture_rect_text(field)} swatch=${render_fixture_rect_text(swatch)} title_label=$title_label button_label=$button_label field_label=$field_label value=$value"
 }
 pub fn render_fixture_replay_snapshot()->str fails {vein_ui_engine.KeyError} {
     let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)

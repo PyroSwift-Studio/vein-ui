@@ -1,81 +1,215 @@
 namespace vein_render_replay
 
 test "requested hardware or software is not an observed mode; absence and device loss are typed" {
-    assert vein_ui_engine.active_renderer(.Mac,.SoftwareDriverOnly,.Unavailable)==.Err(.Unsupported)
-    assert vein_ui_engine.active_renderer(.Mac,.Default,.Unavailable)==.Err(.Unavailable)
-    assert vein_ui_engine.active_renderer(.Mac,.Default,.Lost)==.Err(.DeviceLost)
-    assert vein_ui_engine.active_renderer(.Mac,.HardwareOnly,.Active(.Metal))==.Err(.UnverifiedAdapter)
-    assert vein_ui_engine.active_renderer(.Mac,.Default,.Active(.Metal))==.Ok(.Metal)
-    assert vein_ui_engine.active_renderer(.Windows,.SoftwareDriverOnly,.Unverified)==.Err(.UnverifiedAdapter)
-    assert vein_ui_engine.active_renderer(.Windows,.SoftwareDriverOnly,.Active(.D3D12Hardware))==.Err(.WrongMode)
-    assert vein_ui_engine.active_renderer(.Windows,.Default,.Active(.D3D12Warp))==.Ok(.D3D12Warp)
-    assert vein_ui_engine.active_renderer(.Linux,.HardwareOnly,.Active(.VulkanLavapipe))==.Err(.WrongMode)
-    assert vein_ui_engine.active_renderer(.Linux,.SoftwareDriverOnly,.Active(.VulkanLavapipe))==.Ok(.VulkanLavapipe)
-    assert vein_ui_engine.active_renderer(.Linux,.Default,.Active(.D3D12Warp))==.Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Unavailable) == .Err(.Unsupported)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Mac, .HardwareOnly, .Active(.Metal)) == .Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) == .Ok(.Metal)
+    assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Unverified) == .Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(.D3D12Hardware)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Active(.D3D12Warp)) == .Ok(.D3D12Warp)
+    assert vein_ui_engine.active_renderer(.Linux, .HardwareOnly, .Active(.VulkanLavapipe)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Linux, .SoftwareDriverOnly, .Active(.VulkanLavapipe)) == .Ok(.VulkanLavapipe)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Active(.D3D12Warp)) == .Err(.WrongMode)
 }
 
 test "logical replay snapshot is deterministic without fabricating presented receipts" {
-    let a=replay_snapshot()?
-    assert a!="missing" && a==replay_snapshot()? && a.contains("value=abc")
+    let a = replay_snapshot()?
+    assert a != "missing" && a == replay_snapshot()? && a.contains("value=abc") && a.contains("swatch=0.0,100.0,24.0,12.0")
+}
+
+test "full #19 public engine contract replay is deterministic across runs and emits complete snapshots" {
+    let r1 = run_contract_replay()?
+    let r2 = run_contract_replay()?
+    assert r1.bundle_json == r2.bundle_json
+    assert r1.trace_json == r2.trace_json
+    assert r1.semantic_json == r2.semantic_json
+    assert r1.geometry_resource_json == r2.geometry_resource_json
+    assert r1.negative_controls_json == r2.negative_controls_json
+    assert r1.bundle_json.contains("\"schema\":2")
+    assert r1.bundle_json.contains("\"clock_ns\":1000000000")
+    assert r1.bundle_json.contains("\"font\":\"OutlineText\"")
+    assert r1.bundle_json.contains("\"physical_hardware\":\"BLOCKED_OR_NOT_CLAIMED\"")
+    assert r1.bundle_json.contains("\"control\":\"stale_id\"")
+    assert r1.bundle_json.contains("\"control\":\"modal_occlusion\"")
+    assert r1.bundle_json.contains("\"control\":\"wrong_frame_stamp\"")
+    assert r1.bundle_json.contains("\"control\":\"wrong_edit_basis\"")
+    assert r1.bundle_json.contains("\"control\":\"missing_present\"")
+    assert r1.bundle_json.contains("\"control\":\"stale_resource_handle\"")
+    assert r1.bundle_json.contains("\"passed\":true")
+    assert !r1.bundle_json.contains("\"passed\":false")
 }
 
 test "mixed retained replay refuses stale edit, wrong fence, missing present, old lease and foreign owner" {
-    let cache=vein_assets.Cache.new()
-    let stamp1=asset_stamp(1u64)
-    let prepared=cache.prepare(stamp1,.Svg,source())?
-    assert cache.current(stamp1,prepared).is_some()
-    let leases=ui.render_plan.LeaseTracker.new(2u64,1u64,2u64)
-    let .Some(tex)=leases.bind(1u32,1u64) else {assert false;return}
-    let fence=ui.render_plan.submit(mut leases,plan(tex,1u64))?
-    let shell=ui.FakeShell {}
-    let t=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    let cache = vein_assets.Cache.new()
+    let stamp1 = asset_stamp(1u64)
+    let prepared = cache.prepare(stamp1, .Svg, source())?
+    assert cache.current(stamp1, prepared).is_some()
+    let leases = ui.render_plan.LeaseTracker.new(2u64, 1u64, 2u64)
+    let .Some(tex) = leases.bind(1u32, 1u64) else { assert false; return }
+    let fence = ui.render_plan.submit(mut leases, plan(tex, 1u64))?
+    let shell = ui.FakeShell {}
+    let t = vein_ui_engine.Tree.open(32u64, 160.0, 120.0)
     defer vein_ui_engine.Tree.close(move t)
-    t.input(.Tick {now_ns:1000000000u64})
-    t.commit_nodes(0u64,declarations(1u32,"abc"),mut shell,ui.OutlineText {})?
+    t.input(.Tick { now_ns: 1000000000u64 })
+    t.commit_nodes(0u64, declarations(1u32, "abc"), mut shell, ui.OutlineText {})?
     assert fixture_geometry(t)
-    let old=receipt(t,1u64,1u64)
+    let old = receipt(t, 1u64, 1u64)
     assert t.submit_present(old)
-    assert !t.confirm_present(ui.authority.Submission {stamp:old.stamp,device_gen:1u64,fence:2u64},.Displayed)
+    assert !t.confirm_present(ui.authority.Submission { stamp: old.stamp, device_gen: 1u64, fence: 2u64 }, .Displayed)
     assert t.control(id("run")).is_none() && t.control(id("field")).is_none()
-    assert t.confirm_present(old,.Displayed)
-    let .Some(pick)=t.control(id("run")) else {assert false;return}
+    assert t.confirm_present(old, .Displayed)
+    let .Some(pick) = t.control(id("run")) else { assert false; return }
     t.dispatch(pick)
-    assert t.take_action()==.Some(7u64)
-    let .Some(field)=t.control(id("field")) else {assert false;return}
+    assert t.take_action() == .Some(7u64)
+    let .Some(field) = t.control(id("field")) else { assert false; return }
     assert t.field_route(id("field")).is_none() // wrong/unfocused editor
-    t.input(.Focus {id:id("field")})
-    let .Some(route)=t.field_route(id("field")) else {assert false;return}
-    let edit=ui.FieldChange {operation:.Paste,selection:ui.FieldSelection {anchor:0u64,caret:3u64},text:"new",basis:.Some(route.text_rev)}
-    assert t.edit_field(field,edit) && t.value_of(id("field"))==.Some("new")
-    assert !t.edit_field(field,edit)
-    let _=t.step_frame(mut shell,ui.OutlineText {})
-    let dropped=receipt(t,1u64,2u64)
-    assert t.submit_present(dropped) && t.confirm_present(dropped,.Dropped)
-    assert !t.confirm_present(dropped,.Displayed)
-    assert vein_ui_engine.active_renderer(.Mac,.Default,.Lost)==.Err(.DeviceLost)
+    t.input(.Focus { id: id("field") })
+    let .Some(route) = t.field_route(id("field")) else { assert false; return }
+    let edit = ui.FieldChange { operation: .Paste, selection: ui.FieldSelection { anchor: 0u64, caret: 3u64 }, text: "new", basis: .Some(route.text_rev) }
+    assert t.edit_field(field, edit) && t.value_of(id("field")) == .Some("new")
+    assert !t.edit_field(field, edit)
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let dropped = receipt(t, 1u64, 2u64)
+    assert t.submit_present(dropped) && t.confirm_present(dropped, .Dropped)
+    assert !t.confirm_present(dropped, .Displayed)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost)
     assert leases.retire(tex) && leases.reclaim().is_none()
-    assert cache.current(asset_stamp(2u64),prepared).is_none()
-    assert try {let _=ui.render_plan.submit(mut leases,plan(tex,1u64))?;false} catch {ui.render_plan.PlanError.StaleTexture=>true,_=>false}
-    assert ui.render_plan.complete(mut leases,fence) && leases.reclaim()==.Some(tex)
-    assert !ui.render_plan.complete(mut leases,fence) && leases.reclaim().is_none()
+    assert cache.current(asset_stamp(2u64), prepared).is_none()
+    assert try { let _ = ui.render_plan.submit(mut leases, plan(tex, 1u64))?; false } catch { ui.render_plan.PlanError.StaleTexture => true, _ => false }
+    assert ui.render_plan.complete(mut leases, fence) && leases.reclaim() == .Some(tex)
+    assert !ui.render_plan.complete(mut leases, fence) && leases.reclaim().is_none()
     // No old-generation authority crosses the replacement Tree or lease.
-    let .Some(next)=leases.bind(1u32,2u64) else {assert false;return}
-    assert next!=tex && next.device_gen==2u64
-    let rebuilt=cache.prepare(asset_stamp(2u64),.Svg,source())?
-    assert cache.current(asset_stamp(2u64),rebuilt).is_some()
-    let fresh=vein_ui_engine.Tree.open(32u64,160.0,120.0)
+    let .Some(next) = leases.bind(1u32, 2u64) else { assert false; return }
+    assert next != tex && next.device_gen == 2u64
+    let rebuilt = cache.prepare(asset_stamp(2u64), .Svg, source())?
+    assert cache.current(asset_stamp(2u64), rebuilt).is_some()
+    let fresh = vein_ui_engine.Tree.open(32u64, 160.0, 120.0)
     defer vein_ui_engine.Tree.close(move fresh)
-    fresh.input(.Tick {now_ns:1000000000u64})
-    fresh.commit_nodes(0u64,declarations(1u32,"new"),mut shell,ui.OutlineText {})?
-    assert fixture_geometry(fresh) && !fresh.confirm_present(old,.Displayed)
+    fresh.input(.Tick { now_ns: 1000000000u64 })
+    fresh.commit_nodes(0u64, declarations(1u32, "new"), mut shell, ui.OutlineText {})?
+    assert fixture_geometry(fresh) && !fresh.confirm_present(old, .Displayed)
     fresh.dispatch(pick)
-    assert fresh.take_action().is_none() && !fresh.edit_field(field,edit)
-    let ok=receipt(fresh,2u64,1u64)
-    assert fresh.submit_present(ok) && fresh.confirm_present(ok,.Displayed)
-    let .Some(button)=fresh.control(id("run")) else {assert false;return}
+    assert fresh.take_action().is_none() && !fresh.edit_field(field, edit)
+    let ok = receipt(fresh, 2u64, 1u64)
+    assert fresh.submit_present(ok) && fresh.confirm_present(ok, .Displayed)
+    let .Some(button) = fresh.control(id("run")) else { assert false; return }
     fresh.dispatch(pick)
     assert fresh.take_action().is_none()
     fresh.dispatch(button)
-    assert fresh.take_action()==.Some(7u64)
-    assert fresh.value_of(id("field"))==.Some("new")
+    assert fresh.take_action() == .Some(7u64)
+    assert fresh.value_of(id("field")) == .Some("new")
+}
+
+test "presented geometry enforces DPR 2x edge rounding, NotPresented, Stale, and Hidden" {
+    let t = vein_ui_engine.Tree.open(32u64, 160.0, 120.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 2.0
+        font_scale: 1.0
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 160.0
+            logical_height: 120.0
+            pixel_width: 320u32
+            pixel_height: 240u32
+        })
+    })
+    t.input(.Tick { now_ns: PIN_CLOCK_NS })
+    t.commit_nodes(0u64, declarations(1u32, "abc"), mut shell, ui.OutlineText {})?
+    assert t.presented_geometry(id("asset")) == .Err(.NotPresented)
+
+    let s1 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 1u64, PIN_CLOCK_NS)
+    let .Ok(g_asset) = t.presented_geometry(id("asset")) else { assert false; return }
+    assert g_asset.scale_x == 2.0 && g_asset.scale_y == 2.0
+    assert g_asset.pixel_rect.left == 0i64 && g_asset.pixel_rect.top == 48i64
+    assert g_asset.pixel_rect.right == 32i64 && g_asset.pixel_rect.bottom == 80i64
+    assert t.presented_geometry_at(s1, id("asset")) is .Ok(_)
+
+    // Commit rev 2 & confirm -> s1 becomes stale; hiding returns Hidden
+    t.commit_nodes(1u64, declarations(1u32, "xyz"), mut shell, ui.OutlineText {})?
+    let _ = confirm_with_pinned_clock(mut t, 1u64, 1u64, 2u64, PIN_CLOCK_NS + PIN_CLOCK_STEP_NS)
+    assert t.presented_geometry_at(s1, id("asset")) == .Err(.Stale)
+    assert t.set_environment(vein_ui_engine.Environment {
+        visible: false
+        backing_scale: 2.0
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: 160.0
+            logical_height: 120.0
+            pixel_width: 320u32
+            pixel_height: 240u32
+        })
+    })
+    assert t.presented_geometry(id("asset")) == .Err(.Hidden)
+}
+
+test "focus restoration rejects replaced owner generation and recovers after target removal" {
+    let t = vein_ui_engine.Tree.open(64u64, 160.0, 180.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    t.input(.Tick { now_ns: PIN_CLOCK_NS })
+    t.commit_nodes(0u64, contract_declarations(1u32, "abc", true, false, true), mut shell, ui.OutlineText {})?
+    let s1 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 1u64, PIN_CLOCK_NS)
+    let .Some(extra_pick) = t.control(id("extra")) else { assert false; return }
+    assert t.request_focus(s1, id("extra")) is .Focused { .. }
+
+    // Unmount "extra"
+    t.commit_nodes(t.revision(), contract_declarations(1u32, "abc", true, false, false), mut shell, ui.OutlineText {})?
+    let s2 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 2u64, PIN_CLOCK_NS + PIN_CLOCK_STEP_NS)
+    assert t.validate_focus_target(id("extra")) == .Err(.NotMounted)
+    assert t.recover_focus(s2) is .Focused { id: _, .. }
+
+    // Re-mount "extra" -> same ui.Id, new Owner.gen -> old Pick must fail ReplacedOwner
+    t.commit_nodes(t.revision(), contract_declarations(1u32, "abc", true, false, true), mut shell, ui.OutlineText {})?
+    let s3 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 3u64, PIN_CLOCK_NS + PIN_CLOCK_STEP_NS * 2u64)
+    let .Some(new_extra_pick) = t.control(id("extra")) else { assert false; return }
+    assert new_extra_pick.target.owner.gen != extra_pick.target.owner.gen
+    assert t.restore_focus_checked(s3, extra_pick) == .Rejected { reason: .ReplacedOwner }
+    assert t.invoke_semantic_pick(extra_pick, .Activate) == .Err(.Stale)
+    assert t.invoke_semantic_action(s3, id("extra"), .Some(extra_pick.target.owner), .Press) == .Err(.ReplacedOwner)
+}
+
+test "semantic negative controls reject disabled, unsupported range press, and hidden surfaces" {
+    let t = vein_ui_engine.Tree.open(64u64, 220.0, 160.0)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+
+    let nodes: Vec<vein_ui_engine.Node> = [
+        vein_ui_engine.Node {
+            key: "panel"
+            kind: .Column
+            layout: ui.Box { w: .Fill, h: .Fill, gap: 4.0 }
+            children: [
+                vein_ui_engine.Node {
+                    key: "disabled_btn"
+                    kind: .Button { label: "Disabled", action: 1u64, enabled: false }
+                    layout: ui.Box.fixed(80.0, 24.0)
+                },
+                vein_ui_engine.Node {
+                    key: "slider"
+                    kind: .Button { label: "Volume", action: 2u64, enabled: true }
+                    layout: ui.Box.fixed(100.0, 24.0)
+                    semantics: .Some(ui.CompositeSem {
+                        role: .Range
+                        range: .Some(ui.RangeSem { min: 0u64, max: 10u64, value: 4u64, step: 2u64 })
+                    })
+                },
+            ]
+        }
+    ]
+    t.input(.Tick { now_ns: PIN_CLOCK_NS })
+    t.commit_nodes(0u64, move nodes, mut shell, ui.OutlineText {})?
+    let s1 = confirm_with_pinned_clock(mut t, 1u64, 1u64, 1u64, PIN_CLOCK_NS)
+
+    assert t.invoke_semantic_action(s1, id("disabled_btn"), .None, .Press) == .Err(.Disabled)
+    assert t.invoke_semantic_action(s1, id("slider"), .None, .Press) == .Err(.UnsupportedAction)
+    let .Ok(inc) = t.invoke_semantic_action(s1, id("slider"), .None, .Increment) else { assert false; return }
+    assert inc.semantic_action == .Some(.SetRange { id: id("slider"), action: 2u64, value: 6u64 })
+
+    assert t.set_environment(vein_ui_engine.Environment { visible: false })
+    assert t.frame_schedule().decision == .Hidden
+    assert t.semantic_snapshot() is .Err(.Hidden)
 }

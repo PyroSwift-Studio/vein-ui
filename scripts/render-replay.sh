@@ -77,4 +77,12 @@ if [[ "$mode" == --build-only ]]; then
     printf 'Logical/build-only; no native evidence. Offscreen command: python3 %q %q\n' "$repo/scripts/render-replay-offscreen.py" "$out/render-replay"
     exit 0
 fi
-python3 "$repo/scripts/render-replay-offscreen.py" "$out/render-replay" 2>&1 | tee "$out/native-run.txt"
+python3 "$repo/scripts/render-replay-offscreen.py" "$out/render-replay" --out-dir "$out/artifacts-1" 2>&1 | tee "$out/native-run.txt"
+python3 "$repo/scripts/render-replay-offscreen.py" "$out/render-replay" --out-dir "$out/artifacts-2" > "$out/native-run-2.txt" 2>&1
+cmp -s "$out/artifacts-1/replay_bundle.json" "$out/artifacts-2/replay_bundle.json"
+cmp -s "$out/artifacts-1/replay_trace.json" "$out/artifacts-2/replay_trace.json"
+cmp -s "$out/artifacts-1/semantic_snapshot.json" "$out/artifacts-2/semantic_snapshot.json"
+cmp -s "$out/artifacts-1/geometry_resource_snapshot.json" "$out/artifacts-2/geometry_resource_snapshot.json"
+cmp -s "$out/artifacts-1/offscreen.bgra" "$out/artifacts-2/offscreen.bgra"
+cmp -s "$out/artifacts-1/offscreen.png" "$out/artifacts-2/offscreen.png"
+printf 'Determinism check across independent runs: PASS (JSON/BGRA/PNG byte-identical)\n' | tee -a "$out/native-run.txt"

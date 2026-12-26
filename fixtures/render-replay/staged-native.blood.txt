@@ -2,7 +2,21 @@ namespace vein_ui_engine
 
 // Only staged into the disposable replay gate; the production Tree has no
 // raw offscreen forwarding method. No caller obtains or lends a Window/Tree.
-pub struct FixtureOffscreen {code:u8=0u8, trace:str="", bright:u64=0u64}
+pub struct FixtureOffscreen {code:u8=0u8, trace:str="", bright:u64=0u64, bgra_hex:str=""}
+
+priv fn hex_nibble(n:u8)->u8 {
+    if n<10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+priv fn encode_hex(bytes:[u8])->str {
+    let out:str=""
+    std.text.reserve(mut out,bytes.len*2u64)
+    for b in bytes {
+        out.push_byte(hex_nibble(b >> 4u8))
+        out.push_byte(hex_nibble(b & 15u8))
+    }
+    out
+}
 
 pub fn render_fixture_native(rgba:[u8],expected:str)->FixtureOffscreen needs {ui.WindowHost} fails {KeyError} {
     if rgba.len()!=1024u64 {return FixtureOffscreen {code:20u8}}
@@ -39,10 +53,14 @@ pub fn render_fixture_native(rgba:[u8],expected:str)->FixtureOffscreen needs {ui
         }
     }
     if bright==0u64 {return FixtureOffscreen {code:33u8}}
+    let .Some(swatch)=t.rect_of(render_fixture_id("swatch")) else {return FixtureOffscreen {code:36u8}}
+    let sw_at=((swatch.y+6.0).to_u64()*160u64+(swatch.x+12.0).to_u64())*4u64
+    if sw_at+3u64>=76800u64 || pixels[sw_at+3u64]!=255u8 {return FixtureOffscreen {code:37u8}}
+    let bgra_hex=encode_hex(pixels.view_of())
     // Unmount through the same model and flush before releasing native storage.
     t.commit_nodes(t.revision(),[],mut sh,ui.OutlineText {})?
     if t.prepared_stamp().is_none() {return FixtureOffscreen {code:35u8}}
     let _=sh.present_offscreen(mut t.scene,.Paint,false)
     sh.release_image(upload)
-    FixtureOffscreen {trace,bright}
+    FixtureOffscreen {trace,bright,bgra_hex}
 }
