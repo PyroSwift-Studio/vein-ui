@@ -1,0 +1,130 @@
+# Exceptional Windows queue Signal and present ledger: release blocker
+
+Scope: #122/#126 follow-up against Vein main
+`41beb31469a955a57350577e44523cbe0fee27b8`. This is a source audit and
+pure C decision fixture, **not** a production correction or native GPU test.
+Do not close either issue or #20 from it.
+
+## Actual source defect
+
+The pinned Windows host patch changes `ui_gpu_render` to return immediately
+with `UI_WIN_RECEIPT_DROPPED` on any failed queue Signal, even though
+`ExecuteCommandLists` already ran. Removed/reset receives special handling,
+but a generic failed HRESULT does not set device_lost or change
+`ring_fence[ri]` / `atlas_fence`. The next render can reach
+`wait_fence_value(g, g->ring_fence[ri])`, reuse the prior allocation and
+overwrite mapped upload bytes still owned by the GPU. It also creates a
+terminal receipt before actual completion, incompatible with retaining the
+armed frame's external resource lease. This is a P0 exceptional-path risk.
+
+Exact source anchors: `patches/blood-v0.0.22-win-host.patch` (Signal failure
+hunk), `patches/blood-v0.0.22-win-present-witness.patch` (post-Present
+witness and inflight registration). Pinned upstream
+`0d07ddcf89721ce27cff19f8a346029fc0f28937:pkg/ui/win/d3d12_win.c`:
+`wait_fence_value` 562, `wait_gpu_idle` 577, `release_gpu_objects` 912,
+`ui_gpu_destroy` 1053, `ui_gpu_recover_device_removed` 1107,
+ring/atlas waits 1545/1622, image/external/readback waits 1771/1798/1831/1865
+(line anchors refer to the immutable upstream file, not generated patch).
+
+## Correct ownership contract
+
+- Reserve a nonzero next fence value before executing, with room below the
+  reserved removal sentinel UINT64_MAX. Only the successful queue Signal
+  commits last_queued. Never substitute ID3D12Fence::Signal from CPU, infer
+  completion from Present or force a fake device_lost boolean.
+- After generic queue failure, keep the exact frame/resource ownership and
+  mark display authority ambiguous. One bounded rescue on the same queue and
+  same device generation may use a fresh monotonically increasing token.
+  A successful queue enqueue is not completion. Record the rescue target and
+  retire only after actual GetCompletedValue for that exact fence/generation
+  reaches it. Every admission/result/observation has an opaque nonzero queue/fence identity token in addition to the generation. A same-generation foreign fence or removal report cannot retire this owner. This conservative path reports Unknown presentation separately.
+- Double generic failure leaves the original work **unfenced**; preserve the
+  last known queue token. Neither a completed older fence nor even an
+  unrelated newer value proves the outstanding work. Disable resource reuse
+  on that owner; do not issue a terminal release until a later explicitly
+  reviewed same-generation drain proves completion or actual device removal
+  terminates it. The decision fixture currently admits only proven removal in
+  the quarantined state, deliberately no recovery shortcut.
+- GetCompletedValue UINT64_MAX is the documented device-removal sentinel,
+  not a very large successful completion. In the pure fixture a native
+  caller must separately prove actual same-generation removal on this exact owner; the bool is
+  not an action or an invented removal state. Cancellation allows resource
+  release under true device-loss rules, never displayed authority.
+- No forced RemoveDevice, driver restart, global settings, or unbounded
+  retries. A queue fence and exact DXGI presented witness remain independent.
+
+Primary references:
+- https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandqueue-signal
+- https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-getcompletedvalue
+- https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-getdeviceremovedreason
+- https://learn.microsoft.com/en-us/windows/desktop/direct3d12/user-mode-heap-synchronization
+
+## Why a production one-line fix is a no-go
+
+Even if render alone retries successfully, the upstream `wait_gpu_idle`
+void helper can silently return after a failed fresh Signal and callers
+continue resource destruction. `wait_fence_value` also assumes a successful
+event wait even if its wait result fails; on SetEventOnCompletion failure its
+fallback spins. A genuine generic error is not device removal. The recovery
+path calls `release_gpu_objects(g,old_removed)` and then acquires a newer
+shared generation; it is unsafe to treat a fake lost flag as proof that old
+queue work is gone. Conversely, forcing removal of an app-shared D3D device
+could invalidate other windows. Not acceptable without ownership proof.
+
+Required next change is a coordinated small set of ownership APIs, before
+actual fault injection on GPU:
+1. Add typed queue/drain result (Completed, DeviceRemoved, Pending,
+   Unfenced) and return it through render plus every allocator/atlas reuse
+   path; owner refuses or defers on all uncertain results. Add deterministic
+   mock Queue::Signal and GetCompletedValue; test same queue rescue, old and
+   foreign fence, failed wait, actual removal and no display promotion.
+2. Audit resize/target rebuild, image/external descriptor destruction,
+   readback staging, release_gpu_objects, ui_gpu_destroy and recovery.
+   All retain ownership until proven retirement; unresolved close requires
+   explicit bounded deferred-owner lifetime with no unbounded leaks or
+   freeing in-flight work. Test two windows sharing a generation, only one
+   quarantined, no impact to unrelated session, then terminal release of
+   each exact resource once. Do not ship until this contract is implemented.
+3. Keep native enqueue authority revoked during ambiguity and extend existing
+   #126 tests with the exceptional retirement path. No CPU-side fabricated
+   display timestamp or synthetic GPU fence.
+
+## Windows live ledger remains incomplete (historical base and current recheck)
+
+At base 41beb31, `fixtures/win-ime-uia/win_gate_integrity.py` expressly keeps
+`live_receipt_ledger_verified=False`; exact counts, requested duration and
+terminal markers are insufficient. The pinned native live fixture uses
+same-device terminal receipts to reduce the pending count; it has no full
+per-present key ledger. Preserve negative evidence and never change the flag
+without exact lists.
+
+At base 41beb31, the proposed next fixture was to emit each submitted tuple (host, device generation,
+layer generation, window, revision, submit serial, actual queue token) and
+each terminal receipt keyed to that tuple; duplicate, foreign, early and
+missing keys refuse. Retire GPU ownership separately from exact presentation
+observation. Store a native independent elapsed wall witness; counts alone
+cannot qualify. Keep physical 60Hz/scanout and two-hour gate distinct; no
+native test in this design fixture.
+
+## This fixture's limited result
+
+`fixtures/win-host/signal_retirement_model.{h}` and
+`signal_retirement_model_test.c` are standalone decision fixtures, not
+compiled into any production package. Existing Windows Clang, C11,
+-Wall -Wextra -Werror. Seven groups passed: normal exact fence, one rescue,
+double failure quarantine, actual removal cancellation, wrap/sentinel,
+foreign generation, same-generation foreign opaque queue/fence owner. No actual D3D API calls, HWND creation, user data,
+or driver mutation. No native exceptional Signal claim. Full P0 remains OPEN.
+
+### Main recheck after #135
+
+Main advanced to 74418307d7ca646fe3c2e272cb966cb6c383f28d during this
+audit. The strict live and bench verifier now invokes verify_pipe_ledger for
+exact records, and the physical display status remains
+BLOCKED_PHYSICAL_SCANOUT_NOT_ESTABLISHED. The prior hardcoded false is
+historical, not the current source. #135 replaces that proposed verifier;
+do not duplicate it. Native RDP historical NO-GO remains separate. The
+win-host, win-present-witness and win-input-authority patch Git blobs are
+unchanged across these two heads; the exceptional Signal ownership defect
+and decision fixture still apply. A qualifying actual live/physical ledger
+and integrated exceptional GPU ownership are still not established here.
