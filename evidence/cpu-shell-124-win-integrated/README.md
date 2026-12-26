@@ -1,0 +1,7 @@
+# Combined native CPU shell and strict text proof
+
+Exact tested afe70f768b9d267b47d9984b0e03bdf0f5e5305d tree 3dbf574259a57b3f36efbb7d84d04ddda71db86c, integrating separately reviewed rounded 1be0a70 and text c354957; exact pin/hash stage, two strict C23 compilations and both native test runs exit0. Prior pre-final compile failed only fixture missing canonical clip flag header, fixed in final text source. Shell exe SHA256 86d0c7bf920aa107e2913ee7f47805cf9ae2ec277af5892f9d8746620af00ccd, strict text exe c05f23db3c10d84e6c1fe9d12ca50f7397c6688d1e50c7c70cd535896e65a3cd. Owned shell/text process count afterward 0.
+
+Strict text native glyph pixels regular260, medium316, mono411, CJK fallback435, dot/arrow410, ellipsis350; exact ellipsis-only raster, LTR glyph cluster ownership including leading spaces, malformed/reserved face/unsupported Unicode/failed partial raster refusals, banded no-clip sentinel and unbanded malformed atomic rejection, positive subpoint clip refusal at2x, true zero clipping, fresh recovery. Rounded edge225/189 at1x/2x, indexed clip/corners/premul/invalid radii/frost/zero indexed stroke clip atomic refusal. Earlier CPU-specific read-only ingress, reserved face, partial raster failure, exact existing HWND paint and no GPU fence/display authority passed.
+
+Anonymous raw native.txt SHA 7b89e74922520de051b053bc1a6d41e2b01b9eed9340709ed7ae7236bb8d5dce, text.txt SHA 035463bbe5d7d70b531e70ba1ab918560d8dad17583188aa32a8e7c1f1f2d39b. Exact bytes retained. Scoped diagnostic GO only.
