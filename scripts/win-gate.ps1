@@ -44,10 +44,20 @@ if ($BadRefs) {
     throw "FAIL: engine/*.blood must remain 100% portable without Window/Win/Mac host references"
 }
 
-$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path $Repo "build" }
+# The staged SDK must not sit inside another Git worktree: `git apply` can
+# otherwise silently skip paths relative to its ancestor repository.
+$WorkRoot = if (-not [string]::IsNullOrWhiteSpace($Work)) { Join-Path $Work "build" } else { Join-Path ([IO.Path]::GetTempPath()) "vein-win-gate20" }
 New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
+$WorkRoot = (Resolve-Path -LiteralPath $WorkRoot).Path
+$Ancestor = Get-Item -LiteralPath $WorkRoot
+while ($null -ne $Ancestor) {
+    if (Test-Path -LiteralPath (Join-Path $Ancestor.FullName ".git")) {
+        throw "Native gate workspace must be outside a Git worktree: $($Ancestor.FullName)"
+    }
+    $Ancestor = $Ancestor.Parent
+}
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
-$Out = Join-Path $WorkRoot "win-gate-$Stamp"
+$Out = Join-Path $WorkRoot ("win-gate-$Stamp-" + [guid]::NewGuid().ToString("N"))
 $Ws = Join-Path $Out "ws"
 New-Item -ItemType Directory -Force -Path $Ws | Out-Null
 Write-Host "Evidence directory: $Out"
@@ -313,4 +323,4 @@ if ($SoakLabel -eq "COMPLETE_2H_SOAK" -and
 if ($RunnerExit -ne 0 -or -not $Report.verdict.strict_scoped_evidence_pass) {
     throw "Windows #20 scoped gate failed (soak_status=$SoakLabel measured_ns=$ElapsedNs; live_ledger=$($Report.verdict.live_receipt_ledger_verified))"
 }
-Write-Host "WIN_GATE_20_SCOPED_OK soak_status=$SoakLabel measured_ns=$ElapsedNs physical_display=BLOCKED_NO_DXGI_PRESENT_WITNESS json=$JsonReport"
+Write-Host "WIN_GATE_20_SCOPED_OK soak_status=$SoakLabel measured_ns=$ElapsedNs physical_display=BLOCKED_PHYSICAL_SCANOUT_NOT_ESTABLISHED json=$JsonReport"

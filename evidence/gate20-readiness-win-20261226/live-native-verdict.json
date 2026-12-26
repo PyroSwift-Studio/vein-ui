@@ -1,0 +1,40 @@
+{
+  "exit_code": 1,
+  "timed_out": false,
+  "cleanup_verified": true,
+  "process_wall_s": 15.265999999995984,
+  "marker_order": true,
+  "summary": {
+    "wall_ns": "14908269300",
+    "frames": "900",
+    "receipts": "444",
+    "intervals": "443",
+    "dt_p50_ns": "31250000",
+    "dt_p95_ns": "31250000",
+    "dt_p99_ns": "62500000",
+    "jank_16_7ms": "443",
+    "step_p95_ns": "890600",
+    "rss_bytes": "76828672"
+  },
+  "ledger_verified": false,
+  "header": [
+    {
+      "host": "4294967297",
+      "device": "1",
+      "layer": "1",
+      "window": "1",
+      "submitted": "447",
+      "terminal": "445"
+    }
+  ],
+  "submitted_count": 447,
+  "terminal_count": 445,
+  "status_counts": {
+    "1": 444,
+    "2": 0,
+    "3": 1
+  },
+  "cadence_pass": false,
+  "physical_qualification": false,
+  "positive_timestamp_span_ns": 14000000000
+}

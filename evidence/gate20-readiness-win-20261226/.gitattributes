@@ -1,0 +1,4 @@
+*.stdout -text whitespace=cr-at-eol
+*.stderr -text whitespace=cr-at-eol
+*.json -text whitespace=cr-at-eol
+raw.sha256 -text whitespace=cr-at-eol

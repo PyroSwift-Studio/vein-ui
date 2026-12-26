@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import os
 import re
 import selectors
@@ -164,6 +165,67 @@ def verified_idle_native(lines: list[str]) -> tuple[bool, dict[str, str]]:
     }, native or {}
 
 
+def verified_idle_sample(result: dict, requested_seconds: int) -> bool:
+    """Require native idle duration and counters plus the measured CPU window."""
+    lines = result["lines"]
+    ready = [i for i, line in enumerate(lines) if line.startswith("IDLE_READY ")]
+    done = [i for i, line in enumerate(lines) if line.startswith("IDLE_DONE ")]
+    native = [i for i, line in enumerate(lines) if line.startswith("IDLE_NATIVE ")]
+    end = [i for i, line in enumerate(lines) if line.startswith("IDLE_WINDOW_END ")]
+    if not (requested_seconds > 0 and len(ready) == len(end) == len(done) == len(native) == 1
+            and ready[0] < end[0] < done[0] < native[0]):
+        return False
+    ready_receipt = unique_kv(lines[ready[0]]) or {}
+    if (set(ready_receipt) != {"submits0", "encodes0", "native_link", "needs_disarm"}
+            or ready_receipt["native_link"] != "1" or ready_receipt["needs_disarm"] != "0"):
+        return False
+    try:
+        if int(ready_receipt["submits0"]) < 0 or int(ready_receipt["encodes0"]) < 0:
+            return False
+    except ValueError:
+        return False
+    receipt = unique_kv(lines[done[0]]) or {}
+    cpu = result.get("window_cpu_pct")
+    host_wall = result.get("wall_ns")
+    try:
+        native_wall = int(receipt["wall_ns"])
+    except (KeyError, ValueError):
+        return False
+    marker_rows = result.get("idle_markers", [])
+    if not isinstance(marker_rows, list) or len(marker_rows) != 3:
+        return False
+    offsets = []
+    for row, index in zip(marker_rows, (ready[0], end[0], done[0])):
+        if not isinstance(row, dict) or set(row) != {"line_index", "observed_ns"} or row["line_index"] != index:
+            return False
+        offsets.append(row["observed_ns"])
+    sample = result.get("cpu_window", {})
+    if not isinstance(sample, dict) or set(sample) != {"start_ns", "end_ns", "duration_ns"}:
+        return False
+    a, b, duration = sample["start_ns"], sample["end_ns"], sample["duration_ns"]
+    if not all(type(v) is int and v >= 0 for v in (*offsets, a, b, duration)):
+        return False
+    ready_ns, end_ns, done_ns = offsets
+    tolerance = 500_000_000  # 150ms sampling cadence + 50ms select/poll jitter
+    end_receipt = unique_kv(lines[end[0]])
+    if not (end_receipt == {"wall_ns": str(native_wall)}
+            and ready_ns <= a < b <= end_ns <= done_ns
+            and duration == b - a
+            and duration >= requested_seconds * 1_000_000_000 - tolerance
+            and a - ready_ns <= tolerance and end_ns - b <= tolerance
+            and abs((end_ns - ready_ns) - native_wall) <= tolerance):
+        return False
+    return (
+        result.get("exit_code") == 0 and result.get("cleanup_verified") is True
+        and native_wall >= requested_seconds * 1_000_000_000
+        and isinstance(host_wall, int) and not isinstance(host_wall, bool) and host_wall >= max(native_wall, done_ns)
+        and all(receipt.get(key) == "0" for key in ("submits_delta", "encodes_delta", "leaked_leases", "leaked_gpu"))
+        and receipt.get("disarmed") == "1" and verified_idle_native(lines)[0]
+        and isinstance(cpu, (int, float)) and not isinstance(cpu, bool)
+        and math.isfinite(cpu) and 0 <= cpu <= CEILINGS["idle_cpu_pct"]
+    )
+
+
 def unique_kv(line: str) -> dict[str, str] | None:
     """Reject malformed or duplicate receipt keys instead of taking the last."""
     out: dict[str, str] = {}
@@ -287,6 +349,25 @@ def complete_frame_sample(summary: dict[str, str], expected_frames: int) -> bool
         return False
 
 
+def verified_live_sample(summary: dict[str, str], expected_frames: int) -> bool:
+    """Counts alone cannot pass a 60 Hz duration/cadence measurement."""
+    try:
+        floor_ns = max(1, expected_frames * 1_000_000_000 // 60 - 16_666_667)
+        return (complete_frame_sample(summary, expected_frames)
+                and int(summary["wall_ns"]) >= floor_ns
+                and 0 < int(summary["dt_p95_ns"]) <= int(CEILINGS["frame_interval_p95_ms"] * 1_000_000))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def verified_zero_leaks(*summaries: dict[str, str]) -> bool:
+    """Missing counters are unknown, never an implicit successful zero."""
+    try:
+        return bool(summaries) and all(int(row[key]) == 0 for row in summaries for key in ("leaked_leases", "leaked_gpu"))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def run_phase_with_probe(
     exe: str,
     env_overrides: dict[str, str],
@@ -312,6 +393,8 @@ def run_phase_with_probe(
     stderr_chunks: list[bytes] = []
     stdout_buffer = bytearray()
     soak_markers: list[dict[str, int]] = []
+    idle_markers: list[dict[str, int]] = []
+    idle_window_ended = False
     captured_bytes = 0
     next_cpu_probe_ns = t_wall0
     next_soak_tick = 0
@@ -354,16 +437,21 @@ def run_phase_with_probe(
     def note_line(raw: bytes, observed_ns: int) -> None:
         nonlocal ri_ready, t_ready, ri_last, t_last, ready_seen_ns, last_progress_ns, soak_summary_seen
         nonlocal next_soak_tick, previous_soak_frames, previous_soak_elapsed, failure_reason
+        nonlocal idle_window_ended
         line = raw.decode("utf-8", errors="replace").rstrip("\r")
         index = len(lines)
         lines.append(line)
         if line.startswith(("SOAK_READY ", "SOAK_TICK ", "SOAK_SUMMARY ")):
             soak_markers.append({"line_index": index, "observed_ns": observed_ns - t_wall0})
-        if ready_prefix and line.startswith(ready_prefix) and ready_seen_ns is None:
+        if ready_prefix == "IDLE_READY" and line.split(" ", 1)[0] in ("IDLE_READY", "IDLE_WINDOW_END", "IDLE_DONE"):
+            idle_markers.append({"line_index": index, "observed_ns": observed_ns - t_wall0})
+            if line.split(" ", 1)[0] != "IDLE_READY":
+                idle_window_ended = True
+        if ready_prefix and line.split(" ", 1)[0] == ready_prefix and ready_seen_ns is None:
             ready_seen_ns = observed_ns
             last_progress_ns = observed_ns
             ri_ready = read_proc_rusage(proc.pid)
-            t_ready = observed_ns if ri_ready is not None else None
+            t_ready = time.monotonic_ns() if ri_ready is not None else None
             ri_last = ri_ready
             t_last = t_ready
         if line.startswith("SOAK_TICK ") and progress_timeout_s is not None:
@@ -456,13 +544,13 @@ def run_phase_with_probe(
                 read_events(sel.select(timeout=0.05))
             now_ns = time.monotonic_ns()
             if failure_reason is None:
-                if (ready_prefix is None or ready_seen_ns is not None) and now_ns >= next_cpu_probe_ns:
+                if not idle_window_ended and (ready_prefix is None or ready_seen_ns is not None) and now_ns >= next_cpu_probe_ns:
                     next_cpu_probe_ns = now_ns + 150_000_000
                     ri_cur = read_proc_rusage(proc.pid)
                     if ri_cur is not None:
-                        ri_last, t_last = ri_cur, now_ns
+                        ri_last, t_last = ri_cur, time.monotonic_ns()
                         if ri_ready is None:
-                            ri_ready, t_ready = ri_cur, now_ns
+                            ri_ready, t_ready = ri_cur, t_last
                 if (not fp_taken and sample_footprint_after_s is not None and t_ready is not None
                     and now_ns - t_ready >= int(sample_footprint_after_s * 1e9)):
                     remaining = (deadline_ns - now_ns) / 1e9
@@ -512,6 +600,8 @@ def run_phase_with_probe(
         "cleanup_verified": cleanup_verified, "signal_errors": signal_errors,
         "lines": lines, "stderr": b"".join(stderr_chunks).decode("utf-8", errors="replace"),
         "soak_markers": soak_markers, "wall_ns": wall_ns,
+        "idle_markers": idle_markers,
+        "cpu_window": {"start_ns": t_ready - t_wall0, "end_ns": t_last - t_wall0, "duration_ns": t_last - t_ready} if cpu_window_pct is not None else None,
         "total_cpu_ns": total_cpu_ns, "total_cpu_pct": total_cpu_pct,
         "window_cpu_pct": cpu_window_pct, "ru_maxrss_bytes": maxrss_bytes,
         "rusage_last": ri_last, "footprint": fp_sample,
@@ -610,8 +700,10 @@ def main() -> int:
     native_idle_pass, native_idle = verified_idle_native(idle_res["lines"])
     if not native_idle_pass:
         all_passed = False
-    idle_cpu = idle_res["window_cpu_pct"] if idle_res["window_cpu_pct"] is not None else idle_res["total_cpu_pct"]
-    print(f"IDLE_CPU_TELEMETRY idle_single_core_pct={idle_cpu:.3f}% ceiling={CEILINGS['idle_cpu_pct']}% footprint={idle_res['footprint']}")
+    idle_cpu = idle_res["window_cpu_pct"]
+    idle_cpu_label = f"{idle_cpu:.3f}%" if idle_cpu is not None else "UNMEASURED"
+    idle_sample_pass = verified_idle_sample(idle_res, args.idle_seconds)
+    print(f"IDLE_CPU_TELEMETRY idle_single_core_pct={idle_cpu_label} total_diagnostic_pct={idle_res['total_cpu_pct']:.3f}% ceiling={CEILINGS['idle_cpu_pct']}% footprint={idle_res['footprint']}")
     report["phases"]["idle"] = {
         "exit_code": idle_res["exit_code"],
         "native_exit_code": idle_res["native_exit_code"],
@@ -624,6 +716,12 @@ def main() -> int:
         "native_idle": native_idle,
         "native_idle_pass": native_idle_pass,
         "idle_cpu_pct": idle_cpu,
+        "window_cpu_measured": idle_cpu is not None,
+        "total_cpu_pct_diagnostic": idle_res["total_cpu_pct"],
+        "process_wall_ns": idle_res["wall_ns"],
+        "idle_markers": idle_res.get("idle_markers", []),
+        "cpu_window": idle_res.get("cpu_window"),
+        "idle_sample_pass": idle_sample_pass,
         "ru_maxrss_bytes": idle_res["ru_maxrss_bytes"],
         "rusage_last": idle_res["rusage_last"],
         "footprint": idle_res["footprint"],
@@ -757,15 +855,16 @@ def main() -> int:
     verdict = {
         "cold_p95_pass": 0 < cold_p95_ms <= CEILINGS["cold_p95_ms"],
         "input_p95_pass": 0 < input_p95_ms <= CEILINGS["input_p95_ms"],
-        "idle_cpu_pass": idle_cpu <= CEILINGS["idle_cpu_pct"],
+        "idle_cpu_pass": idle_sample_pass,
         "live_frame_sample_complete": complete_frame_sample(live_done, args.live_seconds * 60),
-        "live_cpu_pass": live_cpu <= CEILINGS["live_cpu_pct"] and complete_frame_sample(live_done, args.live_seconds * 60),
+        "live_cpu_pass": live_res["window_cpu_pct"] is not None and 0 <= live_cpu <= CEILINGS["live_cpu_pct"] and verified_live_sample(live_done, args.live_seconds * 60),
+        "live_cadence_duration_pass": verified_live_sample(live_done, args.live_seconds * 60),
         "sync_pingpong_60hz_target_pass": 0 < sync_p95_ms <= CEILINGS["frame_interval_p95_ms"] and sync_burst.get("frames") == "60" and sync_burst.get("failed") == "0",
         "pipelined_frame_sample_complete": complete_frame_sample(pipe_burst, 60),
         "pipelined_60hz_target_pass": 0 < pipe_p95_ms <= CEILINGS["frame_interval_p95_ms"] and complete_frame_sample(pipe_burst, 60),
         "cycles_100_pass": complete_cycle_sample(cyc_res),
         "rss_pass": 0 < peak_rss_mib <= CEILINGS["max_rss_mib"],
-        "zero_leaks_pass": (leaked_leases == 0 and leaked_gpu == 0),
+        "zero_leaks_pass": verified_zero_leaks(bench_mem, idle_done, cycles_sum, soak_sum),
         "soak_receipt_pass": soak_ok,
         "full_2h_soak_complete": full_soak_complete,
     }
@@ -774,7 +873,7 @@ def main() -> int:
     print("\n=== #20 MAC DESKTOP GATE SUMMARY ===")
     print(f"Cold Start p95         : {cold_p95_ms:.2f} ms (ceiling <= {CEILINGS['cold_p95_ms']:.1f} ms) -> {'PASS' if verdict['cold_p95_pass'] else 'FAIL'}")
     print(f"Input-to-Visible p95   : {input_p95_ms:.2f} ms (ceiling <= {CEILINGS['input_p95_ms']:.1f} ms) -> {'PASS' if verdict['input_p95_pass'] else 'FAIL'}")
-    print(f"Idle Single-Core CPU   : {idle_cpu:.3f}% (ceiling <= {CEILINGS['idle_cpu_pct']:.1f}%) -> {'PASS' if verdict['idle_cpu_pass'] else 'FAIL'}")
+    print(f"Idle Single-Core CPU   : {idle_cpu_label} (ceiling <= {CEILINGS['idle_cpu_pct']:.1f}%) -> {'PASS' if verdict['idle_cpu_pass'] else 'FAIL'}")
     print(f"Live 60Hz CPU          : {live_cpu:.3f}% (ceiling <= {CEILINGS['live_cpu_pct']:.1f}%) -> {'PASS' if verdict['live_cpu_pass'] else 'FAIL'}")
     print(f"Live Frame Sample       : {live_done.get('receipts', '?')} receipts including warmup for {args.live_seconds * 60} planned frames -> {'COMPLETE' if verdict['live_frame_sample_complete'] else 'INCOMPLETE'}")
     print(f"Pipelined Frame Sample  : {pipe_burst.get('receipts', '?')} receipts including warmup for 60 planned frames -> {'COMPLETE' if verdict['pipelined_frame_sample_complete'] else 'INCOMPLETE'}")

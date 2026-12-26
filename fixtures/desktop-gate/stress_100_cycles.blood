@@ -1465,6 +1465,7 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
         let _ = s.poll_receipt()
     }
     let wall_ns = std.perf.now_ns() - t0
+    log_out("IDLE_WINDOW_END wall_ns=$wall_ns")
     let submits_delta = s.cmd_submits - submits0
     let encodes_delta = s.window.core.presented - encodes0
     let native_after = ui.MacReceiptHost.gate_idle_state(s.host_handle)

@@ -1,11 +1,13 @@
 """Evidence-only checks for the Windows native resource gate.
 
-D3D12 fence poll receipts are NOT a physically displayed frame witness.
+An exact DXGI statistics receipt is not physical scanout qualification.
 This module is pure so absence/shortfall cases can be tested without a GPU.
 """
 from __future__ import annotations
 
 from math import isfinite
+
+NOMINAL_PERIOD_NS = 16_666_667
 
 
 def ordered_markers_once(lines: list[str], *markers: str) -> bool:
@@ -53,8 +55,11 @@ def _cpu(phase: dict, key: str, ceiling: float) -> bool:
 def _trials(phase: dict, prefix: str, count: int) -> bool:
     summary = phase.get(prefix + "_summary", {})
     trials = phase.get(prefix + "_trials", [])
+    timings = sorted(_counter(trial, "ns") or 0 for trial in trials)
+    p95 = timings[(count * 95 + 99) // 100 - 1] if len(timings) == count else None
     return (
-        len(trials) == count
+        p95 is not None and _counter(summary, "p95_ns") == p95
+        and len(trials) == count
         and {_counter(trial, "idx") for trial in trials} == set(range(count))
         and all(_counter(trial, "ok") == 1 and _count_at_least(trial, "ns", 1) for trial in trials)
         and _counter(summary, "trials") == count
@@ -82,6 +87,91 @@ def _continuous_soak(phase: dict, elapsed_ns: int, final_frames: int) -> bool:
             return False
         prior_elapsed, prior_frames = elapsed, frames
     return prior_frames == final_frames and abs(prior_elapsed - elapsed_ns // 1_000_000_000) <= 1
+
+def collect_pipe_ledger(lines: list[str]) -> dict:
+    """Preserve each exact native submit and terminal record, never synthesize rows."""
+    expected = {
+        "PIPE_LEDGER": {"host", "device", "layer", "window", "submitted", "terminal"},
+        "PIPE_SUBMIT": {"serial", "revision"},
+        "PIPE_TERMINAL": {"host", "device", "layer", "window", "serial", "revision", "status", "flags", "presented_ns"},
+    }
+    rows: dict[str, list[dict]] = {key: [] for key in expected}
+    invalid = False
+    for line in lines:
+        parts = line.split()
+        if not parts or parts[0] not in expected:
+            continue
+        marker = parts[0]
+        fields = {}
+        for token in parts[1:]:
+            key, sep, value = token.partition("=")
+            if not sep or key in fields:
+                invalid = True
+                continue
+            fields[key] = value
+        if set(fields) != expected[marker]:
+            invalid = True
+        rows[marker].append(fields)
+    return {
+        "invalid": invalid,
+        "headers": rows["PIPE_LEDGER"],
+        "submitted": rows["PIPE_SUBMIT"],
+        "terminal": rows["PIPE_TERMINAL"],
+    }
+
+
+def verify_pipe_ledger(ledger: dict, frames: int, summary: dict) -> bool:
+    """A complete exact warmup plus N witnessed presentations in submit order.
+
+    Terminal arrival may reorder, but the displayed timestamps must increase by
+    submitted serial. Injected/non-atomic/fence-only records never qualify.
+    """
+    if frames <= 0 or ledger.get("invalid") is not False:
+        return False
+    headers, submitted, terminal = (ledger.get(k, []) for k in ("headers", "submitted", "terminal"))
+    n = frames + 1
+    if len(headers) != 1 or len(submitted) != n or len(terminal) != n:
+        return False
+    h = headers[0]
+    identity = tuple(_counter(h, k) for k in ("host", "device", "layer", "window"))
+    if any(not v for v in identity) or identity[-1] != 1 or _counter(h, "submitted") != n or _counter(h, "terminal") != n:
+        return False
+    keys = [(_counter(row, "serial"), _counter(row, "revision")) for row in submitted]
+    if any(not serial or not rev for serial, rev in keys):
+        return False
+    if any(b[0] != a[0] + 1 or b[1] != a[1] + 1 for a, b in zip(keys, keys[1:])):
+        return False
+    by_key = {}
+    for row in terminal:
+        key = (_counter(row, "serial"), _counter(row, "revision"))
+        pt = _counter(row, "presented_ns")
+        if (tuple(_counter(row, k) for k in ("host", "device", "layer", "window")) != identity
+                or key in by_key or _counter(row, "status") != 1 or _counter(row, "flags") != 1 or not pt):
+            return False
+        by_key[key] = pt
+    if set(by_key) != set(keys):
+        return False
+    times = [by_key[key] for key in keys]
+    intervals = [b - a for a, b in zip(times, times[1:])]
+    if any(dt <= 0 for dt in intervals):
+        return False
+    # The first timestamp is warmup; the requested frames themselves span
+    # N-1 intervals. Allow one further period for endpoint phase/drain, but
+    # never accept a compressed or wrong-unit ledger against a long wall.
+    wall_ns = _counter(summary, "wall_ns")
+    tolerance = 2 * NOMINAL_PERIOD_NS
+    span_ns = times[-1] - times[0]
+    active_span_ns = times[-1] - times[1]
+    if (wall_ns is None or wall_ns <= 0
+            or active_span_ns < max(0, frames * NOMINAL_PERIOD_NS - tolerance)
+            or active_span_ns < max(0, wall_ns - tolerance)
+            or span_ns < max(1, wall_ns - tolerance)
+            or span_ns > wall_ns + tolerance):
+        return False
+    p95 = sorted(intervals)[(frames * 95 + 99) // 100 - 1]
+    return (_counter(summary, "frames") == frames and _counter(summary, "receipts") == n
+            and _counter(summary, "intervals") == frames and _counter(summary, "dt_p95_ns") == p95)
+
 
 def audit_native_evidence(report: dict, ceilings: dict) -> dict:
     """Fail closed on absent records, skipped work and requested-only durations."""
@@ -144,11 +234,9 @@ def audit_native_evidence(report: dict, ceilings: dict) -> dict:
         and _counter(live_done, "intervals") == target_frames
         and _count_at_least(live_done, "wall_ns", live_floor_ns)
     )
-    # Counts alone do not prove an exact ledger. The pinned diagnostic uses
-    # same-device terminal receipts to decrement in-flight count, without
-    # matching each submitted serial/stamp/layer. Until a native exact ledger
-    # exists, retain its measurements for diagnosis but never score it green.
-    live_receipt_ledger_verified = False
+    live_receipt_ledger_verified = verify_pipe_ledger(live.get("pipe_ledger", {}), target_frames, live_done)
+    bench_receipt_ledger_verified = verify_pipe_ledger(bench.get("pipe_ledger", {}), 60, bench.get("pipe_burst", {}))
+    bench_pipe_cadence_pass = _timing(bench.get("pipe_burst", {}), "dt_p95_ns", int(ceilings["frame_interval_p95_ms"] * 1_000_000))
     cycles_completed = (
         _counter(cycle_sum, "completed") == ceilings["window_cycles"]
         and _counter(cycle_sum, "target") == ceilings["window_cycles"]
@@ -170,9 +258,8 @@ def audit_native_evidence(report: dict, ceilings: dict) -> dict:
         and live_completed and cycles_completed
         and _trials(bench, "cold", 10) and _trials(bench, "input", 20)
     )
-    # Even a green scoped fence/CPU run cannot establish physical display
-    # timing: the pinned host marks DISPLAYED when its D3D12 fence is ready.
-    # Do not claim the formal #20 qualification from this harness.
+    # Exact DXGI frame statistics are now distinct from fence retirement.
+    # This report still cannot establish physical scanout or formal #20.
     return {
         "native_evidence_complete": evidence_complete,
         "zero_leaks_pass": zero_leaks_complete,
@@ -190,16 +277,18 @@ def audit_native_evidence(report: dict, ceilings: dict) -> dict:
         "strict_process_cpu_pass": process_cpu_pass,
         "live_elapsed_floor_ns": live_floor_ns,
         "live_receipt_ledger_verified": live_receipt_ledger_verified,
+        "bench_receipt_ledger_verified": bench_receipt_ledger_verified,
         "diagnostic_metrics_pass": (
             evidence_complete and process_cpu_pass and retained_cadence_pass
             and live_fence_cadence_pass
         ),
         "strict_scoped_evidence_pass": (
             evidence_complete and process_cpu_pass and retained_cadence_pass
-            and live_fence_cadence_pass and live_receipt_ledger_verified
+            and live_fence_cadence_pass and live_receipt_ledger_verified and bench_receipt_ledger_verified
+            and bench_pipe_cadence_pass
         ),
         "retained_fence_cadence_pass": retained_cadence_pass,
         "live_fence_cadence_pass": live_fence_cadence_pass,
-        "physical_display_witness": "BLOCKED_NO_DXGI_PRESENT_WITNESS",
+        "physical_display_witness": "BLOCKED_PHYSICAL_SCANOUT_NOT_ESTABLISHED",
         "formal_qualification_pass": False,
     }
