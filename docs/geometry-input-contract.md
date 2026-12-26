@@ -48,6 +48,7 @@ Milestone A2 builds on Milestone A1's receipt-promoted `PresentedSnapshot` (`#27
   - While capture is active, `PointerMove` and matching `PointerUp` route directly to the captured target even outside its bounds (clearing capture on matching `PointerUp`).
   - `Cancel` (or host `EV_BLUR`) clears active capture (`capture_cancelled: had_capture`) and notifies the underlying state machine.
   - If the captured owner is removed, disabled, replaced, made invisible, or occluded by a modal/overlay (`accept`, `apply_environment`, `set_plain_enabled`, `confirm_present`, or `route_input`), capture is revoked immediately and the next `PointerMove`/`PointerUp` reports `.Rejected { reason: .CaptureRevoked }`.
+  - A native backing/resize epoch, changed nominal viewport, font scale or direction also revokes the old gesture even when the keyed owner survives. An unchanged nominal size, identical environment and palette-only repaint do not revoke it. Input is still held while exact backing is pending.
 - **Keyboard Normalization**:
   - `normalize_key(key, mods)` clears platform-spurious modifier combinations where appropriate (`Ctrl`/`Cmd` vs text input, directional navigation keys, `Tab`/`Enter`/`Space`/`Escape` activation) before feeding the confirmed epoch and reporting `key_handled` / target / action in `RoutedOutcome`.
 

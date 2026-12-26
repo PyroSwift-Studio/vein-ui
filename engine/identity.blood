@@ -839,13 +839,24 @@ pub fn Tree.observe_backing(mut t: Tree, request: BackingRequest, backing: Backi
     t.apply_environment(env, true)
 }
 
+/// A geometry epoch retires the pressed Scene gesture and its matching
+/// displayed-route capture, even when the keyed owner survives the reflow.
+priv fn Tree.cancel_geometry_gesture(mut t: Tree) {
+    if t.capture is .Some(cap) {
+        t.revoked_capture = .Some(cap)
+        t.capture = .None
+    }
+    t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
+    t.outside_consumed = false
+}
+
 priv fn Tree.apply_environment(mut t: Tree, env: Environment, force: bool) -> bool {
     let old = t.model.environment
     if env == old && !force { return true }
     t.witness_retry_used = false
-    if (old.visible && !env.visible) || old.backing != env.backing || old.backing_scale != env.backing_scale {
-        t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
-        t.outside_consumed = false
+    if (old.visible && !env.visible) || old.backing != env.backing || old.backing_scale != env.backing_scale ||
+        old.font_scale != env.font_scale || old.direction != env.direction {
+        t.cancel_geometry_gesture()
     }
     if old.visible && !env.visible {
         if t.scene.overlay_composing() { t.scene.input_with(mut t.model, .Preedit { text: "" }, draw_model, deliver) }
@@ -1205,8 +1216,7 @@ pub fn Tree.input(mut t: Tree, ev: ui.Input) {
         // Even a same-size native resize may signal a backing-scale change.
         // Wait for a complete snapshot instead of guessing the new target.
         if (t.pending_backing is .None) {
-            t.scene.input_with(mut t.model, .Cancel, draw_model, deliver)
-            t.outside_consumed = false
+            t.cancel_geometry_gesture()
         }
         if t.backing_generation < std.u64.MAX { t.backing_generation += 1u64 }
         t.pending_backing = .Some(BackingRequest { window: t.window, generation: t.backing_generation, width, height })
@@ -1216,6 +1226,10 @@ pub fn Tree.input(mut t: Tree, ev: ui.Input) {
         return
     }
     if !environment_ready(t) && !(ev is .Resize { .. } | .Tick { .. } | .Cancel) { return }
+    if ev is .Resize { width, height } {
+        let vp = t.scene.vp()
+        if width != vp.w || height != vp.h { t.cancel_geometry_gesture() }
+    }
     if ev is .Down { x, y } {
         t.outside_consumed = false
         if t.scene.overlay_outside_pending(x, y) {
