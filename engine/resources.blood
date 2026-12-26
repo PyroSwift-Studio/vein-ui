@@ -771,10 +771,15 @@ priv fn GaugeBytes.add(mut b: GaugeBytes, lease: ResourceLease) -> bool {
 
 /// Fixed-size numeric record. In-flight references are a count, not additional
 /// physical bytes. A failed closed balance remains visible, never reset to zero.
+/// Existing cumulative ResourcePool counters are not newly overflow-checked here.
 @derive(Copy, Eq, Show)
 pub struct ResourceGaugeRecord {
     sequence: u64
     phase: GaugePhase
+    // True only when the existing ResourcePool has admitted a stamp for this
+    // logical window. False means the caller supplied a provisional label.
+    // Neither value proves actual native window ownership or presentation.
+    pool_window_bound: bool
     active: GaugeBytes
     retired_pending: GaugeBytes
     logical_bytes_estimate: u64
@@ -793,6 +798,7 @@ pub struct ResourceGaugeRecord {
 pub struct ResourceGaugeLedger {
     priv pool_id: u64
     priv window_id: u64
+    priv host_handle: u64
     priv surface_epoch: u64
     priv previous: Option<GaugePhase> = .None
     priv sequence: u64 = 0u64
@@ -804,7 +810,7 @@ pub fn ResourceGaugeLedger.open(pool: ResourcePool, surface: SurfaceLifecycle) -
         || !surface.is_operational() || surface.device_gen != pool.device_gen || surface.layer_gen != pool.layer_gen {
         return .Err(.StaleHandle)
     }
-    .Ok(ResourceGaugeLedger { pool_id: pool.pool_id, window_id: surface.window_id, surface_epoch: surface.surface_epoch })
+    .Ok(ResourceGaugeLedger { pool_id: pool.pool_id, window_id: surface.window_id, host_handle: surface.host_handle, surface_epoch: surface.surface_epoch })
 }
 
 priv fn gauge_transition(previous: Option<GaugePhase>, next: GaugePhase) -> bool {
@@ -812,8 +818,7 @@ priv fn gauge_transition(previous: Option<GaugePhase>, next: GaugePhase) -> bool
         .None => next is .Live | .Idle
         .Some(.Closed) => false
         .Some(.Hidden) => next is .Hidden | .Restored | .Closed
-        .Some(.Live) | .Some(.Idle) => !(next is .Restored)
-        .Some(.Restored) => true
+        .Some(.Live) | .Some(.Idle) | .Some(.Restored) => !(next is .Restored)
     }
 }
 
@@ -826,7 +831,8 @@ pub fn ResourceGaugeLedger.observe(
     if pool.pool_id != ledger.pool_id || surface.window_id != ledger.window_id
         || (pool.bound_window_id != 0u64 && pool.bound_window_id != ledger.window_id)
         || surface.surface_epoch < ledger.surface_epoch
-        || (!(surface.state is .Closed) && (surface.device_gen != pool.device_gen || surface.layer_gen != pool.layer_gen)) {
+        || (!(surface.state is .Closed) && (surface.host_handle != ledger.host_handle || surface.device_gen != pool.device_gen || surface.layer_gen != pool.layer_gen))
+        || ((surface.state is .Closed) && (surface.host_handle != 0u64 || surface.device_gen != 0u64 || surface.layer_gen != 0u64)) {
         return .Err(.StaleHandle)
     }
     let valid_surface = match phase {
@@ -851,6 +857,7 @@ pub fn ResourceGaugeLedger.observe(
     .Ok(ResourceGaugeRecord {
         sequence: ledger.sequence
         phase
+        pool_window_bound: pool.bound_window_id != 0u64
         active
         retired_pending: retired
         logical_bytes_estimate: a + r

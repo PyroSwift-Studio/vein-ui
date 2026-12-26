@@ -3,17 +3,28 @@
 The first slice is an opt-in, allocation-free observation of the existing
 bounded `ResourcePool` and `SurfaceLifecycle`. It does not create, retire, or
 release resources, change the default render path, or confer a displayed
-receipt. Each ledger belongs to one pool/window lifetime; stale pool,
-window, native generation and regressed surface epoch are refused. A record
+receipt. Each ledger pins one pool ID and the supplied operational window ID
+and native host handle. Conflicting pool binding, host handle, generations
+and regressed surface epoch are refused. A record
 has fixed fields and no history allocation or global registry.
 
 Use `ResourceGaugeLedger.open(pool, surface)` with an operational surface.
 Observe through `ledger.observe(pool, surface, .Live)` at named checkpoints;
 `.Idle` is a caller's workload label (not measured frame cadence), `.Hidden`
 requires Hidden/Suspended lifecycle state, `.Restored` follows a hidden
-checkpoint and requires Ready, and `.Closed` requires Closed. A close with
+checkpoint exactly once and requires Ready, and `.Closed` requires Closed
+with cleared native handle and generations. A close with
 residual resources is recorded with `closed_balanced=false`; no reset or
-unconditional device release is performed. Every accepted record has a
+unconditional device release is performed. Opening before the first
+admitted submission is permitted for a startup diagnostic, but the supplied
+window label is provisional: `pool_window_bound=false`. Multiple callers
+can label an unbound pool, and those labels are not native identity proof.
+Only after the existing pool binds its first logical submitted stamp does
+`pool_window_bound=true` attest that the pool's logical window matches the
+observer; an observer with a conflicting window is then refused. This is
+not display authority, and cannot detect spoofed lifecycle copies or reuse
+of identical external tokens. A replaced host handle needs a new observer.
+Every accepted record has a
 monotonic sequence. Rejects do not advance it. Use the pool and lifecycle
 already owned by native resource bridges, not copies of device objects from
 unrelated windows.
@@ -24,8 +35,8 @@ unrelated windows.
 | --- | --- |
 | Image, external texture, canvas surface | Bounded logical RGBA8 byte estimates split by active and retired-pending leases |
 | In-flight count | Number of logical resource flights, *not* additional bytes |
-| Allocated/reclaimed total | Existing ownership counts, not OS allocator calls |
-| Closed balance | No active/pending/flight entries and exact cumulative lease balance |
+| Allocated/reclaimed total | Existing ownership counts, not OS allocator calls or newly overflow-checked cumulative counters |
+| Closed balance | No active/pending/flight entries and equal reported cumulative counters |
 | Scene/text/glyph/atlas/backing/software allocations | Uninstrumented: unavailable in this slice |
 | GPU allocated/resident, UMA, RSS/private/physical footprint | Separate measurement domains; never infer or add to logical estimates |
 

@@ -33,7 +33,7 @@ def digest(path):
 def parse(stderr, enabled):
     lines = stderr.decode("ascii", errors="strict").splitlines()
     expected = [
-        f"GAUGE owner=1 phase={i} " + " ".join(f"{k}={v}" for k, v in zip(KEYS, values))
+        f"GAUGE owner=1 phase={i} pool_window_bound=1 " + " ".join(f"{k}={v}" for k, v in zip(KEYS, values))
         for i, values in enumerate(GAUGES, 1)
     ] if enabled else []
     if len(lines) != len(expected) + 1 or lines[:-1] != expected:
@@ -48,7 +48,7 @@ def parse(stderr, enabled):
         raise ValueError("invalid trial")
     return {
         "checkpoints": [
-            {"owner_ordinal": 1, "phase": i, **dict(zip(KEYS, values))}
+            {"owner_ordinal": 1, "phase": i, "pool_window_bound": True, **dict(zip(KEYS, values))}
             for i, values in enumerate(GAUGES, 1)
         ] if enabled else [],
         "elapsed_ns": ns,

@@ -14,10 +14,10 @@ priv fn checkpoint(
     if r.logical_bytes_estimate != pool.stats().live_bytes_estimate {
         return false
     }
-    if phase is .Closed && !r.closed_balanced { return false }
+    if !r.pool_window_bound || (phase is .Closed && !r.closed_balanced) { return false }
     if emit {
         let balanced = if r.closed_balanced { 1u64 } else { 0u64 }
-        std.sys.Stdio.eprintln("GAUGE owner=1 phase=${r.sequence} active_image=${a.image} active_external=${a.external_texture} active_canvas=${a.canvas_surface} retired_image=${p.image} retired_external=${p.external_texture} retired_canvas=${p.canvas_surface} active=${r.active_count} retired=${r.retired_pending_count} flights=${r.in_flight_count} allocated=${r.allocated_total} reclaimed=${r.reclaimed_total} balanced=$balanced")
+        std.sys.Stdio.eprintln("GAUGE owner=1 phase=${r.sequence} pool_window_bound=1 active_image=${a.image} active_external=${a.external_texture} active_canvas=${a.canvas_surface} retired_image=${p.image} retired_external=${p.external_texture} retired_canvas=${p.canvas_surface} active=${r.active_count} retired=${r.retired_pending_count} flights=${r.in_flight_count} allocated=${r.allocated_total} reclaimed=${r.reclaimed_total} balanced=$balanced")
     }
     true
 }
