@@ -1,0 +1,14 @@
+name: Invariants CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run repository static invariants
+        run: bash scripts/check-invariants.sh
