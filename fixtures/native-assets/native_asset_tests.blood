@@ -1,0 +1,345 @@
+namespace vein_native_assets
+
+priv extern service ReceiptTestSeam {
+    fn test_inject(
+        host: u64,
+        host_handle: u64,
+        device_gen: u64,
+        layer_gen: u64,
+        window_id: u64,
+        stamp_rev: u64,
+        submit_serial: u64,
+        status: u32,
+        presented_ns: u64,
+    ) -> u64 = "blood_mac_receipt_test_inject"
+}
+
+fn make_receipt(
+    stamp: ui.authority.Stamp,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    status: vein_ui_engine.ReceiptStatus,
+) -> vein_ui_engine.FrameReceipt {
+    vein_ui_engine.FrameReceipt {
+        host_handle: 1u64
+        device_gen
+        layer_gen
+        stamp
+        submit_serial: serial
+        status
+    }
+}
+
+fn confirm_portable(
+    mut t: vein_ui_engine.Tree,
+    mut pool: vein_ui_engine.ResourcePool,
+    device_gen: u64,
+    layer_gen: u64,
+    serial: u64,
+    leases: [vein_ui_engine.ResourceLease],
+) -> ui.authority.Stamp {
+    let .Some(stamp) = t.prepared_stamp() else {
+        assert false
+        return ui.authority.Stamp { window: 0u64, rev: 0u64 }
+    }
+    assert t.submit_present(ui.authority.Submission { stamp, device_gen, fence: serial })
+    assert pool.submit_frame(stamp, serial, leases) is .Ok(_)
+    let fr = make_receipt(stamp, device_gen, layer_gen, serial, .Confirmed { presented_ns: serial * 16_666_667u64 })
+    assert t.confirm_with_receipt(fr)
+    assert pool.settle_receipt(fr) is .Ok(_)
+    stamp
+}
+
+test "pinned source SHA-256 hashes and explicit cross-OS capability matrix" {
+    assert verify_pinned_source_hashes()
+    assert host_lane_status(.MacArm64Metal) == .Supported
+    assert host_lane_status(.WindowsD3D12) == .Blocked
+    assert host_lane_status(.LinuxWaylandVulkan) == .Blocked
+    assert host_lane_status(.LinuxX11Vulkan) == .Blocked
+    assert host_lane_blocker(.WindowsD3D12).contains("BLOCKED")
+    assert host_lane_blocker(.LinuxWaylandVulkan).contains("BLOCKED")
+    assert host_lane_blocker(.LinuxX11Vulkan).contains("BLOCKED")
+}
+
+test "all six portable asset adapters prepare cleanly at 1x and 2x DPR with CPU oracle checks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for dpr in [DPR_1X, DPR_2X] {
+            let f0 = prepare_all_adapters(dpr, 1u64, 1u64, 0u64, false)?
+            assert f0.cache_used_bytes <= CACHE_MAX_BYTES
+            assert f0.static_png.w.to_u64() == 16u64 * dpr && f0.static_png.h.to_u64() == 16u64 * dpr
+            assert f0.static_svg.w.to_u64() == 16u64 * dpr && f0.static_svg.h.to_u64() == 16u64 * dpr
+            assert f0.async_svg.w.to_u64() == 32u64 * dpr && f0.async_svg.h.to_u64() == 32u64 * dpr
+            assert f0.gif.pixels.w.to_u64() == 48u64 * dpr && f0.gif.pixels.h.to_u64() == 16u64 * dpr
+            assert f0.apng.pixels.w.to_u64() == 48u64 * dpr && f0.apng.pixels.h.to_u64() == 16u64 * dpr
+            assert f0.webp.pixels.w.to_u64() == 64u64 * dpr && f0.webp.pixels.h.to_u64() == 32u64 * dpr
+            assert f0.motion.pixels.w.to_u64() == 32u64 * dpr && f0.motion.pixels.h.to_u64() == 32u64 * dpr
+
+            // Static PNG top-left red (#ff0000ff), bottom-right transparent (#00000000).
+            assert f0.static_png.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            let png_br = ((12u64 * dpr) * (16u64 * dpr) + 12u64 * dpr) * 4u64
+            assert f0.static_png.pixels[png_br..png_br + 4u64].eq([0u8, 0u8, 0u8, 0u8])
+
+            // Static SVG left red (#ff0000ff), right-bottom blue (#0000ffff).
+            assert f0.static_svg.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            let svg_rb = ((12u64 * dpr) * (16u64 * dpr) + 12u64 * dpr) * 4u64
+            assert f0.static_svg.pixels[svg_rb..svg_rb + 4u64].eq([0u8, 0u8, 255u8, 255u8])
+
+            // Async 16-bar SVG is solid red.
+            assert f0.async_svg.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+
+            // GIF / APNG / WebP / Motion at t=0: red frame.
+            assert f0.gif.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            assert f0.apng.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            assert f0.webp.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+            let mot_t0 = ((6u64 * dpr) * (32u64 * dpr) + 6u64 * dpr) * 4u64
+            assert f0.motion.pixels.pixels[mot_t0..mot_t0 + 4u64].eq([255u8, 0u8, 0u8, 255u8])
+
+            // Timed advance: t=20ms checks GIF green, WebP lossy-blended, APNG still red.
+            let f20 = prepare_all_adapters(dpr, 1u64, 1u64, 20_000_000u64, false)?
+            let gif_mid = ((8u64 * dpr) * (48u64 * dpr) + 24u64 * dpr) * 4u64
+            assert f20.gif.pixels.pixels[gif_mid..gif_mid + 4u64].eq([0u8, 255u8, 0u8, 255u8])
+            let webp_mid = ((16u64 * dpr) * (64u64 * dpr) + 48u64 * dpr) * 4u64
+            let wr = f20.webp.pixels.pixels[webp_mid].to_u64()
+            let wg = f20.webp.pixels.pixels[webp_mid + 1u64].to_u64()
+            let wb = f20.webp.pixels.pixels[webp_mid + 2u64].to_u64()
+            let wa = f20.webp.pixels.pixels[webp_mid + 3u64].to_u64()
+            assert wr >= 123u64 && wr <= 130u64 && wg >= 124u64 && wg <= 131u64 && wb <= 3u64 && wa == 255u64
+            assert f20.apng.pixels.pixels[0u64..4u64].eq([255u8, 0u8, 0u8, 255u8])
+
+            // Midpoint t=50ms checks WebP blue and SVG motion translated purple.
+            let f50 = prepare_all_adapters(dpr, 1u64, 1u64, 50_000_000u64, false)?
+            assert f50.webp.pixels.pixels[0u64..4u64].eq([0u8, 0u8, 255u8, 255u8])
+            let mot_t50 = ((6u64 * dpr) * (32u64 * dpr) + 14u64 * dpr) * 4u64
+            assert f50.motion.pixels.pixels[mot_t50..mot_t50 + 4u64].eq([128u8, 0u8, 128u8, 255u8])
+
+            // CPU alpha-blended SVG motion oracle check (separate from GPU opaque readback lane).
+            let alpha_icon = motion_icon_alpha()?
+            let alpha_50 = vein_assets.raster_motion(alpha_icon.sample(50_000_000u64).pose, 8u64, 8u64)?
+            assert alpha_50.pixels[44u64..48u64].eq([128u8, 0u8, 128u8, 128u8])
+        }
+    }
+}
+
+test "clock hidden and reduced-motion policies freeze or pin poster without spurious deadlines" {
+    let clk = vein_assets.AnimationClock.new(1000u64)
+    assert clk.sample_at(1000u64) == .Some(0u64)
+    assert clk.sample_at(999u64) is .None
+    assert clk.sample_at(20_001_000u64) == .Some(20_000_000u64)
+
+    // Hidden freezes elapsed time and disables sample_at & deadline.
+    assert clk.policy(30_001_000u64, false, true, false)
+    assert clk.sample_at(80_001_000u64) is .None
+    assert clk.deadline(80_001_000u64, .Some(50_000_000u64)) is .None
+
+    // Unhide + reduced motion: elapsed remains frozen at 30ms, sample_at pins to 0ns poster!
+    assert clk.policy(90_001_000u64, true, true, true)
+    assert clk.sample_at(150_001_000u64) == .Some(0u64)
+    assert clk.deadline(150_001_000u64, .Some(50_000_000u64)) is .None
+
+    // Resume normal motion: elapsed picks up smoothly from 30ms.
+    assert clk.policy(160_001_000u64, true, true, false)
+    assert clk.sample_at(170_001_000u64) == .Some(40_000_000u64)
+    assert clk.deadline(170_001_000u64, .Some(60_000_000u64)) == .Some(190_001_000u64)
+}
+
+test "async handoff enforces backpressure coalescing and rejects stale worker completions" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let h = vein_assets.Handoff.new()
+        let st1 = vein_assets.Stamp { owner: 3u64, source_gen: 1u64, device_gen: 1u64, w: 32u64, h: 32u64 }
+        let st2 = vein_assets.Stamp { owner: 3u64, source_gen: 2u64, device_gen: 1u64, w: 32u64, h: 32u64 }
+        let st3 = vein_assets.Stamp { owner: 3u64, source_gen: 3u64, device_gen: 1u64, w: 64u64, h: 64u64 }
+
+        // Start active job st1, then queue st2 and supersede with st3 while st1 is active.
+        h.request(st1, .Svg, async_svg_source())?
+        let .Some(job1) = h.take() else { assert false; return }
+        assert h.busy() && h.pending_count() == 0u64
+        h.request(st2, .Svg, static_svg_source())?
+        assert h.pending_count() == 1u64 && h.superseded() == 0u64
+        h.request(st3, .Svg, replacement_svg_source())?
+        assert h.pending_count() == 1u64 && h.superseded() == 1u64
+        assert h.take() is .None
+
+        // Old worker result for st1 is dropped because latest != st1!
+        let c1 = vein_assets.prepare_job(move job1)
+        assert h.finish_sample(st3, move c1) is .None
+        assert h.dropped() == 1u64 && !h.busy()
+
+        // Take and complete st3 on worker thread -> accepted; stale expected stamp is rejected.
+        let .Some((s3, _)) = run_handoff_on_worker(mut h, st3) else { assert false; return }
+        assert s3.pixels.w == 64u32 && s3.pixels.h == 64u32
+        assert s3.pixels.pixels[0u64..4u64].eq([0u8, 255u8, 0u8, 255u8])
+    }
+}
+
+test "portable Tree + ResourcePool qualifies all 6 adapters across replace, resize, hidden, device loss, and stale rejections" {
+    let t = vein_ui_engine.Tree.open(64u64, VIEWPORT_W, VIEWPORT_H)
+    defer vein_ui_engine.Tree.close(move t)
+    let shell = ui.FakeShell {}
+    let pool = vein_ui_engine.ResourcePool.new(POOL_MAX_TEXTURES, POOL_MAX_FLIGHTS, POOL_MAX_USES, 10u64, 100u64)
+    let lc = vein_ui_engine.SurfaceLifecycle.new(t.window_id(), 1u64, 10u64, 100u64)
+
+    let l_png = match pool.acquire(1u32, .Image, 16u32, 16u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_svg = match pool.acquire(2u32, .Image, 16u32, 16u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_async = match pool.acquire(3u32, .Image, 32u32, 32u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_gif = match pool.acquire(4u32, .Image, 48u32, 16u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_apng = match pool.acquire(5u32, .Image, 48u32, 16u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_webp = match pool.acquire(6u32, .Image, 64u32, 32u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let l_mot = match pool.acquire(7u32, .Image, 32u32, 32u32) { .Ok(l) => l, .Err(_) => { assert false; return } }
+    let slots = AssetSlots {
+        static_png: l_png.slot, static_svg: l_svg.slot, async_svg: l_async.slot,
+        gif: l_gif.slot, apng: l_apng.slot, webp: l_webp.slot, motion: l_mot.slot,
+    }
+    let leases = [l_png, l_svg, l_async, l_gif, l_apng, l_webp, l_mot]
+
+    t.input(.Tick { now_ns: PIN_CLOCK_BASE_NS })
+    assert t.set_environment(vein_ui_engine.Environment {
+        backing_scale: 1.0
+        backing: .Some(vein_ui_engine.BackingGeometry {
+            logical_width: VIEWPORT_W
+            logical_height: VIEWPORT_H
+            pixel_width: 320u32
+            pixel_height: 240u32
+        })
+        ..t.environment()
+    })
+    t.commit_nodes(0u64, consumer_nodes(slots, "Integrated Assets", "initial"), mut shell, ui.OutlineText {})?
+    // Before #27 receipt: no presented rect or pixel rect exists.
+    assert !t.has_presented()
+    assert t.presented_rect_of(asset_node_id("row_primary", "static_png")) is .None
+
+    // Pending / zero-time / dropped receipts fail closed.
+    let .Some(prep1) = t.prepared_stamp() else { assert false; return }
+    assert t.submit_present(ui.authority.Submission { stamp: prep1, device_gen: 10u64, fence: 1u64 })
+    assert pool.submit_frame(prep1, 1u64, leases) is .Ok(_)
+    assert !t.confirm_with_receipt(make_receipt(prep1, 10u64, 100u64, 1u64, .Pending))
+    assert pool.settle_receipt(make_receipt(prep1, 10u64, 100u64, 1u64, .Pending)) is .Err(.NotSubmitted)
+    let r1 = make_receipt(prep1, 10u64, 100u64, 1u64, .Confirmed { presented_ns: PIN_CLOCK_BASE_NS })
+    assert t.confirm_with_receipt(r1)
+    assert pool.settle_receipt(r1) is .Ok(_)
+    lc.note_confirmed(r1)
+    assert t.has_presented()
+    assert t.presented_rect_of(asset_node_id("row_timed", "motion_svg")) is .Some(_)
+
+    // Source replacement while a frame referencing old l_svg is in-flight:
+    t.commit_nodes(t.revision(), consumer_nodes(slots, "Pre-Replace", "initial"), mut shell, ui.OutlineText {})?
+    let .Some(prep2) = t.prepared_stamp() else { assert false; return }
+    assert t.submit_present(ui.authority.Submission { stamp: prep2, device_gen: 10u64, fence: 2u64 })
+    assert pool.submit_frame(prep2, 2u64, leases) is .Ok(_)
+    let .Ok(l_svg2) = pool.replace(l_svg, 16u32, 16u32) else { assert false; return }
+    assert pool.validate_lease(l_svg) is .Err(.StaleHandle)
+    assert pool.stats().retired_pending_count == 1u64
+    assert pool.reclaim_one() is .None
+    let r2 = make_receipt(prep2, 10u64, 100u64, 2u64, .Confirmed { presented_ns: PIN_CLOCK_BASE_NS + PIN_FRAME_STEP_NS })
+    assert t.confirm_with_receipt(r2)
+    assert pool.settle_receipt(r2) is .Ok(_)
+    assert pool.reclaim_one() == .Some(l_svg)
+
+    // DPR / Resize: 1x -> 2x backing geometry + BlockedOnResize + stale stamp rejection.
+    lc.begin_resize()
+    assert lc.can_present() is .Err(.BlockedOnResize)
+    t.input(.Resize { width: 400.0, height: 300.0 })
+    let .Some(req) = t.backing_request() else { assert false; return }
+    assert t.frame_schedule().decision == .BlockedOnBacking
+    assert t.observe_backing(req, vein_ui_engine.BackingGeometry {
+        logical_width: 400.0, logical_height: 300.0, pixel_width: 800u32, pixel_height: 600u32
+    }, 2.0)
+    assert lc.complete_resize(101u64) is .Ok(_)
+    let _ = pool.invalidate_for_recovery(10u64, 101u64, false)
+
+    // Hidden disarm -> 0 frame work; then restore visible and confirm resumed 2x frame.
+    assert t.set_environment(vein_ui_engine.Environment { visible: false, ..t.environment() })
+    assert t.frame_schedule().decision == .Hidden
+    assert t.set_environment(vein_ui_engine.Environment { visible: true, ..t.environment() })
+    let _ = t.step_frame(mut shell, ui.OutlineText {})
+    let _ = confirm_portable(mut t, mut pool, 10u64, 101u64, 3u64, [l_png, l_svg2, l_async, l_gif, l_apng, l_webp, l_mot])
+
+    // Simulated device loss preserves Field value and invalidates old-gen leases.
+    let status_id = panel_node_id("status_field")
+    t.input(.Focus { id: status_id })
+    let .Some(p_field) = t.control(status_id) else { assert false; return }
+    let .Some(r_field) = t.field_route(status_id) else { assert false; return }
+    assert t.edit_field(p_field, ui.FieldChange {
+        operation: .Paste
+        selection: ui.FieldSelection { anchor: 0u64, caret: 7u64 }
+        text: "qualified-state"
+        basis: .Some(r_field.text_rev)
+    })
+    lc.mark_device_lost(.DeviceLost)
+    assert lc.can_present() is .Err(.DeviceLost)
+    t.prepare_surface_recovery()
+    let dead = pool.invalidate_for_recovery(0u64, 0u64, true)
+    assert dead.len() == 7u64
+    assert pool.validate_lease(l_svg2) is .Err(.DeviceLost)
+    assert t.value_of(status_id) == .Some("qualified-state")
+
+    // Reclaim zero leaks verification.
+    assert pool.stats().active_count == 0u64
+    assert pool.stats().retired_pending_count == 0u64
+    assert pool.stats().in_flight_count == 0u64
+    assert pool.stats().live_bytes_estimate == 0u64
+    assert pool.stats().allocated_total == pool.stats().reclaimed_total
+}
+
+test "MacResourceBridge and #27 ReceiptTestSeam enforce stale/foreign/zero-time rejection with zero leaks" {
+    provide { ui.WindowHost, ui.MacReceiptHost, ReceiptTestSeam, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
+        if ui.host_capabilities().is_empty() { return }
+        // Prepare all 6 adapters before opening linear MacSession so no early `?` leaks `s`.
+        let frames_opt: Option<PreparedAdapterFrames> = try {
+            .Some(prepare_all_adapters(DPR_1X, 1u64, 1u64, 0u64, false)?)
+        } catch { _ => .None }
+        let .Some(frames) = frames_opt else { assert false; return }
+
+        let .Some(s) = vein_host_mac.MacSession.open(
+            VIEWPORT_W, VIEWPORT_H, "native-assets-seam", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {}, 64u64,
+        ) else { assert false; return }
+        let br = vein_host_mac.MacResourceBridge.open_for(s, POOL_MAX_TEXTURES, POOL_MAX_FLIGHTS, POOL_MAX_USES)
+        let handle = s.host_handle()
+        let dgen = s.device_gen()
+        let wid = s.window_id()
+
+        // Headless has no CAMetalLayer -> SurfaceUnavailable; simulated NoAdapter -> NoAdapter.
+        assert br.can_present(s) is .Err(.SurfaceUnavailable)
+        br.set_simulated_no_adapter(true)
+        assert br.can_present(s) is .Err(.NoAdapter)
+        br.set_simulated_no_adapter(false)
+
+        // Upload on Headless fails closed with SurfaceUnavailable (`can_present` gate).
+        let l1 = match br.upload_image(mut s, frames.static_png.pixels.view_of(), 16u64, 16u64) {
+            .Ok(l) => l
+            .Err(_) => vein_ui_engine.ResourceLease.invalid()
+        }
+        assert !l1.is_valid_shape()
+
+        // Commit consumer nodes onto Tree and verify logical state survives recreate + simulated loss.
+        let slots = AssetSlots {
+            static_png: 1u32, static_svg: 2u32, async_svg: 3u32,
+            gif: 4u32, apng: 5u32, webp: 6u32, motion: 7u32,
+        }
+        let committed = try {
+            s.commit_nodes(s.revision(), consumer_nodes(slots, "Headless", "seam-preserved"))?
+            true
+        } catch { _ => false }
+        assert committed
+        assert s.value_of(panel_node_id("status_field")) == .Some("seam-preserved")
+
+        let .Some(s1) = br.recreate_window(
+            move s, 400.0, 300.0, "native-assets-seam-recreated", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert s1.value_of(panel_node_id("status_field")) == .Some("seam-preserved")
+
+        br.simulate_device_loss(mut s1)
+        assert br.can_present(s1) is .Err(.DeviceLost)
+        let .Some(s2) = br.recover_from_device_loss(
+            move s1, 400.0, 300.0, "native-assets-seam-recovered", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {},
+        ) else { assert false; return }
+        assert s2.value_of(panel_node_id("status_field")) == .Some("seam-preserved")
+
+        br.teardown(mut s2)
+        let st = br.stats()
+        assert st.pool.active_count == 0u64 && st.pool.retired_pending_count == 0u64
+        assert st.reclaimed_gpu_textures == st.metal_uploads
+        vein_host_mac.MacSession.close(move s2)
+        assert ReceiptTestSeam.test_inject(handle, handle, dgen, 1u64, wid, 1u64, 1u64, ui.MAC_RECEIPT_DISPLAYED, 999u64) == 0u64
+    }
+}
