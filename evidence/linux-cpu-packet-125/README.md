@@ -37,3 +37,23 @@ pixels, preserved absent/discarded controls and buffer/owned-compositor
 cleanup. Product shell integration must serialize configure/min-size/
 hide transitions with content commit and keep presentation authority
 separate from submission/retirement.
+
+## WSL prerequisite blocked
+
+Converged source `8a1c5a3aac6b3e5e3c6eff3be8604fa3977114cd`,
+tree `640e8876962d514661780b567c3b8877194654a0`, onto verified main
+`077ac920e00a32d40aca7a9305af1d9d0ac3b320`. Fixture and prior
+evidence bytes unchanged relative to reviewed `15a473957eff1d2b6cfaf0d11bd1bdd26b5878f0`.
+Transferred exact Git archive SHA-256
+`2f425932522b60adc161c6f8af3c0a99c945911f9403ba76cb453276e8914636`
+(38,951 bytes), verified on Windows and WSL; extraction and pinned
+Blood UI tree check succeeded. WSL prerequisite check then returned
+exit 4, `missing clang`. No native compilation, CPU packet execution,
+Weston startup, feedback request, display or receipt obtained.
+The prerequisite request stopped here without installation or
+alternate compiler retry. Two earlier shell argument-conversion
+failures did not reach fixture execution. No compositor or fixture
+process was started, so there was no runtime cleanup to confirm.
+This is a blocked host prerequisite, not a compositor failure or
+a native GO. The independent portable test remains the only new
+packet evidence.
