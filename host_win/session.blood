@@ -11,7 +11,8 @@ pub struct PendingWinReceipt {
     onscreen: bool
 }
 
-@derive(Copy, Eq, Show)
+// FrameReceipt has no Show implementation on the pinned 0.0.22 compiler.
+@derive(Copy, Eq)
 pub enum WinReceiptOutcome {
     None
     Promoted { receipt: vein_ui_engine.FrameReceipt }
@@ -316,7 +317,7 @@ fn WinSession.focused_owner(s: WinSession) -> Option<ui.authority.Owner> {
     .Some(p.target.owner)
 }
 
-fn WinSession.revoke_native_input(mut s: WinSession) needs { ui.WinReceiptHost } {
+fn WinSession.close_native_input(mut s: WinSession) needs { ui.WinReceiptHost } {
     s.input_generation = 0u64
     s.held_focus_owner = .None
     s.capture_sequence = 0u64
@@ -324,7 +325,16 @@ fn WinSession.revoke_native_input(mut s: WinSession) needs { ui.WinReceiptHost }
     s.composition_sequence = 0u64
     s.composition_generation = 0u64
     let _ = ui.WinReceiptHost.input_hold(s.host_handle, 0u64)
+}
+
+fn WinSession.revoke_native_input(mut s: WinSession) needs { ui.WinReceiptHost } {
+    s.close_native_input()
     s.tree.revoke_presentation_authority()
+}
+
+fn WinSession.settle_unwitnessed(mut s: WinSession, sub: ui.authority.Submission) needs { ui.WinReceiptHost } {
+    s.close_native_input()
+    s.tree.settle_unwitnessed_present(sub)
 }
 
 pub fn WinSession.route_host_event(mut s: WinSession, ev: ui.WinHostEvent) -> bool needs { ui.WindowHost, ui.WinReceiptHost } {
@@ -503,6 +513,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     let .Some(ident) = query_identity(s.host_handle) else {
+        s.sync_identity()
         s.stats.rejected_closed += 1u64
         s.last_outcome = .RejectedClosed
         return s.last_outcome
@@ -541,7 +552,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
     s.last_finalized_serial = rec.submit_serial
     let sub = ui.authority.Submission { stamp: p.stamp, device_gen: p.device_gen, fence: p.submit_serial }
     if rec.status == ui.WIN_RECEIPT_UNKNOWN {
-        if p.onscreen { s.tree.settle_unwitnessed_present(sub) }
+        if p.onscreen { s.settle_unwitnessed(sub) }
         else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
@@ -556,7 +567,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         return s.last_outcome
     }
     if rec.status == ui.WIN_RECEIPT_DROPPED {
-        if p.onscreen { s.tree.settle_unwitnessed_present(sub) }
+        if p.onscreen { s.settle_unwitnessed(sub) }
         else { let _ = s.tree.confirm_present(sub, .Dropped) }
         let fr = vein_ui_engine.FrameReceipt {
             host_handle: rec.host_handle
@@ -572,7 +583,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
     }
     if rec.status == ui.WIN_RECEIPT_DISPLAYED {
         if rec.presented_ns == 0u64 || (rec.flags & ui.WIN_RECEIPT_FLAG_PRESENTED_TIME) == 0u32 || !p.onscreen {
-            if p.onscreen { s.tree.settle_unwitnessed_present(sub) }
+            if p.onscreen { s.settle_unwitnessed(sub) }
             else { let _ = s.tree.confirm_present(sub, .Dropped) }
             s.stats.rejected_zero_time += 1u64
             s.last_outcome = .RejectedZeroTime
@@ -593,6 +604,7 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
             s.held_focus_owner = .None
             if !same_owner { let _ = s.tree.cancel_preedit(); s.composition_sequence = 0u64 }
             if s.input_generation == 0u64 {
+                s.close_native_input()
                 s.tree.disable_presentation_input()
                 s.last_confirmed = .Some(fr)
                 s.last_outcome = .DisplayedInputHeld { receipt: fr }
@@ -605,12 +617,12 @@ priv fn WinSession.validate_record(mut s: WinSession, rec: ui.WinReceiptRecord) 
         }
         // The exact terminal host receipt consumed its GPU flight even when
         // the logical submission can no longer be promoted.
-        s.tree.settle_unwitnessed_present(sub)
+        s.settle_unwitnessed(sub)
         s.stats.rejected_stale += 1u64
         s.last_outcome = .Dropped { receipt: vein_ui_engine.FrameReceipt { status: .Dropped, ..fr } }
         return s.last_outcome
     }
-    if p.onscreen { s.tree.settle_unwitnessed_present(sub) }
+    if p.onscreen { s.settle_unwitnessed(sub) }
     else { let _ = s.tree.confirm_present(sub, .Dropped) }
     s.stats.unknown += 1u64
     s.last_outcome = .Unknown { receipt: vein_ui_engine.FrameReceipt {

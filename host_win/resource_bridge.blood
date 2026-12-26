@@ -542,6 +542,7 @@ pub fn WinResourceBridge.recreate_window(
         window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
         closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _, input_generation: _, last_input_sequence: _,
+        capture_sequence: _, capture_generation: _, composition_sequence: _, composition_generation: _, held_focus_owner: _,
     } = move s
     let old_dead = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in old_dead {
@@ -627,6 +628,7 @@ pub fn WinResourceBridge.recover_from_device_loss(
         window, tree, host_handle: _, window_id, device_gen: _, layer_gen: _,
         pending: _, last_finalized_serial: _, last_confirmed: _, last_outcome: _,
         closed: _, stats: _, logical_w: _, logical_h: _, pointer_x: _, pointer_y: _, input_generation: _, last_input_sequence: _,
+        capture_sequence: _, capture_generation: _, composition_sequence: _, composition_generation: _, held_focus_owner: _,
     } = move s
     let dead_list = br.pool.invalidate_for_recovery(0u64, 0u64, true)
     for dead in dead_list {
