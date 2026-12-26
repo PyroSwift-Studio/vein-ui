@@ -61,6 +61,16 @@ git -C "$pin/source" archive "$source" pkg/ui pkg/abi pkg/verify | tar -xf - -C 
 "$repo/scripts/stage-environment.sh" "$out/ws" | tee "$out/environment-patch.txt"
 "$repo/scripts/stage-mac-receipts.sh" "$out/ws" | tee "$out/mac-receipts-patch.txt"
 "$repo/scripts/stage-mac-input.sh" "$out/ws" | tee "$out/mac-input-patch.txt"
+# Gate-only read-only native idle witness, not staged for product builds.
+(
+    cd "$out/ws"
+    diag="$repo/patches/blood-v0.0.22-mac-gate-idle"
+    shasum -a 256 -c "$diag.before.sha256"
+    git apply --check "$diag.patch"
+    git apply "$diag.patch"
+    shasum -a 256 -c "$diag.after.sha256"
+    shasum -a 256 "$diag.patch"
+) | tee "$out/mac-gate-idle-patch.txt"
 
 mkdir -p "$out/ws/fixtures"
 cp -R "$repo/engine" "$out/ws/engine"

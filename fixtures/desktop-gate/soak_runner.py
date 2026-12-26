@@ -155,6 +155,15 @@ def parse_kv(line: str) -> dict[str, str]:
     return out
 
 
+def verified_idle_native(lines: list[str]) -> tuple[bool, dict[str, str]]:
+    witnesses = [line for line in lines if line.startswith("IDLE_NATIVE ")]
+    native = unique_kv(witnesses[0]) if len(witnesses) == 1 else None
+    return native == {
+        "before": "1", "after": "1", "needs_before": "0", "needs_after": "0",
+        "delivered_ticks": "0", "quiet": "1",
+    }, native or {}
+
+
 def unique_kv(line: str) -> dict[str, str] | None:
     """Reject malformed or duplicate receipt keys instead of taking the last."""
     out: dict[str, str] = {}
@@ -598,6 +607,9 @@ def main() -> int:
     if idle_res["exit_code"] != 0:
         all_passed = False
     idle_done = next((parse_kv(l) for l in idle_res["lines"] if l.startswith("IDLE_DONE ")), {})
+    native_idle_pass, native_idle = verified_idle_native(idle_res["lines"])
+    if not native_idle_pass:
+        all_passed = False
     idle_cpu = idle_res["window_cpu_pct"] if idle_res["window_cpu_pct"] is not None else idle_res["total_cpu_pct"]
     print(f"IDLE_CPU_TELEMETRY idle_single_core_pct={idle_cpu:.3f}% ceiling={CEILINGS['idle_cpu_pct']}% footprint={idle_res['footprint']}")
     report["phases"]["idle"] = {
@@ -609,6 +621,8 @@ def main() -> int:
         "signal_errors": idle_res["signal_errors"],
         "stderr": idle_res["stderr"],
         "idle_done": idle_done,
+        "native_idle": native_idle,
+        "native_idle_pass": native_idle_pass,
         "idle_cpu_pct": idle_cpu,
         "ru_maxrss_bytes": idle_res["ru_maxrss_bytes"],
         "rusage_last": idle_res["rusage_last"],

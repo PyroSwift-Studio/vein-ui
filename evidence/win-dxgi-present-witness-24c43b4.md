@@ -1,0 +1,18 @@
+# Windows DXGI present witness diagnostic — bounded native run
+
+Exact diagnostic source `24c43b47d338668cb44132b548d95477f49793b0`, tree `4acd959dfe1575f5e6eef6e4aac54225e1585814`, parent `6b05600300ffbd7dfca05e7f52001a200ab29c1d`. Existing x64 MSVC/SDK, documented cl /W4 /EHsc /std:c++17 with d3d12/dxgi/dcomp/user32 linked, build exit 0. Executable 171,520 bytes, SHA-256 `6e651b25a09ebe0e8cef1ded3810660665d10a06df5571f98d4d898b6e286ec1`; source SHA-256 `b67a3e32032c0283f2963f549093b0087f1abb1d26d841755450fa01a50a1783`; verifier SHA-256 `9009fa865fc37b7a6a47b2ca3b46999f716f2486f65a2299e169312b265e02ad`. Portable negative verifier tests 6/6 passed. No installed components, no settings changes, no other windows or user processes touched.
+
+Native actual run on Windows 11 Pro 23H2 x64 build 22631, interactive RDP (`remote=1`) with hardware adapter (`software=0`, vendor 4098 / 0x1002, device 29631 / 0x73bf). QPC frequency 10 MHz. Owned native probe exit0 after 913 ms, 20s outer watchdog did not trip, owned processes after exit 0. Initial BASE returned `0x887a000b` (DXGI_ERROR_FRAME_STATISTICS_DISJOINT), so no initial display witness. Four sequential distinct colors submitted; before/Present/after HRESULTs all S_OK, GetLastPresentCount 0→1→2→3→4. Exact verified same-epoch present statistics:
+
+| Serial | Present ID advance | Stats samples | First stale ID | Fence observed after submission, ms | Matched stats scheduler QPC after submission, ms | Classification |
+|---:|---|---:|---:|---:|---:|---|
+| 1 | 0→1 | 1 | — | 71.698 | 72.056 | REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH |
+| 2 | 1→2 | 1 | — | 54.588 | 34.017 | REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH |
+| 3 | 2→3 | 2 | 2 | 7.605 | 39.153 | REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH |
+| 4 | 3→4 | 2 | 3 | 7.521 | 47.063 | REMOTE_OR_SOFTWARE_DIAGNOSTIC_EXACT_STATS_MATCH |
+
+Matched refresh counters strictly increased; stale earlier IDs on serials 3 and 4 were not admitted as matching. Frame 2's scheduler QPC is earlier than the fence observation by 20.571 ms, demonstrating why the fence-observation timestamp and exact OS presentation observation must stay distinct. These are intentionally serialized cold/diagnostic observations, not throughput or pacing benchmarks. Verifier returned four exact diagnostic matches and `physical_qualification=false`. The observed Remote Desktop path can provide exact OS presentation-statistics correlation despite initial disjoint; this is NOT physical scanout, human-visible confirmation, production hit-authority qualification, or #20 closure. No production Blood patch or ABI was changed.
+
+Raw stdout SHA-256 `fc504de0a485ad6e85ca817ccdce2c0b07d6d0225acf3bd350ed4cf2776a0a6f`; empty stderr SHA-256 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; verified JSON SHA-256 `621cc85ad261eb11a1c4a36a15a71de4d92133bcf4cb4d3e0e262fd6a7a4ebdc`. Redacted relative timings only; no exact process IDs, private paths, display content or user identity recorded in this note.
+
+**Scoped GO**: bounded exact-present-statistic feasibility on this composition swapchain/driver/session. **NO-GO**: relabel a GPU-only completion as displayed authority, claim physical display qualification, run long soak on this evidence, or close #20. Next implementation should preserve GPU retirement independently, map exact present count to bounded pending receipt and generation, handle initial and later disjoint, stale/overshot/unsupported stats, occlusion, window/device/generation changes, and invalidate ambiguous previous-frame authority. Retain Unknown until exact match is available, and qualify physically on verified displays independently.

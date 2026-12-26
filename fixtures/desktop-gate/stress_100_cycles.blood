@@ -1412,6 +1412,12 @@ priv fn run_benchmark_suite() -> u8 needs { ui.WindowHost, ui.MacReceiptHost, st
     }
 }
 
+// Engine schedule alone cannot prove AppKit's display link was actually stopped.
+// 1 = witness exists, bit 1 = link running, bit 2 = CADisplayLink not paused.
+priv fn idle_native_quiet(before: u64, after: u64, needs_disarm: bool, delivered_ticks: u64) -> bool {
+    before == 1u64 && after == 1u64 && !needs_disarm && delivered_ticks == 0u64
+}
+
 priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacReceiptHost, std.sys.Stdio } fails { vein_ui_engine.KeyError } {
     let base = seeded_records(RECORD_COUNT)
     let chart0 = compute_chart(base, .None)
@@ -1438,7 +1444,10 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
     }
     let submits0 = s.cmd_submits
     let encodes0 = s.window.core.presented
-    log_out("IDLE_READY submits0=$submits0 encodes0=$encodes0")
+    let native_before = ui.MacReceiptHost.gate_idle_state(s.host_handle)
+    let native_needs_before = s.window.needs_active_disarm(false)
+    let delivered_ticks: u64 = 0u64
+    log_out("IDLE_READY submits0=$submits0 encodes0=$encodes0 native_link=$native_before needs_disarm=${if native_needs_before { 1u64 } else { 0u64 }}")
 
     let t0 = std.perf.now_ns()
     let target_ns = idle_seconds * 1_000_000_000u64
@@ -1449,6 +1458,7 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
         let wait_ms = if rem_ms > 250u64 { 250u64 } else if rem_ms > 0u64 { rem_ms } else { 1u64 }
         let n = s.window.poll(wait_ms, mut ev)
         for i in 0u64..n {
+            if ev[i].kind == ui.engine.EV_TICK { delivered_ticks += 1u64 }
             if ev[i].kind == ui.engine.EV_RESIZE { let _ = s.sync_backing() }
         }
         if s.step_and_present([lease]) { unexpected_submit = true }
@@ -1457,13 +1467,17 @@ priv fn run_idle_probe(idle_seconds: u64) -> u8 needs { ui.WindowHost, ui.MacRec
     let wall_ns = std.perf.now_ns() - t0
     let submits_delta = s.cmd_submits - submits0
     let encodes_delta = s.window.core.presented - encodes0
+    let native_after = ui.MacReceiptHost.gate_idle_state(s.host_handle)
+    let native_needs_after = s.window.needs_active_disarm(false)
+    let native_quiet = idle_native_quiet(native_before, native_after, native_needs_before || native_needs_after, delivered_ticks)
     let disarmed = s.tree.frame_schedule().should_disarm() && !s.tree.wants_frame_now()
     let rss_now = std.perf.rss_bytes() ?? 0u64
     let (lk1, lk2) = MacGateHost.teardown_and_close(move s)
     vein_ui_engine.KeyedList.close(move l)
 
     log_out("IDLE_DONE wall_ns=$wall_ns submits_delta=$submits_delta encodes_delta=$encodes_delta disarmed=${if disarmed { 1u64 } else { 0u64 }} rss_bytes=$rss_now leaked_leases=$lk1 leaked_gpu=$lk2")
-    if !unexpected_submit && submits_delta == 0u64 && encodes_delta == 0u64 && disarmed && lk1 == 0u64 && lk2 == 0u64 {
+    log_out("IDLE_NATIVE before=$native_before after=$native_after needs_before=${if native_needs_before { 1u64 } else { 0u64 }} needs_after=${if native_needs_after { 1u64 } else { 0u64 }} delivered_ticks=$delivered_ticks quiet=${if native_quiet { 1u64 } else { 0u64 }}")
+    if !unexpected_submit && submits_delta == 0u64 && encodes_delta == 0u64 && disarmed && native_quiet && lk1 == 0u64 && lk2 == 0u64 {
         0u8
     } else {
         1u8

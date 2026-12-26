@@ -1,0 +1,20 @@
+{
+  "exit_code": 125,
+  "native_exit_code": 2,
+  "failure_reason": "missing_ready",
+  "timed_out": false,
+  "cleanup_verified": true,
+  "signal_errors": [],
+  "lines": [],
+  "stderr": "2026-12-26 10:11:03.947 desktop_gate_native[30838:51068805] Failure on line 688 in function id scheduleApplicationNotification(LSNotificationCode, NSWorkspaceNotificationCenter *): noErr == _LSModifyNotification(notificationID, 1, &code, 0, NULL, NULL, NULL)\n2026-12-26 10:11:04.055 desktop_gate_native[30838:51068805] IOSurfaceSharedEventAddEventListener failed: 10000003\n",
+  "soak_markers": [],
+  "wall_ns": 508482666,
+  "total_cpu_ns": 120638000,
+  "total_cpu_pct": 23.72509587180303,
+  "window_cpu_pct": null,
+  "ru_maxrss_bytes": 72368128,
+  "rusage_last": null,
+  "footprint": null,
+  "native_idle_verified": false,
+  "native_idle": {}
+}
