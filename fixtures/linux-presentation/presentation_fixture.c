@@ -3,6 +3,9 @@
 #include "xdg-shell-client-protocol.h"
 #include "presentation-time-client-protocol.h"
 #include "receipt125.h"
+#ifdef VEIN125_CPU_PACKET
+#include "cpu_packet.h"
+#endif
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -23,6 +26,7 @@ typedef struct {
     size_t size;
     unsigned raw_presented,raw_discarded,output_events;
     uint32_t flags;
+    bool cpu_packet_checked;
 } Frame;
 struct App {
     struct wl_display *display;
@@ -148,7 +152,7 @@ static const struct wp_presentation_feedback_listener feedback_listener={
     .sync_output=sync_output,.presented=presented,.discarded=discarded
 };
 
-static bool init_frame(App *a,Frame *f,uint32_t color) {
+static bool init_frame(App *a,Frame *f,uint32_t color,bool cpu_packet) {
     f->app=a;
     size_t stride=(size_t)a->width*4u;
     f->size=stride*(size_t)a->height;
@@ -159,7 +163,14 @@ static bool init_frame(App *a,Frame *f,uint32_t color) {
     f->pixels=mmap(NULL,f->size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
     if(f->pixels==MAP_FAILED){f->pixels=NULL;close(fd);return false;}
     uint32_t *pix=f->pixels;
-    for(size_t i=0;i<f->size/4;i++)pix[i]=color;
+    if(cpu_packet){
+#ifdef VEIN125_CPU_PACKET
+        if(!vp_fixture(pix,f->size,a->width,a->height,color==0x0000c080u)){close(fd);return false;}
+        f->cpu_packet_checked=true;
+#else
+        close(fd);return false;
+#endif
+    }else for(size_t i=0;i<f->size/4;i++)pix[i]=color;
     struct wl_shm_pool *pool=wl_shm_create_pool(a->shm,fd,(int32_t)f->size);
     close(fd);if(!pool)return false;
     f->buffer=wl_shm_pool_create_buffer(pool,0,a->width,a->height,(int32_t)stride,WL_SHM_FORMAT_XRGB8888);
@@ -197,18 +208,24 @@ static void draw_record(const char *mode,App *a,Frame *f) {
            "\"feedback_id\":%llu,\"clock_id\":%d,\"submitted\":%s,\"status\":\"%s\","
            "\"commit_ns\":%llu,\"presented_ns\":%llu,\"raw_presented\":%u,\"raw_discarded\":%u,"
            "\"frame_called\":%s,\"buffer_released\":%s,\"invalidated\":%s,\"flags\":%u,"
-           "\"width\":%d,\"height\":%d}\n",
+           "\"width\":%d,\"height\":%d",
            mode,(unsigned long long)f->r.key.serial,(unsigned long long)f->r.key.window,
            (unsigned long long)f->r.key.geometry_gen,(unsigned long long)f->r.feedback_id,f->r.clock_id,
            f->r.submitted?"true":"false",status(f->r.status),(unsigned long long)f->r.commit_ns,
            (unsigned long long)f->r.presented_ns,f->raw_presented,f->raw_discarded,
            f->r.frame_called?"true":"false",f->r.buffer_released?"true":"false",
            f->r.invalidated?"true":"false",f->flags,a->width,a->height);
+    if(f->cpu_packet_checked)fputs(",\"cpu_packet_checked\":true",stdout);
+    puts("}");
 }
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const char *mode=argv[1];
-    bool positive=!strcmp(mode,"presented"),unknown=!strcmp(mode,"no-feedback"),kill=!strcmp(mode,"destroy");
+    bool cpu_packet=false;
+#ifdef VEIN125_CPU_PACKET
+    cpu_packet=!strcmp(mode,"cpu-packet");
+#endif
+    bool positive=!strcmp(mode,"presented")||cpu_packet,unknown=!strcmp(mode,"no-feedback"),kill=!strcmp(mode,"destroy");
     if(!positive&&!unknown&&!kill)return 2;
     App a={.clock_id=-1,.width=240,.height=180,.geometry_gen=1};
     int rc=1;unsigned count=0;
@@ -232,7 +249,7 @@ int main(int argc,char **argv) {
     count=positive?2:1;
     for(unsigned i=0;i<count;i++) {
         Frame *f=&a.frames[i];
-        if(!init_frame(&a,f,i?0x0000c080u:0x00204080u)||!submit(&a,f,i+1,!unknown))goto out;
+        if(!init_frame(&a,f,i?0x0000c080u:0x00204080u,cpu_packet)||!submit(&a,f,i+1,!unknown))goto out;
         if(kill) {receipt_invalidate(&f->r);destroy_surface(&a);}
         deadline=mono()+3000000000ull;
         while(mono()<deadline&&((f->r.status==PENDING)||(!kill&&!f->r.frame_called)))
