@@ -10,5 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Historical RC-21 manifest must be verified at its pinned tree.
       - name: Run repository static invariants
         run: bash scripts/check-invariants.sh
