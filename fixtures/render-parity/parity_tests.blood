@@ -1,0 +1,65 @@
+namespace vein_render_parity
+
+test "active_renderer policy matrix distinguishes Mac Unsupported, unverified Metal, WARP, and lavapipe" {
+    assert vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Unavailable) == .Err(.Unsupported)
+    assert vein_ui_engine.active_renderer(.Mac, .SoftwareDriverOnly, .Active(.Metal)) == .Err(.Unsupported)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Windows, .Default, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Linux, .Default, .Unavailable) == .Err(.Unavailable)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Lost) == .Err(.DeviceLost)
+    assert vein_ui_engine.active_renderer(.Mac, .HardwareOnly, .Active(.Metal)) == .Err(.UnverifiedAdapter)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Active(.Metal)) == .Ok(.Metal)
+    assert vein_ui_engine.active_renderer(.Windows, .SoftwareDriverOnly, .Active(.D3D12Warp)) == .Ok(.D3D12Warp)
+    assert vein_ui_engine.active_renderer(.Windows, .HardwareOnly, .Active(.D3D12Warp)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Linux, .SoftwareDriverOnly, .Active(.VulkanLavapipe)) == .Ok(.VulkanLavapipe)
+    assert vein_ui_engine.active_renderer(.Linux, .HardwareOnly, .Active(.VulkanLavapipe)) == .Err(.WrongMode)
+    assert vein_ui_engine.active_renderer(.Mac, .Default, .Active(.D3D12Warp)) == .Err(.WrongMode)
+}
+
+test "CPU pkg/svg and pkg/image oracle validates exact raster and +/-2 LSB tolerance boundary" {
+    let cache = vein_assets.Cache.new()
+    let svg_st = asset_stamp(1u64, 1u64)
+    let prep_svg = cache.prepare(svg_st, .Svg, svg_source())?
+    let .Some(svg_view) = cache.current(svg_st, prep_svg) else { assert false; return }
+    let svg_pixels: Vec<u8> = []
+    for b in svg_view.pixels { svg_pixels.push(b) }
+    let svg_img = image.Image { w: svg_view.w, h: svg_view.h, pixels: move svg_pixels }
+
+    let expected_svg_buf: Vec<u8> = []
+    for _y in 0u64..16u64 {
+        for x in 0u64..16u64 {
+            if x < 8u64 {
+                expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            } else {
+                expected_svg_buf.push(0u8); expected_svg_buf.push(255u8); expected_svg_buf.push(0u8); expected_svg_buf.push(255u8)
+            }
+        }
+    }
+    let expected_svg_img = image.Image { w: 16u32, h: 16u32, pixels: move expected_svg_buf }
+    let svg_diff = image.diff(expected_svg_img, svg_img, image.DiffOptions.exact())?
+    assert svg_diff.passed() && svg_diff.max_delta == 0u8
+
+    let near_buf: Vec<u8> = []
+    let far_buf: Vec<u8> = []
+    for b in svg_img.pixels { near_buf.push(b); far_buf.push(b) }
+    near_buf[0u64] = 253u8
+    far_buf[0u64] = 252u8
+    let near_img = image.Image { w: 16u32, h: 16u32, pixels: move near_buf }
+    let far_img = image.Image { w: 16u32, h: 16u32, pixels: move far_buf }
+    assert image.diff(svg_img, near_img, image.DiffOptions.within(2u8))?.passed()
+    assert !image.diff(svg_img, far_img, image.DiffOptions.within(2u8))?.passed()
+}
+
+test "#19 parity replay bundle is deterministic across runs with forced error negative controls" {
+    let r1 = run_parity_replay()?
+    let r2 = run_parity_replay()?
+    assert r1.bundle_json == r2.bundle_json
+    assert r1.svg_rgba.view_of().eq(r2.svg_rgba.view_of())
+    assert r1.png_rgba.view_of().eq(r2.png_rgba.view_of())
+    assert r1.bundle_json.contains("\"d3d12_warp\":\"BLOCKED\"")
+    assert r1.bundle_json.contains("\"vulkan_lavapipe\":\"BLOCKED\"")
+    assert r1.bundle_json.contains("\"mac_cpu_whole_scene\":\"Unsupported\"")
+    assert r1.bundle_json.contains("\"forced_no_adapter\"")
+    assert r1.bundle_json.contains("\"forced_device_loss\"")
+    assert r1.bundle_json.contains("\"stale_lease\"")
+}
