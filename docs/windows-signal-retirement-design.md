@@ -471,3 +471,92 @@ Windows witness/input-authority pre/post manifest entries verified. The
 five existing portable C retirement groups passed. The new actual native
 release fixture remains uncompiled and unrun; none of these results is a
 native runtime or desktop activation claim.
+
+## Whole WinShell custody (four-macro source prototype)
+
+This slice extends actual native ownership to an explicitly requested,
+hidden WARP-only **diagnostic shell**, without changing the default
+WindowHost route. The fourth flag `UI_WIN_RETIREMENT_SHELL_TEST` requires
+the existing strict headless/test flags. Only the private
+`ui_win_test_retirement_shell_open` selects a strict HWND or DComp shell;
+ordinary `blood_ui_open` still uses the stock renderer/close behavior.
+No build or release script activates this request.
+
+- The root acquires a duplicate handle to its own original STA thread and
+  verifies live handle plus thread ID before native custody and finalization.
+  This is stronger than a reusable thread ID alone. Exact HWND property marks
+  the owned window; close/reaper must not destroy a recycled foreign HWND.
+  WARP and hidden mode are enforced by the private fixture request.
+- Creation assigns HWND and DComp target/visual/device to the root before
+  the actual GPU constructor starts, and attaches the actual `UiGpu` to
+  that root before any possible initial upload Execute. A strict native
+  close slot reserves the root (not a duplicate GPU/COM reference). Typed
+  creation returns Ready, Failed (before admission), or OwnedFailure
+  with the actual partial owner when any admitted initialization fails.
+  No fallback or early DComp/HWND destruction is permitted after this
+  ownership boundary; the outer root close must take custody of partial
+  creation, including the local retained upload pair. Native readiness
+  prevents reentrant resize/render against partially initialized targets.
+- Existing host-table close drains borrowers on the closer/owner thread.
+  Strict root teardown revokes input, hides the exact retained HWND,
+  unregisters owned hotkeys, cancels owned IME, detaches UIA, and transfers
+  the complete original WinShell to its pre-reserved native close slot.
+  No DComp/HWND/GPU/STA final destruction occurs under Pending/Unfenced.
+  A reaper on the same live STA observes the exact native fence/removal,
+  takes the root once, and calls the root finalizer only on proven
+  retirement. If exact HWND destruction fails before GPU release, the
+  same root and tracker return to the same slot; capacity stays occupied,
+  no duplicate owner or false destructor acknowledgment. Proven close
+  destroys the exact HWND, releases DComp, then frees already-retired
+  GPU, wake/owner-thread handles and the owned COM initialization.
+- Reaping is opportunistic and owner-thread-affine: owner open/poll,
+  an exact marked private HWND wake (one per deferred close), and explicit
+  test status poll. No cross-thread COM teardown, unbounded poll/timer,
+  forced RemoveDevice or background global drain. A thread that exits with
+  unknown retirement cannot be safely reclaimed by a different STA; the
+  bounded reservation remains. This prototype deliberately does not
+  claim autonomous eventual close or a production multi-owner async ACK.
+- The private fixture has one outstanding exact close ticket per owner
+  lane and reports Rejected/Deferred/Retired. GPU-backed close is acknowledged
+  only when the previously admitted exact close key is absent from the table
+  after destructor return and slot finish; a reentrant observation during
+  COM teardown still sees RELEASING. No-GPU close acknowledges only after
+  the tail returns. Ordinary host close ABI stays unchanged.
+  Strict resize refuses DComp sync when native resize fails, and the
+  diagnostic route refuses logical armed receipts, synthetic device-loss
+  and input authority promotion; no real application interaction is
+  authorized by a test handle.
+
+`fixtures/win-host/retirement_native_shell_test.c` is source-only. Future
+compile/link with all four macros uses actual D3D12, text, shell and UIA
+sources. Its intended separately approved **hidden window** test: initial
+dummy upload omits first Signal locally, actual rescue runs, withheld
+completion leaves a whole HWND root and then a DComp root retained,
+including upload pair, exact original STA and marked HWND; WARP identity
+must be confirmed. Releasing only the evidence hold permits actual
+native proof and finalization. A third healthy shell closes normally with
+exact typed acknowledgment. DComp absence is a NO-GO for that lane, not
+a fallback success. This is a source prototype and must pass independent
+review and SDK compile before any native window is launched.
+
+Portable close restore regression: old header compilation refused the new
+restore call (exit 1; log SHA-256
+`64129d9a3eea19707e012e9429b0eb89257e85b33eaf747a7acc616f2a538703`).
+Six groups then passed with strict C11 warnings, including wrong owner/key,
+copied tracker, duplicate restore, no capacity release on failed finalizer,
+and exact retry/destructor acknowledgment (log SHA-256
+`f52c7167cdb1429ebb6bcd86829e0e2ab20b75a483a6e3b138ee727c9d1ff3da`).
+All five witness and six input-authority manifest entries re-verified on
+the exact pinned stage. The ACK-order correction additionally verifies
+RELEASING remains unacknowledged, rejects an independently initialized
+replacement tracker with the same key, and accepts exact absence only
+after finish. All six groups pass (log SHA-256
+`9ee4fc02a1818030d02e6e381908d9382c102b3dc00af31855ac1bea36b43919`).
+
+Remaining production blockers: durable owner-thread close ACK that
+survives normal app-loop/STA shutdown, event-driven pending reaping
+without relying on opportunistic test poll, stricter native backing/resize
+ack, and exact logical allocation/flight pre-admission plus separate
+retirement observation before enabling desktop. No native SDK compile or
+execution occurred for this child. Actual interactive/physical/long
+qualification remains a separate gate.
